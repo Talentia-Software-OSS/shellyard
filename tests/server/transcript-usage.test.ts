@@ -126,7 +126,7 @@ describe('TranscriptScanner', () => {
     write('p1', ID_A, text(msg(T1), cost({ opus: [3, 300, 30] })));
     write('p2', ID_B, text(msg(T2), cost({ haiku: [1, 100, 10] })));
     await drain();
-    const { today } = store.summary();
+    const { today } = store.summary().providers[0]!;
     expect(today.costUsd).toBeCloseTo(4);
     expect(today.byModel.map((l) => [l.key, l.costUsd])).toEqual([['opus', 3], ['haiku', 1]]);
   });
@@ -135,10 +135,10 @@ describe('TranscriptScanner', () => {
     const f = write('p', ID_A, text(msg(T1), cost({ opus: [3, 300, 30] })));
     await drain();
     await drain();
-    expect(store.summary().today.costUsd).toBeCloseTo(3);
+    expect(store.summary().providers[0]!.today.costUsd).toBeCloseTo(3);
     appendFileSync(f, text(msg(T2), cost({ opus: [3.5, 340, 36] })));
     await drain();
-    const { today } = store.summary();
+    const { today } = store.summary().providers[0]!;
     expect(today.costUsd).toBeCloseTo(3.5);
     expect(today.byModel[0]).toMatchObject({ tokensIn: 340, tokensOut: 36 });
   });
@@ -147,10 +147,10 @@ describe('TranscriptScanner', () => {
     const half = cost({ opus: [2, 20, 2] });
     const f = write('p', ID_A, text(msg(T1)) + half.slice(0, 40));
     await drain();
-    expect(store.summary().today.costUsd).toBe(0);
+    expect(store.summary().providers[0]!.today.costUsd).toBe(0);
     appendFileSync(f, half.slice(40) + '\n');
     await drain();
-    expect(store.summary().today.costUsd).toBeCloseTo(2);
+    expect(store.summary().providers[0]!.today.costUsd).toBeCloseTo(2);
   });
 
   it('reads a large transcript in several steps and ends with the same total', async () => {
@@ -161,20 +161,20 @@ describe('TranscriptScanner', () => {
     let steps = 0;
     while ((await scanner.tick(100_000)) && steps < 500) steps++;
     expect(steps).toBeGreaterThan(3);
-    expect(store.summary().today.costUsd).toBeCloseTo(2);
+    expect(store.summary().providers[0]!.today.costUsd).toBeCloseTo(2);
   });
 
   it('gets through a single line longer than its step', async () => {
     const blob = JSON.stringify({ type: 'api-request-blob', blob: 'x'.repeat(300_000) });
     write('p', ID_A, text(msg(T1), blob, cost({ opus: [1, 1, 1] })));
     await drain(50_000);
-    expect(store.summary().today.costUsd).toBeCloseTo(1);
+    expect(store.summary().providers[0]!.today.costUsd).toBeCloseTo(1);
   });
 
   it('puts each amount on the day it was spent', async () => {
     write('p', ID_A, text(msg('2026-11-15T10:00:00.000Z'), cost({ opus: [5, 1, 1] }), msg('2026-11-17T10:00:00.000Z'), cost({ opus: [6, 2, 2] })));
     await drain();
-    const s = store.summary();
+    const s = store.summary().providers[0]!;
     expect(s.today.costUsd).toBeCloseTo(1);
     expect(s.week.costUsd).toBeCloseTo(6);
   });
@@ -184,7 +184,7 @@ describe('TranscriptScanner', () => {
     write('p', ID_A, text(msg(T1), cost({ opus: [3, 1, 1] })));
     write('p', ID_B, text(msg(T1), cost({ opus: [1, 1, 1] })));
     await drain();
-    expect(store.summary().today.byStory.map((l) => [l.label, l.costUsd])).toEqual([['Payroll', 3], ['No area', 1]]);
+    expect(store.summary().providers[0]!.today.byStory.map((l) => [l.label, l.costUsd])).toEqual([['Payroll', 3], ['No area', 1]]);
   });
 
   it('does not count again after a restart of the server', async () => {
@@ -194,7 +194,7 @@ describe('TranscriptScanner', () => {
     const store2 = new UsageStore({ now: () => now, file: join(home.dir(), 'usage.json') });
     const scanner2 = new TranscriptScanner({ dir: () => projects, usage: store2, now: () => now, storyOf: () => ({ storyId: null, storyName: null }) });
     for (let i = 0; i < 100 && (await scanner2.tick(1 << 20)); i++);
-    expect(store2.summary().today.costUsd).toBeCloseTo(3);
+    expect(store2.summary().providers[0]!.today.costUsd).toBeCloseTo(3);
   });
 
   it('starts over on a transcript that was replaced by a shorter one', async () => {
@@ -202,13 +202,13 @@ describe('TranscriptScanner', () => {
     await drain();
     writeFileSync(f, text(msg(T2), cost({ opus: [0.5, 5, 1] })));
     await drain();
-    expect(store.summary().today.costUsd).toBeCloseTo(3.5);
+    expect(store.summary().providers[0]!.today.costUsd).toBeCloseTo(3.5);
   });
 
   it('leaves transcripts untouched for over a month alone', async () => {
     write('p', ID_A, text(msg('2026-09-01T10:00:00.000Z'), cost({ opus: [50, 1, 1] })), 40 * 86_400_000);
     await drain();
-    expect(store.summary().month.costUsd).toBe(0);
+    expect(store.summary().providers[0]!.month.costUsd).toBe(0);
   });
 
   it('does its reading without holding the process up', async () => {
@@ -220,7 +220,7 @@ describe('TranscriptScanner', () => {
     expect(pending).toBeInstanceOf(Promise);
     await pending;
     clearInterval(timer);
-    expect(store.summary().today.costUsd).toBeCloseTo(30);
+    expect(store.summary().providers[0]!.today.costUsd).toBeCloseTo(30);
     expect(fired).toBeGreaterThan(0);
   });
 
@@ -236,17 +236,17 @@ describe('TranscriptScanner', () => {
   });
 
   describe('a session counted live from its status reports, and later found in its transcript', () => {
-    const live = (costUsd: number, tokensIn = 0, tokensOut = 0) => ({ modelId: 'opus', modelName: 'Opus', costUsd, tokensIn, tokensOut, fiveHour: null, sevenDay: null });
+    const live = (costUsd: number, tokensIn = 0, tokensOut = 0) => ({ modelId: 'opus', modelName: 'Opus', costUsd, tokensIn, tokensOut, provider: 'claude', limits: {} });
     const here = { storyId: null, storyName: null, conversationId: ID_A };
 
     it('is not counted a second time when the transcript catches up', async () => {
       store.record('session', live(1, 100, 10), here);
       store.record('session', live(3, 300, 30), here);
-      expect(store.summary().today.costUsd).toBeCloseTo(3);
+      expect(store.summary().providers[0]!.today.costUsd).toBeCloseTo(3);
       // The session ends; Claude Code writes its totals into the transcript.
       write('p', ID_A, text(msg(T1), cost({ opus: [3, 300, 30] })));
       await drain();
-      const { today } = store.summary();
+      const { today } = store.summary().providers[0]!;
       expect(today.costUsd).toBeCloseTo(3);
       expect(today.byModel[0]).toMatchObject({ tokensIn: 300, tokensOut: 30 });
     });
@@ -255,14 +255,14 @@ describe('TranscriptScanner', () => {
       store.record('session', live(3), here);
       write('p', ID_A, text(msg(T1), cost({ opus: [3.4, 1, 1] })));
       await drain();
-      expect(store.summary().today.costUsd).toBeCloseTo(3.4);
+      expect(store.summary().providers[0]!.today.costUsd).toBeCloseTo(3.4);
     });
 
     it('does not hold back the cost of other conversations', async () => {
       store.record('session', live(3), here);
       write('p', ID_B, text(msg(T1), cost({ opus: [2, 1, 1] })));
       await drain();
-      expect(store.summary().today.costUsd).toBeCloseTo(5);
+      expect(store.summary().providers[0]!.today.costUsd).toBeCloseTo(5);
     });
 
     it('keeps this straight across a restart of the server', async () => {
@@ -272,7 +272,7 @@ describe('TranscriptScanner', () => {
       const scanner2 = new TranscriptScanner({ dir: () => projects, usage: store2, now: () => now, storyOf: () => ({ storyId: null, storyName: null }) });
       write('p', ID_A, text(msg(T1), cost({ opus: [3, 1, 1] })));
       for (let i = 0; i < 100 && (await scanner2.tick(1 << 20)); i++);
-      expect(store2.summary().today.costUsd).toBeCloseTo(3);
+      expect(store2.summary().providers[0]!.today.costUsd).toBeCloseTo(3);
     });
 
     it('a resumed conversation: its past comes from the transcript, its present from the reports', async () => {
@@ -283,22 +283,22 @@ describe('TranscriptScanner', () => {
       const resumed = { ...here, resumed: true };
       store.record('session', live(7, 700, 70), resumed);
       store.record('session', live(7.25, 720, 75), resumed);
-      const s = store.summary();
+      const s = store.summary().providers[0]!;
       expect(s.today.costUsd).toBeCloseTo(0.25);
       expect(s.week.costUsd).toBeCloseTo(7.25);
       // It ends; the transcript now says 7.25 in all.
       appendFileSync(file('p', ID_A), text(msg(T2), cost({ opus: [7.25, 720, 75] })));
       await drain();
-      expect(store.summary().week.costUsd).toBeCloseTo(7.25);
-      expect(store.summary().today.costUsd).toBeCloseTo(0.25);
+      expect(store.summary().providers[0]!.week.costUsd).toBeCloseTo(7.25);
+      expect(store.summary().providers[0]!.today.costUsd).toBeCloseTo(0.25);
     });
   });
 
   it('shows the name Claude Code gives a model once it is known', async () => {
     write('p', ID_A, text(msg(T1), cost({ 'claude-opus-x': [1, 1, 1] })));
     await drain();
-    expect(store.summary().today.byModel[0]!.label).toBe('claude-opus-x');
+    expect(store.summary().providers[0]!.today.byModel[0]!.label).toBe('claude-opus-x');
     store.learnModelName('claude-opus-x', 'Opus X');
-    expect(store.summary().today.byModel[0]!.label).toBe('Opus X');
+    expect(store.summary().providers[0]!.today.byModel[0]!.label).toBe('Opus X');
   });
 });

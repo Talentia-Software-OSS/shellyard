@@ -238,10 +238,22 @@ export interface FolderListing {
   roots: string[];
 }
 
-/** How much of a plan limit is used, and when it resets (milliseconds since the epoch). */
+/** How much of a usage limit is used, and when it resets (milliseconds since the epoch). */
 export interface LimitReading {
   usedPercentage: number;
   resetsAt: number;
+}
+
+/** One of the limits a provider reports, such as the 5-hour window of a Claude plan. */
+export interface UsageLimit {
+  key: string;
+  /** "5-hour limit". */
+  label: string;
+  /** "5-hour", where space is short. */
+  short: string;
+  /** Shown largest: the limit the user runs into first. */
+  hero: boolean;
+  reading: LimitReading | null;
 }
 
 export interface UsageLine {
@@ -249,22 +261,63 @@ export interface UsageLine {
   label: string;
   tokensIn: number;
   tokensOut: number;
-  /** Claude Code's own estimate of what this would cost at API prices. */
-  costUsd: number;
+  /** What the provider estimates this would cost at API prices; null when it reports no cost. */
+  costUsd: number | null;
 }
 
 export interface UsagePeriod {
-  costUsd: number;
+  /** Null when the provider reports no cost: "not reported", never 0. */
+  costUsd: number | null;
+  tokensIn: number;
+  tokensOut: number;
   byModel: UsageLine[];
   byStory: UsageLine[];
 }
 
-export interface UsageSummary {
-  limits: { fiveHour: LimitReading | null; sevenDay: LimitReading | null; readAt: number | null };
+/** What one provider (one AI tool) reported on this machine. */
+export interface ProviderUsage {
+  id: string;
+  /** "Claude Code". */
+  label: string;
+  /** False: the provider reports no cost, and every cost of it is null. */
+  reportsCost: boolean;
+  /** Where its figures come from, in a sentence or two. */
+  about: string;
+  /** Whether it was used on this machine in the last 30 days, or has reported a limit. */
+  seen: boolean;
+  limits: UsageLimit[];
+  /** When its limits were last read. */
+  limitsReadAt: number | null;
   /** Today, the last 7 days and the last 30 days, each including today. */
   today: UsagePeriod;
   week: UsagePeriod;
   month: UsagePeriod;
+}
+
+/** Figures of every provider seen, totalled only where they compare. Limits are never combined. */
+export interface CombinedPeriod {
+  tokensIn: number;
+  tokensOut: number;
+  /** Over the providers that report a cost (`costScope`); null if none does. */
+  costUsd: number | null;
+  /** One line per provider seen. */
+  byProvider: UsageLine[];
+  /** Tokens of every provider; cost of those in `costScope` only. */
+  byStory: UsageLine[];
+}
+
+export interface UsageSummary {
+  /** Every provider ShellYard can read, seen or not; the first is the main one. */
+  providers: ProviderUsage[];
+  all: {
+    /** Labels of the providers whose tokens are totalled. */
+    scope: string[];
+    /** Labels of the providers whose cost is totalled. */
+    costScope: string[];
+    today: CombinedPeriod;
+    week: CombinedPeriod;
+    month: CombinedPeriod;
+  };
 }
 
 export type ClientMessage =
