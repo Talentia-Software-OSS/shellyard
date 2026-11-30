@@ -1,4 +1,4 @@
-import type { LimitReading } from '../shared/types.js';
+import type { LimitReading, ProviderUsage, UsageSummary } from '../shared/types.js';
 
 // The arithmetic behind the dials. Kept free of the DOM so that it can be tested.
 
@@ -82,4 +82,15 @@ export function formatTokens(v: number): string {
 /** One entry per character, each of which becomes a rolling column. */
 export function odometerDigits(text: string): string[] {
   return [...text];
+}
+
+/** A cost, or "not reported" for a provider that gives none: never shown as $0.00. */
+export function formatCost(v: number | null): string {
+  return v === null ? 'not reported' : formatUsd(v);
+}
+
+/** The provider whose limits the header shows: the first with a reading, else the main one. */
+export function limitsProvider(u: UsageSummary | null): ProviderUsage | null {
+  if (!u) return null;
+  return u.providers.find((p) => p.limits.some((l) => l.reading)) ?? u.providers[0] ?? null;
 }

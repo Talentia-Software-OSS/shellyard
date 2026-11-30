@@ -146,6 +146,13 @@ describe('detectProfiles', () => {
     expect(profiles[0]).toMatchObject({ id: 'builtin-claude', kind: 'claude', command: 'claude' });
   });
 
+  it('offers the Codex CLI as a codex-kind profile', () => {
+    touch('codex.cmd');
+    const profiles = detectProfiles({ PATH: dir, PATHEXT: '.EXE;.CMD' }, 'win32');
+    expect(profiles).toHaveLength(1);
+    expect(profiles[0]).toMatchObject({ id: 'builtin-codex', name: 'Codex CLI', kind: 'codex', command: 'codex', model: null });
+  });
+
   it('includes $SHELL and bash on Linux, without duplicates', () => {
     const zsh = touch('zsh');
     touch('bash');

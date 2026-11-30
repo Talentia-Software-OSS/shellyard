@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { stateCounts, type ChipState } from '../board.js';
-import { limitDisplay, revLevel, zoneOf } from '../gauges.js';
+import { limitDisplay, limitsProvider, revLevel, zoneOf } from '../gauges.js';
 import { inStory } from '../selectors.js';
 import { setView, useStore } from '../store.js';
 import { Dial } from './Dial.js';
@@ -31,32 +31,36 @@ export function Tachometer({ sessionId }: { sessionId: string }): React.JSX.Elem
   );
 }
 
-/** The two plan limits, weekly first, then the 5-hour one on the yellow face. Opens usage. */
-function Limits(): React.JSX.Element {
+/**
+ * The limits of the provider that reports some (Claude Code's plan: weekly first, then the
+ * 5-hour one on the yellow face). Opens usage. Limits of two providers are never mixed.
+ */
+function Limits(): React.JSX.Element | null {
   const { usage, effects } = useStore();
   const now = useNow();
-  const limits = usage?.limits ?? { fiveHour: null, sevenDay: null, readAt: null };
-  const five = limitDisplay(limits.fiveHour, limits.readAt, now);
-  const seven = limitDisplay(limits.sevenDay, limits.readAt, now);
-  const text = (d: typeof five): string => (d.state === 'ok' ? `${d.pct}%` : 'no data');
+  const provider = limitsProvider(usage);
+  if (provider && provider.limits.length === 0) return null;
+  const limits = (provider?.limits ?? []).map((l) => ({ ...l, d: limitDisplay(l.reading, provider?.limitsReadAt ?? null, now) }));
+  const text = (d: (typeof limits)[number]['d']): string => (d.state === 'ok' ? `${d.pct}%` : 'no data');
+  const age = limits.find((l) => l.d.age)?.d.age;
+  const name = provider ? `${provider.label} limits` : 'Limits';
   return (
     <button
       type="button"
-      className={five.state === 'ok' || seven.state === 'ok' ? 'cluster-limits' : 'cluster-limits stale'}
-      title={five.age ? `Plan limits, read ${five.age}. Open usage` : 'Plan limits: no reading yet. Open usage'}
+      className={limits.some((l) => l.d.state === 'ok') ? 'cluster-limits' : 'cluster-limits stale'}
+      title={age ? `${name}, read ${age}. Open usage` : `${name}: no reading yet. Open usage`}
       onClick={() => setView({ kind: 'usage' })}
     >
       <span className="cluster-dials">
-        {effects !== 'off' && <Dial compact size={30} pct={seven.pct} dead={seven.state !== 'ok'} zone={zoneOf(seven.pct)} label="Weekly limit" valueText={text(seven)} />}
-        <span className={`cluster-reading zone-text-${seven.state === 'ok' ? zoneOf(seven.pct) : 'none'}`}>
-          <span className="cluster-caption">Weekly</span>
-          <span className="cluster-figure">{text(seven)}</span>
-        </span>
-        {effects !== 'off' && <Dial compact hero size={30} pct={five.pct} dead={five.state !== 'ok'} zone={zoneOf(five.pct)} label="5-hour limit" valueText={text(five)} />}
-        <span className={`cluster-reading zone-text-${five.state === 'ok' ? zoneOf(five.pct) : 'none'}`}>
-          <span className="cluster-caption">5-hour</span>
-          <span className="cluster-figure">{text(five)}</span>
-        </span>
+        {limits.map((l) => (
+          <Fragment key={l.key}>
+            {effects !== 'off' && <Dial compact hero={l.hero} size={30} pct={l.d.pct} dead={l.d.state !== 'ok'} zone={zoneOf(l.d.pct)} label={l.label} valueText={text(l.d)} />}
+            <span className={`cluster-reading zone-text-${l.d.state === 'ok' ? zoneOf(l.d.pct) : 'none'}`}>
+              <span className="cluster-caption">{l.short}</span>
+              <span className="cluster-figure">{text(l.d)}</span>
+            </span>
+          </Fragment>
+        ))}
       </span>
     </button>
   );

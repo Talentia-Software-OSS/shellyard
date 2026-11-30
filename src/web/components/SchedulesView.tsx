@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { traitsOf } from '../../shared/agents.js';
 import { SCHEDULE_PERMISSION_MODES, type Schedule, type SchedulePermissionMode, type ScheduleWhen } from '../../shared/types.js';
 import { api } from '../api.js';
 import { durationLabel } from '../gauges.js';
@@ -20,7 +21,7 @@ const DEFAULT_MODEL = '';
 /** Creates a schedule, or edits the one given. */
 function ScheduleDialog({ schedule, onClose }: { schedule?: Schedule; onClose: () => void }): React.JSX.Element {
   const { meta, stories } = useStore();
-  const claudeProfiles = meta.profiles.filter((p) => p.kind === 'claude');
+  const claudeProfiles = meta.profiles.filter((p) => traitsOf(p.kind).prompts);
   const w = schedule?.when;
   const [name, setName] = useState(schedule?.name ?? '');
   const [prompt, setPrompt] = useState(schedule?.prompt ?? '');

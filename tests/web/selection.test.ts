@@ -46,11 +46,11 @@ describe('sendReport', () => {
         [
           { id: 'a', outcome: 'sent' },
           { id: 'b', outcome: 'busy' },
-          { id: 'c', outcome: 'not-claude' },
+          { id: 'c', outcome: 'no-prompts' },
           { id: 'z', outcome: 'missing' },
         ],
         names,
       ),
-    ).toBe('Sent to 1 of 4. Not sent: Release notes (busy: it is working or waiting on a question), PROJ-8139 hotfix (not a Claude Code session), a closed session.');
+    ).toBe('Sent to 1 of 4. Not sent: Release notes (busy: it is working or waiting on a question), PROJ-8139 hotfix (it does not take prompts from ShellYard), a closed session.');
   });
 });

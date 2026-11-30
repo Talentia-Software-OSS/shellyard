@@ -13,8 +13,7 @@ import { clearServerState, dataDir, loadConfig, logPath, readServerState, writeS
 import { openInEditor } from './editor.js';
 import { createRequestHandler } from './http.js';
 import { realPtyFactory, type PtyFactory } from './pty-session.js';
-import { claudeProjectsDir, findConversation } from './conversations.js';
-import { TranscriptScanner } from './transcript-usage.js';
+import { findConversation } from './conversations.js';
 import { PromptDelivery } from './prompt-delivery.js';
 import { loadRestorable, restoreSessions, saveRestorable } from './restore.js';
 import { launcherFingerprint, ScheduleStore, type LaunchResult } from './schedules.js';
@@ -22,6 +21,9 @@ import { SessionManager } from './session-manager.js';
 import { SoundStore } from './sounds.js';
 import { StoryStore } from './stories.js';
 import { UsageStore } from './usage.js';
+import { usageFileSources } from './usage-providers.js';
+import { UsageScanner } from './usage-scanner.js';
+import { traitsOf } from '../shared/agents.js';
 import type { Schedule } from '../shared/types.js';
 import { attachWebSocket } from './ws.js';
 import { ErrorReporter, errorsDir } from './errors.js';
@@ -153,6 +155,7 @@ async function serve(
     hookToken,
     hookScriptPath: join(here, '..', 'hook', 'hook.js'),
     statusScriptPath: join(here, '..', 'hook', 'statusline.js'),
+    reportScriptPath: join(here, '..', 'hook', 'report.js'),
   });
   const usage = new UsageStore({ now: Date.now, file: join(dataDir(), 'usage.json') });
   const activity = new ActivityMeter(Date.now);
@@ -188,7 +191,7 @@ async function serve(
   const launchSchedule = (schedule: Schedule): LaunchResult => {
     const profile = manager.profiles().find((p) => p.id === schedule.profileId);
     if (!profile) return { error: 'The launcher of this schedule no longer exists.' };
-    if (profile.kind !== 'claude') return { error: `The launcher "${profile.name}" does not start Claude Code.` };
+    if (!traitsOf(profile.kind).prompts) return { error: `The launcher "${profile.name}" does not start a tool ShellYard can type a prompt into.` };
     const storyId = schedule.storyId !== null && stories.list().some((s) => s.id === schedule.storyId) ? schedule.storyId : null;
     const session = manager.create({
       profileId: profile.id,
@@ -237,11 +240,11 @@ async function serve(
       restoreSessions(manager, previous, findConversation);
     }
   }
-  // Costs are read from Claude Code's transcripts, a little at a time so that terminals are
-  // never held up: quickly while there is a backlog (the first start reads a month of them),
-  // then at an idle pace.
-  const scanner = new TranscriptScanner({
-    dir: claudeProjectsDir,
+  // Usage is read from the files each AI tool keeps (Claude Code's transcripts, Codex's
+  // conversation files...), a little at a time so that terminals are never held up: quickly
+  // while there is a backlog (the first start reads a month of them), then at an idle pace.
+  const scanner = new UsageScanner({
+    sources: usageFileSources(),
     usage,
     now: Date.now,
     storyOf: (conversationId) => {
@@ -259,7 +262,7 @@ async function serve(
     try {
       more = await scanner.tick(SCAN_STEP_BYTES);
     } catch (e) {
-      log(`usage: could not read transcripts: ${(e as Error).message}`);
+      log(`usage: could not read usage files: ${(e as Error).message}`);
     }
     if (!scanning) return;
     scanTimer = setTimeout(() => void scanLoop(), more ? SCAN_BUSY_MS : SCAN_IDLE_MS);

@@ -15,7 +15,7 @@ describe('promptRefusal', () => {
   });
 
   it('refuses shells and ended sessions', () => {
-    expect(promptRefusal(session('s', 'running', null, 0, 'shell'))).toBe('not-claude');
+    expect(promptRefusal(session('s', 'running', null, 0, 'shell'))).toBe('no-prompts');
     expect(promptRefusal(session('x', 'exited'))).toBe('exited');
   });
 });
