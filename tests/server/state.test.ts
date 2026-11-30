@@ -90,3 +90,21 @@ describe('reduce (shell)', () => {
     expect(reduce('shell', running, { type: 'exit' })).toEqual(exited);
   });
 });
+
+describe('reduce (agent, status from output)', () => {
+  it('starts idle', () => expect(initialState('agent')).toEqual(idle));
+  it('works while it writes', () => {
+    for (const from of [idle, maybe]) expect(reduce('agent', from, { type: 'output' })).toEqual(working);
+  });
+  it('may be waiting once quiet', () => expect(reduce('agent', working, { type: 'silence' })).toEqual(maybe));
+  it('is idle once the user has seen it', () => expect(reduce('agent', maybe, { type: 'ack' })).toEqual(idle));
+  it('ignores hooks and typing', () => {
+    const events: StatusEvent[] = [{ type: 'hook', name: 'Stop' }, { type: 'hook', name: 'Notification' }, { type: 'input' }];
+    for (const from of [idle, working, maybe]) for (const e of events) expect(reduce('agent', from, e)).toEqual(from);
+  });
+  it('silence and ack outside their state change nothing', () => {
+    expect(reduce('agent', idle, { type: 'silence' })).toEqual(idle);
+    expect(reduce('agent', working, { type: 'ack' })).toEqual(working);
+  });
+  it('exits', () => expect(reduce('agent', working, { type: 'exit' })).toEqual(exited));
+});

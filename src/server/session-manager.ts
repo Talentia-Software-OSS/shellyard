@@ -7,7 +7,9 @@ import { normalizeBackground } from './backgrounds.js';
 import { normalizeFont } from './fonts.js';
 import { findConversation } from './conversations.js';
 import type { RestoreEntry } from './restore.js';
-import { cleanupClaudeLaunch, prepareClaudeLaunch, withoutClaudeSessionMarkers, type HookRequest } from './claude-launch.js';
+import { withoutClaudeSessionMarkers, type HookRequest } from './claude-launch.js';
+import { adapterOf, cleanupLaunch, CONVERSATION_KIND, CONVERSATION_LAUNCHER } from './agents.js';
+import { traitsOf } from '../shared/agents.js';
 import type { Config } from './config.js';
 import { headOf, isInside, samePath, worktreesOf } from './git.js';
 import { isTerminalReport } from './input.js';
@@ -41,7 +43,6 @@ export interface ManagerDeps {
   headOf?: (worktree: string) => { branch: string | null; head: string } | null;
 }
 
-const CLAUDE_PROFILE = 'builtin-claude';
 const CONVERSATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const DEFAULT_COLS = 120;
@@ -224,20 +225,21 @@ export class SessionManager {
       }
     }
 
-    const profileId = req.profileId ?? (req.resume !== undefined ? CLAUDE_PROFILE : undefined);
+    const profileId = req.profileId ?? (req.resume !== undefined ? CONVERSATION_LAUNCHER : undefined);
     if (profileId) {
       profile = this.profiles().find((p) => p.id === profileId);
       // A resumed session may name its command itself (when it is brought back after a restart).
       if (!profile && !(req.resume !== undefined && req.command)) problem ??= `Launcher not found: ${profileId}`;
     }
 
-    const kind: SessionKind = req.resume !== undefined ? 'claude' : (req.kind ?? profile?.kind ?? 'shell');
+    const kind: SessionKind = req.resume !== undefined ? CONVERSATION_KIND : (req.kind ?? profile?.kind ?? 'shell');
+    const traits = traitsOf(kind);
     const command = (req.command ?? profile?.command ?? '').trim();
     const args = req.args ?? profile?.args ?? [];
     const story = req.storyId ? this.story(req.storyId) : undefined;
     // A session started inside a story works in the story's folder unless told otherwise.
     const cwd = conversation?.cwd || (req.cwd ?? '').trim() || story?.cwd || profile?.cwd || homedir();
-    const model = kind === 'claude' ? (req.model !== undefined ? req.model : (profile?.model ?? null)) || null : null;
+    const model = traits.models ? (req.model !== undefined ? req.model : (profile?.model ?? null)) || null : null;
     const name = (req.name ?? '').trim() || conversation?.title.slice(0, 48) || profile?.name || basename(command) || 'session';
     const color = (req.color ?? '').trim() || story?.color || profile?.color || DEFAULT_COLOR;
 
@@ -273,8 +275,8 @@ export class SessionManager {
       lastResizeAt: 0,
       profileId: profile?.id ?? null,
       launchModel: model,
-      // A new Claude session is started under its own id, which is then its conversation's id.
-      conversationId: kind === 'claude' ? (conversation?.id ?? id) : null,
+      // A new session that keeps conversations is started under its own id, which is then its conversation's id.
+      conversationId: traits.conversations ? (conversation?.id ?? id) : null,
       gitSeq: 0,
       generation: 0,
       retired: new Set(),
@@ -307,17 +309,18 @@ export class SessionManager {
     try {
       let launchArgs = args;
       const env: Record<string, string> = { ...withoutClaudeSessionMarkers(process.env), ...entry.env };
-      if (info.kind === 'claude') {
-        const launch = prepareClaudeLaunch({
+      const adapter = adapterOf(info.kind);
+      if (adapter) {
+        const launch = adapter.launch({
           sessionId: info.id,
           port: this.deps.port,
           hookToken: this.deps.hookToken,
-          model: entry.launchModel,
           hookScriptPath: this.deps.hookScriptPath,
           statusScriptPath: this.deps.statusScriptPath,
-          extraArgs: args,
+          args,
+          model: entry.launchModel,
           resumeId,
-          conversationId: entry.conversationId ?? undefined,
+          conversationId: entry.conversationId,
         });
         launchArgs = launch.args;
         Object.assign(env, launch.env);
@@ -339,7 +342,7 @@ export class SessionManager {
     entry.info.status = 'exited';
     entry.info.reason = null;
     entry.info.error = problem;
-    cleanupClaudeLaunch(entry.info.id);
+    cleanupLaunch(entry.info.id);
   }
 
   /**
@@ -357,7 +360,7 @@ export class SessionManager {
     // neither close the session nor remove the settings file of the new process.
     entry.generation++;
     this.stop(entry);
-    cleanupClaudeLaunch(id);
+    cleanupLaunch(id);
 
     const from = info.git?.worktree ?? info.cwd;
     const cwd = mapIntoWorktree(info.liveCwd ?? info.cwd, from, worktree);
@@ -371,7 +374,7 @@ export class SessionManager {
     entry.asked = null;
     entry.ready = false;
     info.cwd = cwd;
-    if (info.kind === 'claude') {
+    if (traitsOf(info.kind).conversations) {
       if (entry.conversationId) entry.retired.add(entry.conversationId);
       entry.conversationId = randomUUID();
       info.model = entry.launchModel;
@@ -434,7 +437,7 @@ export class SessionManager {
   /** The folder Claude Code says it is working in. Only an existing absolute folder counts. */
   setLiveCwd(id: string, cwd: unknown): void {
     const e = this.entries.get(id);
-    if (!e || e.info.kind !== 'claude' || e.info.status === 'exited') return;
+    if (!e || traitsOf(e.info.kind).status !== 'reports' || e.info.status === 'exited') return;
     if (typeof cwd !== 'string' || !isAbsolute(cwd) || !isDirectory(cwd)) return;
     const previous = e.info.liveCwd;
     if (previous !== null && samePath(previous, cwd)) return;
@@ -483,7 +486,7 @@ export class SessionManager {
       // A process replaced by restartIn: the session has moved on to another one.
       if (entry.generation !== generation) return;
       info.exitCode = code;
-      cleanupClaudeLaunch(info.id);
+      cleanupLaunch(info.id);
       // Removed by the user (reported then) or by the server stopping (not a closing at all).
       if (!this.entries.has(info.id)) return;
       this.emitClosed(entry);
@@ -574,7 +577,7 @@ export class SessionManager {
    */
   setConversation(id: string, conversationId: string): void {
     const e = this.entries.get(id);
-    if (!e || e.info.kind !== 'claude' || !CONVERSATION_ID.test(conversationId)) return;
+    if (!e || !traitsOf(e.info.kind).conversations || !CONVERSATION_ID.test(conversationId)) return;
     e.retired.clear();
     if (e.conversationId === conversationId) return;
     e.conversationId = conversationId;
@@ -773,7 +776,7 @@ export class SessionManager {
     if (e.pty && e.info.status !== 'exited') this.emitClosed(e);
     this.entries.delete(id);
     this.stop(e);
-    cleanupClaudeLaunch(id);
+    cleanupLaunch(id);
     this.emitChange();
     return true;
   }
@@ -800,7 +803,7 @@ export class SessionManager {
       this.entries.delete(id);
       e.pty?.kill();
       e.pty?.dispose();
-      cleanupClaudeLaunch(id);
+      cleanupLaunch(id);
     }
   }
 
