@@ -2,71 +2,27 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ActivityMeter } from '../../src/server/activity.js';
-import { parseStatusPayload, UsageStore, type StatusPayload } from '../../src/server/usage.js';
+import { CLAUDE_USAGE } from '../../src/server/claude-usage.js';
+import { UsageStore, type StatusReport, type UsageProvider } from '../../src/server/usage.js';
+import type { LimitReading, UsageSummary } from '../../src/shared/types.js';
 import { useTempHome } from '../helpers.js';
 
 const at = (y: number, m: number, d: number, h = 12, min = 0): number => new Date(y, m - 1, d, h, min).getTime();
 
-function payload(over: Partial<StatusPayload> = {}): StatusPayload {
-  return { modelId: 'claude-opus', modelName: 'Opus', costUsd: 0, tokensIn: 0, tokensOut: 0, fiveHour: null, sevenDay: null, ...over };
+type Over = Partial<Omit<StatusReport, 'provider' | 'limits'>> & { fiveHour?: LimitReading | null; sevenDay?: LimitReading | null };
+
+function payload(over: Over = {}): StatusReport {
+  const { fiveHour = null, sevenDay = null, ...rest } = over;
+  return { provider: 'claude', modelId: 'claude-opus', modelName: 'Opus', costUsd: 0, tokensIn: 0, tokensOut: 0, ...rest, limits: { five_hour: fiveHour, seven_day: sevenDay } };
 }
+/** The Claude Code limits of a summary, as the store used to give them. */
+function limitsOf(u: UsageSummary): { fiveHour: LimitReading | null; sevenDay: LimitReading | null; readAt: number | null } {
+  const p = u.providers[0]!;
+  const r = (key: string): LimitReading | null => p.limits.find((l) => l.key === key)?.reading ?? null;
+  return { fiveHour: r('five_hour'), sevenDay: r('seven_day'), readAt: p.limitsReadAt };
+}
+
 const noStory = { storyId: null, storyName: null };
-
-describe('parseStatusPayload', () => {
-  it('reads what Claude Code sends', () => {
-    const p = parseStatusPayload({
-      session_id: 'x',
-      model: { id: 'claude-haiku-5-5', display_name: 'Haiku 5.5' },
-      cost: { total_cost_usd: 0.00612855 },
-      context_window: { total_input_tokens: 61787, total_output_tokens: 4 },
-      rate_limits: { five_hour: { used_percentage: 58, resets_at: 1794921600 }, seven_day: { used_percentage: 31, resets_at: 1795075200 } },
-    });
-    expect(p).toEqual({
-      modelId: 'claude-haiku-5-5',
-      modelName: 'Haiku 5.5',
-      costUsd: 0.00612855,
-      tokensIn: 61787,
-      tokensOut: 4,
-      fiveHour: { usedPercentage: 58, resetsAt: 1794921600 * 1000 },
-      sevenDay: { usedPercentage: 31, resetsAt: 1795075200 * 1000 },
-    });
-  });
-
-  it('returns nulls for what is missing, instead of failing', () => {
-    expect(parseStatusPayload({})).toEqual({ modelId: null, modelName: null, costUsd: null, tokensIn: null, tokensOut: null, fiveHour: null, sevenDay: null });
-    expect(parseStatusPayload({ rate_limits: { five_hour: { used_percentage: 10, resets_at: 5 } } })!.sevenDay).toBeNull();
-  });
-
-  it('keeps names to a sane length and percentages on the scale', () => {
-    const p = parseStatusPayload({
-      model: { id: 'm'.repeat(5000), display_name: 'n'.repeat(5000) },
-      rate_limits: { five_hour: { used_percentage: 1e9, resets_at: 1794921600 } },
-    })!;
-    expect(p.modelId).toHaveLength(100);
-    expect(p.modelName).toHaveLength(100);
-    expect(p.fiveHour!.usedPercentage).toBe(100);
-  });
-
-  it('ignores values of the wrong type or out of range', () => {
-    const p = parseStatusPayload({
-      model: { id: 7, display_name: null },
-      cost: { total_cost_usd: 'a lot' },
-      context_window: { total_input_tokens: -5, total_output_tokens: Number.NaN },
-      rate_limits: { five_hour: { used_percentage: 'x', resets_at: 1 }, seven_day: 'soon' },
-    })!;
-    expect(p).toEqual({ modelId: null, modelName: null, costUsd: null, tokensIn: null, tokensOut: null, fiveHour: null, sevenDay: null });
-  });
-
-  it('accepts a reset time already in milliseconds', () => {
-    expect(parseStatusPayload({ rate_limits: { five_hour: { used_percentage: 1, resets_at: 1794921600000 } } })!.fiveHour!.resetsAt).toBe(1794921600000);
-  });
-
-  it('rejects what is not an object', () => {
-    expect(parseStatusPayload('x')).toBeNull();
-    expect(parseStatusPayload(null)).toBeNull();
-    expect(parseStatusPayload([1])).toBeNull();
-  });
-});
 
 describe('UsageStore', () => {
   const home = useTempHome();
@@ -82,19 +38,19 @@ describe('UsageStore', () => {
   });
 
   it('starts with nothing: no limits, zero cost, empty tables', () => {
-    expect(store.summary()).toEqual({
-      limits: { fiveHour: null, sevenDay: null, readAt: null },
-      today: { costUsd: 0, byModel: [], byStory: [] },
-      week: { costUsd: 0, byModel: [], byStory: [] },
-      month: { costUsd: 0, byModel: [], byStory: [] },
-    });
+    const empty = { costUsd: 0, tokensIn: 0, tokensOut: 0, byModel: [], byStory: [] };
+    const s = store.summary();
+    expect(s.providers.map((p) => [p.id, p.seen])).toEqual([['claude', false], ['codex', false]]);
+    expect(limitsOf(s)).toEqual({ fiveHour: null, sevenDay: null, readAt: null });
+    expect(s.providers[0]).toMatchObject({ today: empty, week: empty, month: empty });
+    expect(s.all).toMatchObject({ scope: [], costScope: [], today: { tokensIn: 0, tokensOut: 0, costUsd: null, byProvider: [], byStory: [] } });
   });
 
   it('turns a session’s running totals into amounts, counting each increase once', () => {
     store.record('s1', payload({ costUsd: 1, tokensIn: 100, tokensOut: 10 }), noStory);
     store.record('s1', payload({ costUsd: 1, tokensIn: 100, tokensOut: 10 }), noStory);
     store.record('s1', payload({ costUsd: 1.5, tokensIn: 180, tokensOut: 25 }), noStory);
-    const { today } = store.summary();
+    const { today } = store.summary().providers[0]!;
     expect(today.costUsd).toBeCloseTo(1.5);
     expect(today.byModel).toEqual([{ key: 'claude-opus', label: 'Opus', tokensIn: 180, tokensOut: 25, costUsd: 1.5 }]);
   });
@@ -103,7 +59,7 @@ describe('UsageStore', () => {
     store.record('s1', payload({ costUsd: 1 }), noStory);
     store.record('s2', payload({ costUsd: 3, modelId: 'claude-haiku', modelName: 'Haiku' }), noStory);
     store.record('s3', payload({ costUsd: 0.5 }), noStory);
-    const { today } = store.summary();
+    const { today } = store.summary().providers[0]!;
     expect(today.costUsd).toBeCloseTo(4.5);
     expect(today.byModel.map((l) => [l.label, l.costUsd])).toEqual([['Haiku', 3], ['Opus', 1.5]]);
   });
@@ -111,13 +67,13 @@ describe('UsageStore', () => {
   it('attributes what comes after a model switch to the new model', () => {
     store.record('s1', payload({ costUsd: 1 }), noStory);
     store.record('s1', payload({ costUsd: 4, modelId: 'claude-haiku', modelName: 'Haiku' }), noStory);
-    expect(store.summary().today.byModel.map((l) => [l.label, l.costUsd])).toEqual([['Haiku', 3], ['Opus', 1]]);
+    expect(store.summary().providers[0]!.today.byModel.map((l) => [l.label, l.costUsd])).toEqual([['Haiku', 3], ['Opus', 1]]);
   });
 
   it('groups by story, with sessions outside any story under "No story"', () => {
     store.record('s1', payload({ costUsd: 2 }), { storyId: 'a', storyName: 'Payroll' });
     store.record('s2', payload({ costUsd: 1 }), noStory);
-    expect(store.summary().today.byStory).toEqual([
+    expect(store.summary().providers[0]!.today.byStory).toEqual([
       { key: 'a', label: 'Payroll', tokensIn: 0, tokensOut: 0, costUsd: 2 },
       { key: '', label: 'No area', tokensIn: 0, tokensOut: 0, costUsd: 1 },
     ]);
@@ -127,15 +83,15 @@ describe('UsageStore', () => {
     store.record('s1', payload({ costUsd: 2 }), { storyId: 'a', storyName: 'Payroll' });
     store.record('s1', payload({ costUsd: 5 }), { storyId: 'b', storyName: 'Absence' });
     store.record('s2', payload({ costUsd: 1 }), { storyId: 'a', storyName: 'Payroll export' });
-    expect(store.summary().today.byStory.map((l) => [l.label, l.costUsd])).toEqual([['Absence', 3], ['Payroll export', 3]]);
+    expect(store.summary().providers[0]!.today.byStory.map((l) => [l.label, l.costUsd])).toEqual([['Absence', 3], ['Payroll export', 3]]);
   });
 
   it('never counts a negative amount when a running total goes down', () => {
     store.record('s1', payload({ costUsd: 5, tokensIn: 500 }), noStory);
     store.record('s1', payload({ costUsd: 2, tokensIn: 100 }), noStory);
-    expect(store.summary().today.costUsd).toBeCloseTo(5);
+    expect(store.summary().providers[0]!.today.costUsd).toBeCloseTo(5);
     store.record('s1', payload({ costUsd: 3, tokensIn: 150 }), noStory);
-    const { today } = store.summary();
+    const { today } = store.summary().providers[0]!;
     expect(today.costUsd).toBeCloseTo(6);
     expect(today.byModel[0]!.tokensIn).toBe(550);
   });
@@ -144,7 +100,7 @@ describe('UsageStore', () => {
     store.record('s1', payload({ costUsd: 2 }), noStory);
     store.record('s1', payload({ costUsd: null, tokensIn: null, tokensOut: null }), noStory);
     store.record('s1', payload({ costUsd: 3 }), noStory);
-    expect(store.summary().today.costUsd).toBeCloseTo(3);
+    expect(store.summary().providers[0]!.today.costUsd).toBeCloseTo(3);
   });
 
   it('puts what accrues after midnight on the new day', () => {
@@ -152,7 +108,7 @@ describe('UsageStore', () => {
     store.record('s1', payload({ costUsd: 4 }), noStory);
     now = at(2026, 11, 18, 0, 10);
     store.record('s1', payload({ costUsd: 5 }), noStory);
-    const s = store.summary();
+    const s = store.summary().providers[0]!;
     expect(s.today.costUsd).toBeCloseTo(1);
     expect(s.week.costUsd).toBeCloseTo(5);
   });
@@ -167,7 +123,7 @@ describe('UsageStore', () => {
     now = at(2026, 11, 11);
     store.record('day-6', payload({ costUsd: 1 }), noStory); // inside
     now = at(2026, 11, 17);
-    const s = store.summary();
+    const s = store.summary().providers[0]!;
     expect(s.week.costUsd).toBeCloseTo(1);
     expect(s.month.costUsd).toBeCloseTo(16);
   });
@@ -187,16 +143,16 @@ describe('UsageStore', () => {
       now = at(2026, 10, 25, 12);
       store.record('s1', payload({ costUsd: 10 }), noStory);
       now = at(2026, 10, 25, 23, 30);
-      expect(store.summary().week.costUsd).toBeCloseTo(10);
+      expect(store.summary().providers[0]!.week.costUsd).toBeCloseTo(10);
       now = at(2026, 10, 27, 23, 30);
-      expect(store.summary().week.costUsd).toBeCloseTo(10);
+      expect(store.summary().providers[0]!.week.costUsd).toBeCloseTo(10);
     });
 
     it('does not skip the 23-hour day', () => {
       now = at(2027, 3, 28, 12);
       store.record('s1', payload({ costUsd: 10 }), noStory);
       now = at(2027, 3, 29, 0, 30);
-      expect(store.summary().week.costUsd).toBeCloseTo(10);
+      expect(store.summary().providers[0]!.week.costUsd).toBeCloseTo(10);
     });
   });
 
@@ -209,7 +165,7 @@ describe('UsageStore', () => {
     store.record('edge', payload({ costUsd: 1 }), noStory);
     now = at(2026, 11, 17);
     store.record('new', payload({ costUsd: 0.5 }), noStory);
-    const s = store.summary();
+    const s = store.summary().providers[0]!;
     expect(s.today.costUsd).toBeCloseTo(0.5);
     expect(s.week.costUsd).toBeCloseTo(1.5);
     expect(s.month.costUsd).toBeCloseTo(11.5);
@@ -221,7 +177,7 @@ describe('UsageStore', () => {
     store.record('s1', payload({ fiveHour: { usedPercentage: 58, resetsAt: r5 }, sevenDay: { usedPercentage: 31, resetsAt: r7 } }), noStory);
     now += 60_000;
     store.record('s2', payload({ fiveHour: { usedPercentage: 60, resetsAt: r5 }, sevenDay: { usedPercentage: 31, resetsAt: r7 } }), noStory);
-    expect(store.summary().limits).toEqual({ fiveHour: { usedPercentage: 60, resetsAt: r5 }, sevenDay: { usedPercentage: 31, resetsAt: r7 }, readAt: now });
+    expect(limitsOf(store.summary())).toEqual({ fiveHour: { usedPercentage: 60, resetsAt: r5 }, sevenDay: { usedPercentage: 31, resetsAt: r7 }, readAt: now });
   });
 
   it('a payload without limits does not erase the reading it had', () => {
@@ -230,7 +186,7 @@ describe('UsageStore', () => {
     const readAt = now;
     now += 5000;
     store.record('s1', payload({ costUsd: 1 }), noStory);
-    expect(store.summary().limits).toEqual({ fiveHour: { usedPercentage: 58, resetsAt: r5 }, sevenDay: null, readAt });
+    expect(limitsOf(store.summary())).toEqual({ fiveHour: { usedPercentage: 58, resetsAt: r5 }, sevenDay: null, readAt });
   });
 
   it('is not fooled by a reading for a limit window that has already ended', () => {
@@ -240,14 +196,14 @@ describe('UsageStore', () => {
     now += 60_000;
     // An idle session re-sends what it knew an hour ago.
     store.record('idle', payload({ fiveHour: { usedPercentage: 95, resetsAt: now - 3_600_000 } }), noStory);
-    expect(store.summary().limits).toEqual({ fiveHour: live, sevenDay: null, readAt });
+    expect(limitsOf(store.summary())).toEqual({ fiveHour: live, sevenDay: null, readAt });
   });
 
   it('prefers the reading of the later window over an earlier one', () => {
     const later = { usedPercentage: 5, resetsAt: now + 5 * 3_600_000 };
     store.record('a', payload({ fiveHour: later }), noStory);
     store.record('b', payload({ fiveHour: { usedPercentage: 90, resetsAt: now + 1 * 3_600_000 } }), noStory);
-    expect(store.summary().limits.fiveHour).toEqual(later);
+    expect(limitsOf(store.summary()).fiveHour).toEqual(later);
   });
 
   it('takes a new window once the stored one has ended', () => {
@@ -255,19 +211,19 @@ describe('UsageStore', () => {
     now += 2000;
     const fresh = { usedPercentage: 3, resetsAt: now + 5 * 3_600_000 };
     store.record('a', payload({ fiveHour: fresh }), noStory);
-    expect(store.summary().limits.fiveHour).toEqual(fresh);
+    expect(limitsOf(store.summary()).fiveHour).toEqual(fresh);
   });
 
   it('cannot be made to alter every object in the process through a model or story name', () => {
     store.record('s1', payload({ costUsd: 5, modelId: '__proto__', modelName: 'evil' }), { storyId: 'constructor', storyName: 'evil story' });
     expect(({} as Record<string, unknown>).label).toBeUndefined();
     expect(({} as Record<string, unknown>).costUsd).toBeUndefined();
-    const { today } = store.summary();
+    const { today } = store.summary().providers[0]!;
     expect(today.costUsd).toBeCloseTo(5);
     expect(today.byModel).toEqual([{ key: '__proto__', label: 'evil', tokensIn: 0, tokensOut: 0, costUsd: 5 }]);
     expect(today.byStory.map((l) => [l.key, l.costUsd])).toEqual([['constructor', 5]]);
     store.flush();
-    expect(make().summary().today.costUsd).toBeCloseTo(5);
+    expect(make().summary().providers[0]!.today.costUsd).toBeCloseTo(5);
   });
 
   it('refuses an absurd jump instead of adding it to the totals', () => {
@@ -275,11 +231,11 @@ describe('UsageStore', () => {
     store.record('s1', payload({ costUsd: 1_000_000 }), noStory);
     store.record('s1', payload({ costUsd: 0 }), noStory);
     store.record('s1', payload({ costUsd: 1_000_000 }), noStory);
-    expect(store.summary().today.costUsd).toBeCloseTo(1);
+    expect(store.summary().providers[0]!.today.costUsd).toBeCloseTo(1);
     store.record('s1', payload({ costUsd: 1_000_000.5 }), noStory);
-    expect(store.summary().today.costUsd).toBeCloseTo(1.5);
+    expect(store.summary().providers[0]!.today.costUsd).toBeCloseTo(1.5);
     store.record('s2', payload({ tokensIn: 1e15 }), noStory);
-    expect(store.summary().today.byModel[0]!.tokensIn).toBe(0);
+    expect(store.summary().providers[0]!.today.byModel[0]!.tokensIn).toBe(0);
   });
 
   it('announces changes, and stays quiet when nothing changed', () => {
@@ -297,26 +253,26 @@ describe('UsageStore', () => {
       store.record('s1', payload({ costUsd: 2, fiveHour: { usedPercentage: 58, resetsAt: now + 3_600_000 } }), { storyId: 'a', storyName: 'Payroll' });
       store.flush();
       const again = make();
-      expect(again.summary().today.costUsd).toBeCloseTo(2);
-      expect(again.summary().today.byStory[0]!.label).toBe('Payroll');
-      expect(again.summary().limits.fiveHour).toEqual({ usedPercentage: 58, resetsAt: now + 3_600_000 });
+      expect(again.summary().providers[0]!.today.costUsd).toBeCloseTo(2);
+      expect(again.summary().providers[0]!.today.byStory[0]!.label).toBe('Payroll');
+      expect(limitsOf(again.summary()).fiveHour).toEqual({ usedPercentage: 58, resetsAt: now + 3_600_000 });
     });
 
     it('starts from nothing and keeps a corrupt file aside', () => {
       writeFileSync(file, '{ broken');
       const s = make();
-      expect(s.summary().today.costUsd).toBe(0);
+      expect(s.summary().providers[0]!.today.costUsd).toBe(0);
       s.record('s1', payload({ costUsd: 1 }), noStory);
       s.flush();
       expect(readFileSync(file + '.bad', 'utf8')).toBe('{ broken');
-      expect(JSON.parse(readFileSync(file, 'utf8')).version).toBe(2);
+      expect(JSON.parse(readFileSync(file, 'utf8')).version).toBe(3);
     });
 
     it('sets aside a file from the older way of counting, so nothing is counted twice', () => {
       const old = JSON.stringify({ version: 1, days: { '2026-11-17': { models: { m: { label: 'M', costUsd: 9, tokensIn: 1, tokensOut: 1 } }, stories: {} } } });
       writeFileSync(file, old);
       const s = make();
-      expect(s.summary().today.costUsd).toBe(0);
+      expect(s.summary().providers[0]!.today.costUsd).toBe(0);
       expect(readFileSync(file + '.old', 'utf8')).toBe(old);
     });
 
@@ -330,11 +286,11 @@ describe('UsageStore', () => {
     });
 
     it('tolerates a file whose content has the wrong shape', () => {
-      writeFileSync(file, JSON.stringify({ version: 2, days: 'x', files: [1, 2], names: 5, limits: 7 }));
+      writeFileSync(file, JSON.stringify({ version: 3, days: 'x', files: [1, 2], names: 5, limits: 7 }));
       const s = make();
-      expect(s.summary().today.costUsd).toBe(0);
+      expect(s.summary().providers[0]!.today.costUsd).toBe(0);
       s.record('s1', payload({ costUsd: 1 }), noStory);
-      expect(s.summary().today.costUsd).toBeCloseTo(1);
+      expect(s.summary().providers[0]!.today.costUsd).toBeCloseTo(1);
     });
 
     it('drops days older than 90 when it saves', () => {
@@ -360,6 +316,105 @@ describe('UsageStore', () => {
       store.flush();
       expect(readFileSync(file, 'utf8')).toBe('marker');
     });
+  });
+});
+
+const CODEX: UsageProvider = {
+  id: 'codex',
+  label: 'Codex',
+  reportsCost: false,
+  about: 'Tokens Codex reported.',
+  limits: [{ key: 'primary', label: 'Primary limit', short: 'Primary', hero: true }],
+};
+
+function codex(over: Partial<StatusReport> = {}): StatusReport {
+  return { provider: 'codex', modelId: 'gpt-x', modelName: 'GPT X', costUsd: null, tokensIn: 0, tokensOut: 0, limits: {}, ...over };
+}
+
+describe('UsageStore with several providers', () => {
+  const home = useTempHome();
+  let now = 0;
+  let file = '';
+  const make = (): UsageStore => new UsageStore({ now: () => now, file, providers: [CLAUDE_USAGE, CODEX] });
+
+  beforeEach(() => {
+    now = at(2026, 11, 17);
+    file = join(home.dir(), 'usage.json');
+  });
+
+  it('lists every provider, and marks as seen only those with something recorded', () => {
+    const store = make();
+    store.record('c1', codex({ tokensIn: 10, tokensOut: 2 }), noStory);
+    expect(store.summary().providers.map((p) => [p.id, p.seen])).toEqual([['claude', false], ['codex', true]]);
+  });
+
+  it('gives no cost for a provider that reports none, even when a report carries one', () => {
+    const store = make();
+    store.record('c1', codex({ costUsd: 5, tokensIn: 10, tokensOut: 2 }), { storyId: 'a', storyName: 'Payroll' });
+    const p = store.summary().providers.find((x) => x.id === 'codex')!;
+    expect(p.today.costUsd).toBeNull();
+    expect(p.today.tokensIn).toBe(10);
+    expect(p.today.byModel.map((l) => [l.label, l.costUsd])).toEqual([['GPT X', null]]);
+    expect(p.today.byStory.map((l) => [l.label, l.costUsd])).toEqual([['Payroll', null]]);
+  });
+
+  it('totals tokens of every provider seen, and cost only of those that report one', () => {
+    const store = make();
+    store.record('s1', payload({ costUsd: 2, tokensIn: 100, tokensOut: 10 }), { storyId: 'a', storyName: 'Payroll' });
+    store.record('c1', codex({ tokensIn: 50, tokensOut: 5 }), { storyId: 'a', storyName: 'Payroll' });
+    const { all } = store.summary();
+    expect(all.scope).toEqual(['Claude Code', 'Codex']);
+    expect(all.costScope).toEqual(['Claude Code']);
+    expect(all.today).toMatchObject({ tokensIn: 150, tokensOut: 15 });
+    expect(all.today.costUsd).toBeCloseTo(2);
+    expect(all.today.byProvider.map((l) => [l.key, l.tokensIn, l.costUsd])).toEqual([['claude', 100, 2], ['codex', 50, null]]);
+    expect(all.today.byStory.map((l) => [l.label, l.tokensIn, l.costUsd])).toEqual([['Payroll', 150, 2]]);
+  });
+
+  it('keeps the limits of each provider apart', () => {
+    const store = make();
+    store.record('s1', payload({ fiveHour: { usedPercentage: 40, resetsAt: now + 1000 } }), noStory);
+    store.record('c1', codex({ limits: { primary: { usedPercentage: 90, resetsAt: now + 2000 } } }), noStory);
+    const [claude, cx] = store.summary().providers;
+    expect(claude!.limits.map((l) => [l.key, l.reading?.usedPercentage ?? null])).toEqual([['seven_day', null], ['five_hour', 40]]);
+    expect(cx!.limits.map((l) => [l.key, l.reading?.usedPercentage ?? null])).toEqual([['primary', 90]]);
+  });
+
+  it('ignores limits a provider does not declare, and reports of providers it does not know', () => {
+    const store = make();
+    store.record('c1', codex({ limits: { five_hour: { usedPercentage: 10, resetsAt: now + 1000 } } }), noStory);
+    store.record('x1', { ...codex({ tokensIn: 7 }), provider: 'unknown' }, noStory);
+    const u = store.summary();
+    expect(u.providers.find((p) => p.id === 'codex')!.limits.map((l) => l.key)).toEqual(['primary']);
+    expect(u.all.today.tokensIn).toBe(0);
+  });
+
+  it('reads a version 2 file as Claude Code figures, limits included, and saves it as version 3', () => {
+    const r5 = now + 3_600_000;
+    writeFileSync(
+      file,
+      JSON.stringify({
+        version: 2,
+        days: { '2026-11-17': { models: { 'claude-opus': { label: 'Opus', costUsd: 4, tokensIn: 30, tokensOut: 3 } }, stories: { a: { label: 'Payroll', costUsd: 4, tokensIn: 30, tokensOut: 3 } } } },
+        limits: { fiveHour: { usedPercentage: 58, resetsAt: r5 }, sevenDay: null, readAt: now },
+        files: {},
+        names: {},
+      }),
+    );
+    const store = make();
+    const u = store.summary();
+    const claude = u.providers.find((p) => p.id === 'claude')!;
+    expect(claude.seen).toBe(true);
+    expect(claude.today.costUsd).toBeCloseTo(4);
+    expect(claude.today.byModel.map((l) => l.label)).toEqual(['Opus']);
+    expect(claude.today.byStory.map((l) => l.label)).toEqual(['Payroll']);
+    expect(limitsOf(u)).toEqual({ fiveHour: { usedPercentage: 58, resetsAt: r5 }, sevenDay: null, readAt: now });
+    expect(u.providers.find((p) => p.id === 'codex')!.seen).toBe(false);
+    store.flush();
+    const saved = JSON.parse(readFileSync(file, 'utf8'));
+    expect(saved.version).toBe(3);
+    expect(Object.keys(saved.days['2026-11-17'])).toEqual(['claude']);
+    expect(make().summary().providers[0]!.today.costUsd).toBeCloseTo(4);
   });
 });
 

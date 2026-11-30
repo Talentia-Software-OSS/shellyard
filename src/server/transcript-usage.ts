@@ -1,6 +1,9 @@
-import { open } from 'node:fs/promises';
-import { listTranscriptFilesAsync } from './conversations.js';
-import type { CostSpan, FileState, ModelTotals, ScannedAmount, UsageStore } from './usage.js';
+import { CLAUDE_USAGE } from './claude-usage.js';
+import { claudeProjectsDir, listTranscriptFilesAsync } from './conversations.js';
+import type { CostSpan, FileState, ModelTotals, ScannedAmount, UsageFileSource, UsageStore } from './usage.js';
+import { emptyFileState, UsageScanner } from './usage-scanner.js';
+
+export { emptyFileState };
 
 // What Claude Code costs is read from its own transcripts. After every turn it writes a
 // "cost-state" line holding the running totals of the conversation, per model: its own
@@ -9,23 +12,15 @@ import type { CostSpan, FileState, ModelTotals, ScannedAmount, UsageStore } from
 // covers every Claude Code session on the machine, in whatever window it runs, which is
 // what "today's cost" has to mean.
 //
-// Transcripts grow to many megabytes, so each is read once and then only where it has grown,
-// a bounded amount at a time. The format is not a documented contract: lines that are not
-// understood are skipped.
+// The usage scanner (usage-scanner.ts) reads transcripts only where they have grown, a bounded
+// amount at a time. The format is not a documented contract: lines that are not understood
+// are skipped.
 
 const COST_MARK = '"type":"cost-state"';
 const TIME_MARK = '"timestamp":"';
-/** Transcripts not written for longer than the longest period shown are not worth reading. */
-const MAX_AGE_MS = 31 * 24 * 3600 * 1000;
 const MAX_TOTAL_COST = 1e6;
 const MAX_TOTAL_TOKENS = 1e13;
 const MAX_MODEL_ID = 100;
-/** A single line can be longer than one step; the read grows up to this to get past it. */
-const MAX_READ_BYTES = 64 * 1024 * 1024;
-
-export function emptyFileState(): FileState {
-  return { offset: 0, lastAt: 0, models: Object.create(null) as Record<string, ModelTotals> };
-}
 
 const num = (v: unknown, max: number): number | null => (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= max ? v : null);
 
@@ -106,23 +101,13 @@ export function scanText(
   return { state: { offset: prev.offset, lastAt, models }, amounts, spans };
 }
 
-/** Reads part of a file without blocking: opening a file can take a while on some systems. */
-async function readBytes(file: string, start: number, length: number): Promise<Buffer> {
-  const handle = await open(file, 'r');
-  try {
-    const buffer = Buffer.alloc(length);
-    const { bytesRead } = await handle.read(buffer, 0, length, start);
-    return buffer.subarray(0, bytesRead);
-  } finally {
-    await handle.close();
-  }
-}
-
-interface Pending {
-  id: string;
-  file: string;
-  size: number;
-  mtimeMs: number;
+/** Claude Code's transcripts, as a usage source: one file per conversation, named by its id. */
+export function claudeTranscripts(dir: () => string = claudeProjectsDir): UsageFileSource {
+  return {
+    provider: CLAUDE_USAGE.id,
+    list: () => listTranscriptFilesAsync(dir()),
+    scan: scanText,
+  };
 }
 
 export interface ScannerDeps {
@@ -133,66 +118,9 @@ export interface ScannerDeps {
   storyOf: (conversationId: string) => { storyId: string | null; storyName: string | null };
 }
 
-export class TranscriptScanner {
-  private queue: Pending[] = [];
-
-  constructor(private readonly deps: ScannerDeps) {}
-
-  /** Finds the transcripts that have something unread, most recently written first. */
-  private async refill(): Promise<void> {
-    const oldest = this.deps.now() - MAX_AGE_MS;
-    this.queue = (await listTranscriptFilesAsync(this.deps.dir()))
-      .filter((t) => t.mtimeMs >= oldest)
-      .filter((t) => t.size !== (this.deps.usage.fileState(t.file)?.offset ?? 0))
-      .sort((a, b) => b.mtimeMs - a.mtimeMs);
-  }
-
-  /**
-   * Reads up to about `budget` bytes of unread transcript. Returns whether more is waiting,
-   * so that the caller can come back soon instead of at its idle pace.
-   */
-  async tick(budget: number): Promise<boolean> {
-    if (this.queue.length === 0) await this.refill();
-    let left = budget;
-    while (left > 0 && this.queue.length > 0) {
-      const t = this.queue[0]!;
-      const used = await this.readSome(t, left);
-      if (used === 0 || (this.deps.usage.fileState(t.file)?.offset ?? 0) >= t.size) this.queue.shift();
-      if (used === 0) continue;
-      left -= used;
-    }
-    return this.queue.length > 0;
-  }
-
-  /** Reads the next complete lines of one transcript. Returns the bytes consumed. */
-  private async readSome(t: Pending, budget: number): Promise<number> {
-    const { usage } = this.deps;
-    let state = usage.fileState(t.file) ?? emptyFileState();
-    // Shorter than what was already read: the file was replaced. Its totals start again.
-    if (t.size < state.offset) state = emptyFileState();
-    if (t.size <= state.offset) return 0;
-
-    let want = Math.min(Math.max(budget, 64 * 1024), t.size - state.offset);
-    let chunk: Buffer;
-    let lastNewline: number;
-    try {
-      for (;;) {
-        chunk = await readBytes(t.file, state.offset, want);
-        lastNewline = chunk.lastIndexOf(0x0a);
-        const more = state.offset + chunk.length < t.size;
-        // One line longer than the step: read further until it ends, within reason.
-        if (lastNewline >= 0 || !more || want >= MAX_READ_BYTES) break;
-        want = Math.min(want * 4, MAX_READ_BYTES, t.size - state.offset);
-      }
-    } catch {
-      return 0; // deleted or locked; it is looked at again at the next listing
-    }
-    // A last line with no end yet is still being written: leave it for next time.
-    if (lastNewline < 0) return 0;
-
-    const complete = chunk.subarray(0, lastNewline + 1);
-    const scanned = scanText(complete.toString('utf8'), state, t.mtimeMs);
-    usage.applyScan(t.file, { ...scanned.state, offset: state.offset + complete.length }, scanned.amounts, this.deps.storyOf(t.id), t.id, scanned.spans);
-    return complete.length;
+/** A scanner of Claude Code's transcripts alone. */
+export class TranscriptScanner extends UsageScanner {
+  constructor(deps: ScannerDeps) {
+    super({ sources: [claudeTranscripts(deps.dir)], usage: deps.usage, now: deps.now, storyOf: deps.storyOf });
   }
 }

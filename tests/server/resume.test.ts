@@ -129,21 +129,21 @@ describe('sessions and conversations', () => {
 
 describe('usage of a resumed conversation', () => {
   const home = useTempHome();
-  const p = (costUsd: number) => ({ modelId: 'm', modelName: 'M', costUsd, tokensIn: 100, tokensOut: 10, fiveHour: null, sevenDay: null });
+  const p = (costUsd: number) => ({ modelId: 'm', modelName: 'M', costUsd, tokensIn: 100, tokensOut: 10, provider: 'claude', limits: {} });
 
   it('does not count again what the conversation had already cost before it was resumed', () => {
     const store = new UsageStore({ now: Date.now, file: join(home.dir(), 'usage.json') });
     // Claude Code restores the running total of the earlier run on resume.
     store.record('s1', p(4), { storyId: null, storyName: null, resumed: true });
-    expect(store.summary().today.costUsd).toBe(0);
+    expect(store.summary().providers[0]!.today.costUsd).toBe(0);
     store.record('s1', p(4.5), { storyId: null, storyName: null, resumed: true });
-    expect(store.summary().today.costUsd).toBeCloseTo(0.5);
+    expect(store.summary().providers[0]!.today.costUsd).toBeCloseTo(0.5);
   });
 
   it('still counts a new session from zero', () => {
     const store = new UsageStore({ now: Date.now, file: join(home.dir(), 'usage.json') });
     store.record('s1', p(4), { storyId: null, storyName: null, resumed: false });
-    expect(store.summary().today.costUsd).toBeCloseTo(4);
+    expect(store.summary().providers[0]!.today.costUsd).toBeCloseTo(4);
   });
 });
 
@@ -249,19 +249,19 @@ describe('over http, and across a restart of the server', () => {
       let usage: any;
       for (let i = 0; i < 80; i++) {
         usage = (await call(s, 'GET', '/api/usage')).json;
-        if (Math.abs(usage.today.costUsd - want) < 1e-6) break;
+        if (Math.abs(usage.providers[0].today.costUsd - want) < 1e-6) break;
         await new Promise((r) => setTimeout(r, 100));
       }
       return usage;
     };
     const usage = await settle(9.25);
-    expect(usage.today.costUsd).toBeCloseTo(9.25);
-    expect(usage.today.byModel.map((l: { key: string; label: string }) => [l.key, l.label])).toEqual([['claude-m', 'Model M']]);
-    expect(usage.today.byStory.map((l: { label: string; costUsd: number }) => [l.label, l.costUsd])).toEqual([['Payroll', 7.25], ['No area', 2]]);
+    expect(usage.providers[0].today.costUsd).toBeCloseTo(9.25);
+    expect(usage.providers[0].today.byModel.map((l: { key: string; label: string }) => [l.key, l.label])).toEqual([['claude-m', 'Model M']]);
+    expect(usage.providers[0].today.byStory.map((l: { label: string; costUsd: number }) => [l.label, l.costUsd])).toEqual([['Payroll', 7.25], ['No area', 2]]);
     // The session ends and its transcript catches up: the total must not move.
     appendFileSync(join(dir, `${CONV}.jsonl`), JSON.stringify({ type: 'cost-state', sessionId: CONV, modelUsage: { 'claude-m': { costUSD: 7.25, inputTokens: 100, outputTokens: 10 } } }) + '\n');
     await new Promise((r) => setTimeout(r, 4000));
-    expect((await settle(9.25)).today.costUsd).toBeCloseTo(9.25);
+    expect((await settle(9.25)).providers[0].today.costUsd).toBeCloseTo(9.25);
   });
 
   it('brings the sessions back after a restart: Claude with its conversation, shells in their folder', async () => {

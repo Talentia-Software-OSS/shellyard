@@ -151,6 +151,15 @@ describe('order', () => {
       expect(ptys.last().opts.env.SHELLYARD_SESSION_ID).toBeUndefined();
     });
 
+    it('starts another AI tool as its launcher says, idle and without a model or conversation', () => {
+      const s = mgr.create({ kind: 'agent', command: node, cwd: tmp, args: ['--yolo'], model: 'opus' });
+      expect(ptys.last().launch.args).toEqual(['--yolo']);
+      expect(ptys.last().opts.env.SHELLYARD_SESSION_ID).toBeUndefined();
+      expect(s.status).toBe('idle');
+      expect(s.model).toBeNull();
+      expect(s.resumed).toBe(false);
+    });
+
     it('does not leak nested-session markers into hosted sessions', () => {
       process.env.CLAUDE_CODE_CHILD_SESSION = '1';
       try {
@@ -371,7 +380,7 @@ describe('order', () => {
       const sh = shell();
       expect(mgr.typePrompt(working.id, 'x')).toBe('busy');
       expect(mgr.typePrompt(blocked.id, 'x')).toBe('busy');
-      expect(mgr.typePrompt(sh.id, 'x')).toBe('not-claude');
+      expect(mgr.typePrompt(sh.id, 'x')).toBe('no-prompts');
       expect(mgr.typePrompt('nope', 'x')).toBe('missing');
       for (const p of ptys.ptys) expect(p.written).toEqual([]);
     });

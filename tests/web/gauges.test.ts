@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { resolveEffects } from '../../src/web/effects.js';
-import { durationLabel, formatTokens, formatUsd, limitDisplay, needleAngle, odometerDigits, revLevel, zoneOf } from '../../src/web/gauges.js';
+import { durationLabel, formatCost, formatTokens, formatUsd, limitDisplay, limitsProvider, needleAngle, odometerDigits, revLevel, zoneOf } from '../../src/web/gauges.js';
+import type { ProviderUsage, UsageSummary } from '../../src/shared/types.js';
 
 describe('needleAngle', () => {
   it('sweeps 240 degrees, from -120 at zero to +120 at full scale', () => {
@@ -110,5 +111,39 @@ describe('effects', () => {
     expect(resolveEffects(null, false)).toBe('full');
     expect(resolveEffects(null, true)).toBe('reduced');
     expect(resolveEffects('nonsense', true)).toBe('reduced');
+  });
+});
+
+describe('formatCost', () => {
+  it('says when a provider reports no cost, rather than showing zero', () => {
+    expect(formatCost(null)).toBe('not reported');
+    expect(formatCost(0)).toBe('$0.00');
+    expect(formatCost(3.456)).toBe('$3.46');
+  });
+});
+
+describe('limitsProvider', () => {
+  const period = { costUsd: 0, tokensIn: 0, tokensOut: 0, byModel: [], byStory: [] };
+  const provider = (id: string, reading: boolean): ProviderUsage => ({
+    id,
+    label: id,
+    reportsCost: true,
+    about: '',
+    seen: reading,
+    limits: [{ key: 'k', label: 'K', short: 'K', hero: true, reading: reading ? { usedPercentage: 5, resetsAt: 1 } : null }],
+    limitsReadAt: reading ? 1 : null,
+    today: period,
+    week: period,
+    month: period,
+  });
+  const summary = (...providers: ProviderUsage[]): UsageSummary => ({
+    providers,
+    all: { scope: [], costScope: [], today: { tokensIn: 0, tokensOut: 0, costUsd: null, byProvider: [], byStory: [] }, week: { tokensIn: 0, tokensOut: 0, costUsd: null, byProvider: [], byStory: [] }, month: { tokensIn: 0, tokensOut: 0, costUsd: null, byProvider: [], byStory: [] } },
+  });
+
+  it('shows the first provider with a reading, else the main one', () => {
+    expect(limitsProvider(null)).toBeNull();
+    expect(limitsProvider(summary(provider('a', false), provider('b', true)))!.id).toBe('b');
+    expect(limitsProvider(summary(provider('a', false), provider('b', false)))!.id).toBe('a');
   });
 });

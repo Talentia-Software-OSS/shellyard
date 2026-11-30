@@ -105,7 +105,7 @@ describe('http api', () => {
     return status;
   };
 
-  const newSession = async (kind: 'shell' | 'claude' = 'shell') =>
+  const newSession = async (kind: 'shell' | 'claude' | 'codex' = 'shell') =>
     (await call('POST', '/api/sessions', { body: JSON.stringify({ kind, command: process.execPath, cwd: home.dir() }) })).json();
 
   describe('gatekeeping', () => {
@@ -372,7 +372,7 @@ describe('http api', () => {
         { id: a.id, outcome: 'sent' },
         { id: b.id, outcome: 'busy' },
         { id: fresh.id, outcome: 'starting' },
-        { id: sh.id, outcome: 'not-claude' },
+        { id: sh.id, outcome: 'no-prompts' },
         { id: 'gone', outcome: 'missing' },
       ]);
       expect(ptys.ptys.find((p) => p.written.length > 0)?.written[0]).toBe('\x1b[200~run the tests\x1b[201~');
@@ -594,8 +594,8 @@ describe('http api', () => {
     it('is empty at first, and needs the token', async () => {
       expect((await call('GET', '/api/usage', { auth: 'none' })).status).toBe(401);
       const u = (await call('GET', '/api/usage')).json();
-      expect(u.today).toEqual({ costUsd: 0, byModel: [], byStory: [] });
-      expect(u.limits).toEqual({ fiveHour: null, sevenDay: null, readAt: null });
+      expect(u.providers[0].today).toEqual({ costUsd: 0, tokensIn: 0, tokensOut: 0, byModel: [], byStory: [] });
+      expect(u.providers[0].limits.map((l: { reading: unknown }) => l.reading)).toEqual([null, null]);
     });
 
     it('records what a session reports as it goes, under its story, and updates its model', async () => {
@@ -604,11 +604,32 @@ describe('http api', () => {
       const r = await call('POST', `/api/status/${c.id}`, { auth: 'hook', body: status(1.25, 'Haiku') });
       expect(r.status).toBe(204);
       const u = (await call('GET', '/api/usage')).json();
-      expect(u.today.costUsd).toBeCloseTo(1.25);
-      expect(u.today.byModel).toEqual([{ key: 'claude-haiku', label: 'Haiku', tokensIn: 1000, tokensOut: 50, costUsd: 1.25 }]);
-      expect(u.today.byStory.map((l: { label: string }) => l.label)).toEqual(['Payroll']);
-      expect(u.limits.fiveHour).toEqual({ usedPercentage: 58, resetsAt: resets5 * 1000 });
+      expect(u.providers[0].today.costUsd).toBeCloseTo(1.25);
+      expect(u.providers[0].today.byModel).toEqual([{ key: 'claude-haiku', label: 'Haiku', tokensIn: 1000, tokensOut: 50, costUsd: 1.25 }]);
+      expect(u.providers[0].today.byStory.map((l: { label: string }) => l.label)).toEqual(['Payroll']);
+      expect(u.providers[0].limits.find((l: { key: string }) => l.key === 'five_hour').reading).toEqual({ usedPercentage: 58, resetsAt: resets5 * 1000 });
       expect(mgr.get(c.id)!.model).toBe('Haiku');
+    });
+
+    it('reads the report of another AI tool through its adapter', async () => {
+      const c = await newSession('codex');
+      const report = JSON.stringify({ type: 'agent-turn-complete', 'thread-id': '0199a213-81c0-7800-8aa1-bbab2a035a53', 'turn-id': '1', cwd: home.dir() });
+      expect((await call('POST', `/api/report/${c.id}`, { auth: 'hook', body: report })).status).toBe(204);
+      expect(mgr.get(c.id)).toMatchObject({ status: 'attention', reason: 'finished' });
+      expect(mgr.conversationOf(c.id)).toBe('0199a213-81c0-7800-8aa1-bbab2a035a53');
+    });
+
+    it('accepts a report only with the hook token, for a live session whose kind reads reports', async () => {
+      const c = await newSession('codex');
+      const shell = await newSession('shell');
+      const report = JSON.stringify({ type: 'agent-turn-complete' });
+      expect((await call('POST', `/api/report/${c.id}`, { auth: 'user', body: report })).status).toBe(403);
+      expect((await call('POST', `/api/report/${c.id}`, { auth: 'none', body: report })).status).toBe(403);
+      expect((await call('GET', `/api/report/${c.id}`, { auth: 'hook' })).status).toBe(405);
+      expect((await call('POST', `/api/report/${c.id}`, { auth: 'hook', body: '{ nope' })).status).toBe(400);
+      expect((await call('POST', '/api/report/nope', { auth: 'hook', body: report })).status).toBe(404);
+      expect((await call('POST', `/api/report/${shell.id}`, { auth: 'hook', body: report })).status).toBe(404);
+      expect(mgr.get(c.id)!.status).toBe('idle');
     });
 
     it('accepts a status report only with the hook token, for a session that exists', async () => {
@@ -618,7 +639,7 @@ describe('http api', () => {
       expect((await call('POST', '/api/status/nope', { auth: 'hook', body: status(1) })).status).toBe(404);
       expect((await call('POST', `/api/status/${c.id}`, { auth: 'hook', body: '{ nope' })).status).toBe(400);
       expect((await call('POST', `/api/status/${c.id}`, { auth: 'hook', body: '"text"' })).status).toBe(400);
-      expect((await call('GET', '/api/usage')).json().today.costUsd).toBe(0);
+      expect((await call('GET', '/api/usage')).json().providers[0].today.costUsd).toBe(0);
     });
 
     it('still accepts the last report of a session that has just exited', async () => {
@@ -626,8 +647,8 @@ describe('http api', () => {
       ptys.last().exit(0);
       expect((await call('POST', `/api/status/${c.id}`, { auth: 'hook', body: status(2) })).status).toBe(204);
       const u = (await call('GET', '/api/usage')).json();
-      expect(u.limits.fiveHour.usedPercentage).toBe(58);
-      expect(u.today.costUsd).toBeCloseTo(2);
+      expect(u.providers[0].limits.find((l: { key: string }) => l.key === 'five_hour').reading.usedPercentage).toBe(58);
+      expect(u.providers[0].today.costUsd).toBeCloseTo(2);
     });
   });
 
@@ -896,7 +917,7 @@ describe.skipIf(!hasGit)('http api: git', () => {
     expect(mgr.get(s.id)!.liveCwd).toBeNull();
     expect(mgr.get(s.id)!.status).toBe('idle');
     expect(mgr.get(s.id)!.model).toBeNull();
-    expect((await call('GET', '/api/usage')).json().today.costUsd).toBe(0);
+    expect((await call('GET', '/api/usage')).json().providers[0].today.costUsd).toBe(0);
 
     const current = await call('POST', `/api/hooks/${s.id}`, { auth: 'hook', body: JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: fresh, cwd: plain }) });
     expect(current.status).toBe(204);

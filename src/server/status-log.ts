@@ -1,4 +1,5 @@
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { followsStatus } from '../shared/agents.js';
 import type { FlowDay, FlowSegment, FlowState, FlowSummary, SessionInfo } from '../shared/types.js';
 
 // What the Claude sessions did, as the user lived it: how long they waited on the user, how
@@ -113,14 +114,14 @@ export class StatusLog {
     this.workingSince = now;
   }
 
-  /** Takes the session list after a change; Claude sessions only. */
+  /** Takes the session list after a change; only the sessions whose status is followed. */
   observe(sessions: SessionInfo[]): void {
     const now = this.deps.now();
     this.settleWorking(now);
     const seen = new Set<string>();
     let working = 0;
     for (const s of sessions) {
-      if (s.kind !== 'claude') continue;
+      if (!followsStatus(s.kind)) continue;
       seen.add(s.id);
       const state = flowState(s);
       if (state === 'working') working++;

@@ -1,9 +1,9 @@
 # ShellYard
 
-Run several Claude Code sessions and shells at once, in one browser page, and see at a glance
-which of them is waiting for you.
+Run several AI coding tools (Claude Code, the Codex CLI, any other that runs in a terminal) and
+shells at once, in one browser page, and see at a glance which of them is waiting for you.
 
-ShellYard starts real terminal processes on your machine (PowerShell, bash, `claude`, anything else)
+ShellYard starts real terminal processes on your machine (PowerShell, bash, `claude`, `codex`, anything else)
 and shows them in a local web page. Each process is the same one you would get in a terminal
 window: your profile, your PATH, your permissions. The page is its screen and keyboard.
 
@@ -478,6 +478,17 @@ What these figures are, and are not:
   the limit has reset since the last reading. Accounts without plan limits (API keys) show
   "no data".
 
+Each AI tool's usage is kept apart. When more than one has been used on this machine, the Usage
+view has a tab per tool and an **All** tab that adds them up: tokens of every tool, and cost only
+of the tools that report one (it says which). Limits are never added up: each tool has its own
+dials, and the header shows those of the tool that has a reading.
+
+- **Codex CLI.** Its tokens are read from the conversation files Codex keeps (under
+  `$CODEX_HOME/sessions`, `~/.codex` by default), by day, model and area, whoever started the
+  session. Codex reports no cost, so its cost shows as "not reported", never $0. Its 5-hour and
+  weekly limits are those of your ChatGPT plan as Codex last wrote them. The format of these
+  files is not documented by OpenAI: lines that are not understood are skipped.
+
 History is kept for 90 days in `usage.json`.
 
 The Usage view also shows **Your flow today**: how long Claude Code sessions were blocked on you,
@@ -530,6 +541,45 @@ the last lines of `shellyard.log`; the access tokens and the page's address are 
 can be attached to an issue. The fifty newest are kept. Refusals you can act on (a branch git
 turns down, a session that cannot start) are not errors here: they are said where they happen.
 
+## AI tools
+
+A launcher has a kind: *Claude Code*, *Codex CLI*, *AI tool (any other)* or *Shell or other
+program*. A launcher for Claude Code and for the Codex CLI is offered when `claude` or `codex` is on
+the PATH; any other tool is added as a launcher of kind *AI tool (any other)*. What each kind gets:
+
+| | Claude Code | Codex CLI | AI tool (any other) | Shell or other program |
+|---|---|---|---|---|
+| Status | Reported by the tool: working, finished, needs you | From its output, and finished at the end of each turn | From its output: working, possibly waiting | Always running |
+| Permission requests in the attention panel | Yes | No | No | No |
+| Prompts typed by ShellYard (tickets, recipes, schedules, send to several) | Yes | No | No | No |
+| Continues its conversation after a restart or a reopen | Yes | Yes | No | No |
+| Conversations view | Yes | No | No | No |
+| Model chosen at start | From the model list | Typed in | No | No |
+| Usage view | Cost, tokens and plan limits | Tokens and plan limits | No | No |
+
+Supporting another tool (Gemini CLI, Copilot CLI...) takes a kind with its traits, an adapter and,
+for usage, a usage source: see [Supporting an AI tool](docs/ai-tools.md).
+
+### Codex CLI
+
+- **Status.** A Codex session is working while it writes and possibly waiting once it goes quiet,
+  like any AI tool. ShellYard also passes `-c notify=[...]` on the command line, so that Codex runs
+  ShellYard's report script at the end of every turn: the session is then shown as finished. Your
+  `config.toml` is not modified, but a `notify` program of your own is replaced for these sessions.
+- **Model.** A model can be given when the session starts (`-m`); it is typed in, since the list
+  of models in the settings holds Claude Code's aliases.
+- **Conversations.** The report of the first finished turn names the conversation. From then on
+  a restart of the server, or **Reopen here**, continues it with `codex resume <id>`. A session
+  that never finished a turn starts afresh, and moving a session to another worktree starts a new
+  conversation.
+- **Not yet for Codex:** prompts typed by ShellYard (tickets, recipes, schedules, sending to
+  several sessions), since nothing says when Codex is ready for one; Codex conversations in the
+  **Conversations** list; permission requests in the attention panel. Its usage is in the Usage
+  view (see Usage).
+
+An *AI tool (any other)* is followed from its output only: working while it writes, possibly
+waiting once it goes quiet for the time set in `silenceMs`.
+
 ## How the status of a Claude Code session is known
 
 ShellYard starts `claude` with an extra settings file of its own (passed with `--settings`) that
@@ -575,7 +625,7 @@ Everything is in `~/.shellyard/`:
 | `rules.json` | The area rules: Bash commands an area's sessions run without asking |
 | `recipes.json` | The recipes of Start from ticket |
 | `flow.json` | Time blocked on you and answer times, per day, for two weeks |
-| `usage.json` | Usage history: cost and tokens per day, model and story (90 days), and how far each of Claude Code's conversation files has been read |
+| `usage.json` | Usage history: cost and tokens per day, model and story (90 days), and how far each AI tool's conversation files have been read |
 | `open.html` | The private page `shellyard` opens in your browser (readable by you only) |
 | `run/` | Per-session settings files, removed when a session ends |
 | `errors/` | One report per unexpected error, the newest fifty (see [When something goes wrong](#when-something-goes-wrong)) |

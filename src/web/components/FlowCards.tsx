@@ -28,7 +28,7 @@ export function FlowCards(): React.JSX.Element {
         <h2 id="flow-title" className="section-name">
           Your flow today
         </h2>
-        <span className="hint">Claude sessions started here; nothing leaves this computer</span>
+        <span className="hint">AI tool sessions started here; nothing leaves this computer</span>
       </header>
       <dl className="flow-cards">
         <Card caption="Blocked on you" value={today ? blockedTime(today.blockedMs) : '—'} compare={today ? compareBlocked(today.blockedMs, flow?.previous?.blockedMs ?? null) : null} />
