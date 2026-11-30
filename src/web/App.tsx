@@ -115,11 +115,11 @@ export function App(): React.JSX.Element {
         <div className="content" tabIndex={0}>
           {view.kind === 'board' && <BoardView onNewSession={(storyId) => setDialog({ storyId })} />}
           {view.kind === 'attention' && <AnswerQueue storyFilter={view.storyFilter} />}
-          {view.kind === 'grid' && <TerminalsGrid storyFilter={view.storyFilter} />}
+          {view.kind === 'grid' && <TerminalsGrid storyFilter={view.storyFilter} stateFilter={view.stateFilter} />}
           {view.kind === 'usage' && <UsageView />}
           {view.kind === 'conversations' && <ConversationsView />}
           {view.kind === 'schedules' && <SchedulesView />}
-          {view.kind === 'single' && <SingleTerminal key={view.id} id={view.id} />}
+          {view.kind === 'single' && <SingleTerminal key={view.id} id={view.id} grid={view.grid} />}
         </div>
       </main>
       {dialog && <NewSessionDialog initialStoryId={dialog.storyId} onClose={() => setDialog(null)} />}

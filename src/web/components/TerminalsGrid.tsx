@@ -1,8 +1,10 @@
+import { useEffect, useRef, useState } from 'react';
 import type { SessionInfo } from '../../shared/types.js';
 import { api } from '../api.js';
 import { reasonLabel } from '../attention.js';
 import { inStory } from '../selectors.js';
-import { setView, useStore } from '../store.js';
+import { inState, type ChipState } from '../board.js';
+import { setView, useStore, type GridFilters } from '../store.js';
 import { Tachometer } from './Cluster.js';
 import { ColorDot, Elapsed, SessionActions, StatusBadge, StoryFilter, StorySelect } from './SessionBits.js';
 import { BackgroundButton } from './BackgroundEditor.js';
@@ -104,29 +106,62 @@ export function TileHeader({ session, children, inOwnWindow }: { session: Sessio
   );
 }
 
-/** Every session side by side, or only those of one story. */
-export function TerminalsGrid({ storyFilter }: { storyFilter?: string | null }): React.JSX.Element {
-  const { sessions, stories, loaded } = useStore();
-  const shown = inStory(sessions, storyFilter, stories);
+const STATE_NAMES: Record<ChipState, string> = { needs: 'waiting for you', finished: 'finished', working: 'working', idle: 'idle' };
+
+/** Leaving a terminal lets go of it a moment later: focus moves on mouse-down, before the click lands. */
+const RELEASE_DELAY_MS = 400;
+
+/**
+ * Every session side by side, or only those of one story, or only those in one state. The
+ * terminal being typed in stays until focus leaves it, even once its state is no longer the one
+ * shown: typing makes a shell print, and it would vanish from under the keyboard.
+ */
+export function TerminalsGrid({ storyFilter, stateFilter }: GridFilters): React.JSX.Element {
+  const { sessions, stories, loaded, steady } = useStore();
+  const [held, setHeld] = useState<string | null>(null);
+  const release = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(release.current), []);
+  // Another filter is another choice of terminals: the one held is held no longer.
+  useEffect(() => setHeld(null), [storyFilter, stateFilter]);
+  const onFocusChange = (id: string, focused: boolean): void => {
+    clearTimeout(release.current);
+    if (focused) setHeld(id);
+    else release.current = setTimeout(() => setHeld((current) => (current === id ? null : current)), RELEASE_DELAY_MS);
+  };
+  const ofStory = inStory(sessions, storyFilter, stories);
+  const inFilter = new Set(inState(ofStory, steady, stateFilter).map((s) => s.id));
+  const shown = ofStory.filter((s) => inFilter.has(s.id) || s.id === held);
   return (
     <div className="grid-view">
       <div className="view-tools">
-        <StoryFilter value={storyFilter} onChange={(v) => setView({ kind: 'grid', storyFilter: v })} />
+        <StoryFilter value={storyFilter} onChange={(v) => setView({ kind: 'grid', storyFilter: v, stateFilter })} />
+        {stateFilter !== undefined && (
+          <span className="state-filter">
+            Only the terminals {STATE_NAMES[stateFilter]}
+            <button type="button" onClick={() => setView({ kind: 'grid', storyFilter })}>
+              Show all
+            </button>
+          </span>
+        )}
       </div>
       {loaded && shown.length === 0 ? (
         <p className="empty">
-          {sessions.length === 0 ? 'No sessions are open. Start one from the sidebar.' : 'This area has no sessions. Start one with the + beside its name.'}
+          {sessions.length === 0
+            ? 'No sessions are open. Start one from the sidebar.'
+            : ofStory.length === 0
+              ? 'This area has no sessions. Start one with the + beside its name.'
+              : `No terminal is ${STATE_NAMES[stateFilter!]} right now.`}
         </p>
       ) : (
         <div className="grid">
           {shown.map((s) => (
             <section key={s.id} className="tile">
               <TileHeader session={s}>
-                <button type="button" className="icon" title="Maximise" aria-label={`Maximise ${s.name}`} onClick={() => setView({ kind: 'single', id: s.id })}>
+                <button type="button" className="icon" title="Maximise" aria-label={`Maximise ${s.name}`} onClick={() => setView({ kind: 'single', id: s.id, grid: { storyFilter, stateFilter } })}>
                   ⤢
                 </button>
               </TileHeader>
-              <SessionBody session={s} />
+              <SessionBody session={s} onFocusChange={(f) => onFocusChange(s.id, f)} />
             </section>
           ))}
         </div>
@@ -135,8 +170,8 @@ export function TerminalsGrid({ storyFilter }: { storyFilter?: string | null }):
   );
 }
 
-/** One session filling the main area. */
-export function SingleTerminal({ id }: { id: string }): React.JSX.Element {
+/** One session filling the main area; `grid` is the grid to go back to. */
+export function SingleTerminal({ id, grid }: { id: string; grid?: GridFilters }): React.JSX.Element {
   const { sessions } = useStore();
   const session = sessions.find((s) => s.id === id);
   if (!session) return <p className="empty">This session no longer exists.</p>;
@@ -151,7 +186,7 @@ export function SingleTerminal({ id }: { id: string }): React.JSX.Element {
             Mark as seen
           </button>
         )}
-        <button type="button" onClick={() => setView({ kind: 'grid' })}>
+        <button type="button" onClick={() => setView({ kind: 'grid', ...grid })}>
           Back to grid
         </button>
       </TileHeader>

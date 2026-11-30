@@ -40,6 +40,97 @@ export function glyphCounts(sessions: SessionInfo[], rates: Record<string, numbe
   return counts;
 }
 
+/** A state the header offers as a chip, and that the terminals can be narrowed to. */
+export type ChipState = 'needs' | 'finished' | 'working' | 'idle';
+
+/** The state of a session as the chips see it; an ended one is on no chip. */
+export type SteadyGlyph = ChipState | 'exited';
+
+/** What the chips show of one session, and the state it may be moving to. */
+export interface Steady {
+  shown: SteadyGlyph;
+  /** The state seen since `since`, not shown yet; null when it is the one shown. */
+  next: SteadyGlyph | null;
+  since: number;
+  /** When `next` was last seen: a wait for "working" outlives a pause shorter than the delay. */
+  seenAt: number;
+  /**
+   * The state the narrowed terminals still keep the session in after a change shown at once,
+   * until `keptUntil`; null when there is none. The chips follow at once, the tiles do not jump.
+   */
+  kept: SteadyGlyph | null;
+  keptUntil: number;
+}
+
+/**
+ * How long a new state must last before the chips and the narrowed terminals follow it. A shell
+ * is working only while it prints, and a Claude session goes from working to finished and back
+ * between two steps: followed at once, terminals would come and go from under the pointer.
+ */
+export const STATE_DELAY_MS = 5000;
+
+function steadyGlyph(s: SessionInfo, rate: number): SteadyGlyph {
+  const g = glyphOf(s, rate);
+  return g === 'maybe' ? 'needs' : g;
+}
+
+const urgent = (g: SteadyGlyph): boolean => g === 'needs' || g === 'exited';
+
+/**
+ * The states shown after `prev`, now. A new session shows at once, and so does a session that
+ * starts or stops needing the user, or ends: the narrowed terminals then keep it where it was
+ * for `delayMs` too. Any other change shows once it has lasted `delayMs`; a shell printing in
+ * bursts is working, since a wait for "working" outlives a pause shorter than `delayMs`.
+ * `wakeAt` is when to look again for a change waiting its turn, null when none is.
+ */
+export function settleStates(prev: Record<string, Steady>, sessions: SessionInfo[], rates: Record<string, number>, now: number, delayMs = STATE_DELAY_MS): { states: Record<string, Steady>; wakeAt: number | null } {
+  const states: Record<string, Steady> = {};
+  let wakeAt: number | null = null;
+  for (const s of sessions) {
+    const seen = steadyGlyph(s, rates[s.id] ?? 0);
+    const before = prev[s.id];
+    let next: Steady;
+    if (!before) next = { shown: seen, next: null, since: now, seenAt: now, kept: null, keptUntil: 0 };
+    else {
+      const kept = before.kept !== null && now < before.keptUntil ? { kept: before.kept, keptUntil: before.keptUntil } : { kept: null, keptUntil: 0 };
+      const pausing = before.next === 'working' && now - before.seenAt < delayMs;
+      if (seen === before.shown) {
+        next = pausing ? { ...before, ...kept } : { shown: seen, next: null, since: now, seenAt: now, ...kept };
+      } else if (urgent(seen) || urgent(before.shown)) {
+        next = { shown: seen, next: null, since: now, seenAt: now, kept: before.shown, keptUntil: now + delayMs };
+      } else {
+        const since = before.next === seen && (seen !== 'working' || pausing) ? before.since : now;
+        next = now - since >= delayMs ? { shown: seen, next: null, since: now, seenAt: now, ...kept } : { shown: before.shown, next: seen, since, seenAt: now, ...kept };
+      }
+      if (next.kept === next.shown) next = { ...next, kept: null, keptUntil: 0 };
+    }
+    // A wait paused on the state shown has nothing to look at until the new state is seen again.
+    if (next.next !== null && next.next === seen) wakeAt = Math.min(wakeAt ?? Infinity, next.since + delayMs);
+    if (next.kept !== null) wakeAt = Math.min(wakeAt ?? Infinity, next.keptUntil);
+    states[s.id] = next;
+  }
+  return { states, wakeAt };
+}
+
+/**
+ * The sessions on a chip, by the states shown, with those the narrowed terminals still keep
+ * there for a moment. All of them with no state.
+ */
+export function inState(sessions: SessionInfo[], states: Record<string, Steady>, state: ChipState | undefined): SessionInfo[] {
+  if (state === undefined) return sessions;
+  return sessions.filter((s) => states[s.id]?.shown === state || states[s.id]?.kept === state);
+}
+
+/** How many sessions each chip counts, by the states shown. */
+export function stateCounts(sessions: SessionInfo[], states: Record<string, Steady>): GlyphCounts {
+  const counts: GlyphCounts = { needs: 0, working: 0, finished: 0, idle: 0, exited: 0 };
+  for (const s of sessions) {
+    const shown = states[s.id]?.shown;
+    if (shown) counts[shown]++;
+  }
+  return counts;
+}
+
 /** The branch most of the sessions of an area are on; null when none of them knows. */
 export function areaBranch(sessions: SessionInfo[]): string | null {
   const tally = new Map<string, number>();
