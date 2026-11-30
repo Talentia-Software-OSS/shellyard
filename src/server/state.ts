@@ -11,22 +11,31 @@ export type StatusEvent =
   | { type: 'input' }
   | { type: 'output' }
   | { type: 'silence' }
+  /** The program said that its turn is over (an adapter read it from a report). */
+  | { type: 'turn-end' }
   | { type: 'ack' }
   | { type: 'exit' };
 
 const WORKING: StatusState = { status: 'working', reason: null };
 const EXITED: StatusState = { status: 'exited', reason: null };
 const IDLE: StatusState = { status: 'idle', reason: null };
+const FINISHED: StatusState = { status: 'attention', reason: 'finished' };
 
 /**
- * A tool that tells ShellYard nothing: it is working while it writes, possibly waiting for the
+ * A tool followed from its output: it is working while it writes, possibly waiting for the
  * user once it has gone quiet, and idle once the user has seen that. Typing changes nothing by
- * itself; the output it brings back does.
+ * itself; the output it brings back does. A tool that reports the end of its turns is finished
+ * then, and stays so while it redraws its screen, until the user types or marks it as seen.
  */
 function fromOutput(s: StatusState, e: StatusEvent): StatusState {
+  const finished = s.status === 'attention' && s.reason === 'finished';
   switch (e.type) {
     case 'output':
-      return s.status === 'working' ? s : WORKING;
+      return s.status === 'working' || finished ? s : WORKING;
+    case 'turn-end':
+      return FINISHED;
+    case 'input':
+      return finished ? IDLE : s;
     case 'silence':
       return s.status === 'working' ? { status: 'attention', reason: 'maybe-waiting' } : s;
     case 'ack':
@@ -84,5 +93,7 @@ export function reduce(kind: SessionKind, s: StatusState, e: StatusEvent): Statu
       return s.status === 'working' ? { status: 'attention', reason: 'maybe-waiting' } : s;
     case 'ack':
       return s.status === 'attention' && s.reason === 'finished' ? { status: 'idle', reason: null } : s;
+    case 'turn-end':
+      return FINISHED;
   }
 }

@@ -230,7 +230,8 @@ export function NewSessionDialog({ onClose, initialStoryId }: { onClose: () => v
             <span>Model</span>
             <select value={modelChoice} onChange={(e) => setModelChoice(e.target.value)}>
               <option value={DEFAULT_MODEL}>{profile?.model ? `Launcher default (${profile.model})` : 'Default'}</option>
-              {meta.models.map((m) => (
+              {/* The settings' list holds Claude Code's aliases; another tool's model is typed in. */}
+              {(traits.listedModels ? meta.models : []).map((m) => (
                 <option key={m} value={m}>
                   {m}
                 </option>

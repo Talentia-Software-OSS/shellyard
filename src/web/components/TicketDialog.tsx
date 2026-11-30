@@ -90,7 +90,7 @@ function RecipeForm({ draft, onSaved, onCancel }: { draft: Draft; onSaved: (r: R
                     ))}
                   </select>
                 </label>
-                {profile && traitsOf(profile.kind).models && (
+                {profile && traitsOf(profile.kind).listedModels && (
                   <label>
                     <span>Model</span>
                     <select value={s.model ?? ''} onChange={(e) => setSession(i, { model: e.target.value || null })}>

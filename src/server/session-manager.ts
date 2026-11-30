@@ -1,15 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute } from 'node:path';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import type { Conversation, SessionGit, WorktreeListing, CreateSessionRequest, HookName, PermissionChoice, Profile, SessionInfo, SessionKind, Story, TerminalBackground, TerminalFont } from '../shared/types.js';
 import { normalizeBackground } from './backgrounds.js';
 import { normalizeFont } from './fonts.js';
 import { findConversation } from './conversations.js';
 import type { RestoreEntry } from './restore.js';
 import { withoutClaudeSessionMarkers, type HookRequest } from './claude-launch.js';
-import { adapterOf, cleanupLaunch, CONVERSATION_KIND, CONVERSATION_LAUNCHER } from './agents.js';
-import { traitsOf } from '../shared/agents.js';
+import { adapterOf, cleanupLaunch, CONVERSATION_KIND, CONVERSATION_LAUNCHER, type AgentReport } from './agents.js';
+import { followsStatus, traitsOf } from '../shared/agents.js';
 import type { Config } from './config.js';
 import { headOf, isInside, samePath, worktreesOf } from './git.js';
 import { isTerminalReport } from './input.js';
@@ -31,6 +31,8 @@ export interface ManagerDeps {
   hookToken: string;
   hookScriptPath: string;
   statusScriptPath: string;
+  /** The generic report script of the other AI tools. Defaults to report.js beside the hook script. */
+  reportScriptPath?: string;
   /** Profiles offered without configuration. Defaults to what is installed on this machine. */
   builtins?: () => Profile[];
   /** The current stories, to validate a session's story and borrow its folder and colour. */
@@ -213,26 +215,32 @@ export class SessionManager {
     let profile: Profile | undefined;
     let problem: string | null = null;
 
-    // Continuing a saved conversation: it decides the folder, and Claude Code runs it.
-    let conversation: Conversation | null = null;
-    if (req.resume !== undefined) {
+    // Continuing a saved conversation. One of Claude Code's is looked up: it decides the folder,
+    // and the built-in launcher runs it. Another kind that keeps conversations (a session
+    // reopened or restored) continues its own, by id, with its own launcher and folder.
+    const resumeKind = req.resume !== undefined && req.kind && req.kind !== CONVERSATION_KIND && traitsOf(req.kind).conversations ? req.kind : null;
+    let conversation: Pick<Conversation, 'id' | 'cwd' | 'title'> | null = null;
+    if (resumeKind) {
+      if (!CONVERSATION_ID.test(req.resume!)) problem = 'This conversation id is not valid.';
+      else conversation = { id: req.resume!, cwd: '', title: '' };
+    } else if (req.resume !== undefined) {
       conversation = (this.deps.findConversation ?? findConversation)(req.resume);
       if (!conversation) problem = 'Conversation not found. It may have been deleted, or nothing was ever asked in it.';
-      else {
-        const openIn = this.openConversations().get(conversation.id);
-        const holder = openIn ? this.entries.get(openIn) : undefined;
-        if (holder) problem = `This conversation is already open here, in "${holder.info.name}".`;
-      }
+    }
+    if (conversation) {
+      const openIn = this.openConversations().get(conversation.id);
+      const holder = openIn ? this.entries.get(openIn) : undefined;
+      if (holder) problem = `This conversation is already open here, in "${holder.info.name}".`;
     }
 
-    const profileId = req.profileId ?? (req.resume !== undefined ? CONVERSATION_LAUNCHER : undefined);
+    const profileId = req.profileId ?? (req.resume !== undefined && !resumeKind ? CONVERSATION_LAUNCHER : undefined);
     if (profileId) {
       profile = this.profiles().find((p) => p.id === profileId);
       // A resumed session may name its command itself (when it is brought back after a restart).
       if (!profile && !(req.resume !== undefined && req.command)) problem ??= `Launcher not found: ${profileId}`;
     }
 
-    const kind: SessionKind = req.resume !== undefined ? CONVERSATION_KIND : (req.kind ?? profile?.kind ?? 'shell');
+    const kind: SessionKind = resumeKind ?? (req.resume !== undefined ? CONVERSATION_KIND : (req.kind ?? profile?.kind ?? 'shell'));
     const traits = traitsOf(kind);
     const command = (req.command ?? profile?.command ?? '').trim();
     const args = req.args ?? profile?.args ?? [];
@@ -275,8 +283,9 @@ export class SessionManager {
       lastResizeAt: 0,
       profileId: profile?.id ?? null,
       launchModel: model,
-      // A new session that keeps conversations is started under its own id, which is then its conversation's id.
-      conversationId: traits.conversations ? (conversation?.id ?? id) : null,
+      // A new session that keeps conversations is started under its own id, which is then its
+      // conversation's id, if its program lets ShellYard choose; otherwise the program names it.
+      conversationId: traits.conversations ? (conversation?.id ?? (adapterOf(kind)?.namesConversation ? id : null)) : null,
       gitSeq: 0,
       generation: 0,
       retired: new Set(),
@@ -317,6 +326,7 @@ export class SessionManager {
           hookToken: this.deps.hookToken,
           hookScriptPath: this.deps.hookScriptPath,
           statusScriptPath: this.deps.statusScriptPath,
+          reportScriptPath: this.deps.reportScriptPath ?? join(dirname(this.deps.hookScriptPath), 'report.js'),
           args,
           model: entry.launchModel,
           resumeId,
@@ -376,7 +386,7 @@ export class SessionManager {
     info.cwd = cwd;
     if (traitsOf(info.kind).conversations) {
       if (entry.conversationId) entry.retired.add(entry.conversationId);
-      entry.conversationId = randomUUID();
+      entry.conversationId = adapterOf(info.kind)?.namesConversation ? randomUUID() : null;
       info.model = entry.launchModel;
     }
     entry.lastOutputAt = now;
@@ -434,10 +444,10 @@ export class SessionManager {
     await Promise.all(ids.map((id) => this.refreshGit(id)));
   }
 
-  /** The folder Claude Code says it is working in. Only an existing absolute folder counts. */
+  /** The folder the AI tool says it is working in. Only an existing absolute folder counts. */
   setLiveCwd(id: string, cwd: unknown): void {
     const e = this.entries.get(id);
-    if (!e || traitsOf(e.info.kind).status !== 'reports' || e.info.status === 'exited') return;
+    if (!e || !followsStatus(e.info.kind) || e.info.status === 'exited') return;
     if (typeof cwd !== 'string' || !isAbsolute(cwd) || !isDirectory(cwd)) return;
     const previous = e.info.liveCwd;
     if (previous !== null && samePath(previous, cwd)) return;
@@ -492,6 +502,23 @@ export class SessionManager {
       this.emitClosed(entry);
       this.dispatch(entry, { type: 'exit' }, true);
     });
+  }
+
+  /**
+   * A report an AI tool sent through the report script, read by its kind's adapter. False when
+   * the session is not running or its adapter reads no reports; a report it does not understand,
+   * or one from a process a restart replaced, is accepted and changes nothing.
+   */
+  report(id: string, raw: unknown): boolean {
+    const e = this.entries.get(id);
+    const parse = e ? adapterOf(e.info.kind)?.parseReport : undefined;
+    if (!e || !parse || e.info.status === 'exited') return false;
+    const r: AgentReport | null = parse(raw);
+    if (!r || this.isRetiredConversation(id, r.conversationId)) return true;
+    if (r.conversationId) this.setConversation(id, r.conversationId);
+    if (r.cwd) this.setLiveCwd(id, r.cwd);
+    if (r.turnEnd) this.dispatch(e, { type: 'turn-end' });
+    return true;
   }
 
   /** Applies an event; announces a change only if the status actually moved (or when forced). */

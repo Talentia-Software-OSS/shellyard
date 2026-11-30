@@ -411,6 +411,19 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
       return;
     }
 
+    // Reports of the other AI tools come from the generic report script, which holds only the
+    // hook token too. The session's adapter says what a report means.
+    const reportMatch = /^\/api\/report\/([^/]+)$/.exec(path);
+    if (reportMatch) {
+      if (method !== 'POST') throw new HttpError(405, 'Method not allowed');
+      const given = req.headers['x-shellyard-hook-token'];
+      if (typeof given !== 'string' || !safeEqual(given, deps.hookToken)) throw new HttpError(403, 'Forbidden');
+      const raw = await readJson(req);
+      if (!manager.report(decodeId(reportMatch[1]!), raw)) throw new HttpError(404, 'No such live session');
+      send(res, 204);
+      return;
+    }
+
     // Status reports come from the status-line command of hosted Claude sessions, which,
     // like the hooks, holds only the hook token.
     const statusMatch = /^\/api\/status\/([^/]+)$/.exec(path);
