@@ -2,6 +2,7 @@ import { createReadStream, statSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { pipeline } from 'node:stream';
 import { extname, isAbsolute, resolve, sep } from 'node:path';
+import { isSessionKind } from '../shared/agents.js';
 import type { ConversationItem, CreateSessionRequest, HookName, Meta } from '../shared/types.js';
 import { classifyHost, healthProof, isChallenge, originAllowed, requestAuthorized, safeEqual } from './auth.js';
 import { MAX_IMAGE_BYTES, readImage, saveImage } from './backgrounds.js';
@@ -243,7 +244,7 @@ function decodeId(raw: string): string {
 function toCreateRequest(b: Record<string, unknown>): CreateSessionRequest {
   const req: CreateSessionRequest = {};
   if (str(b.profileId)) req.profileId = str(b.profileId);
-  if (b.kind === 'claude' || b.kind === 'shell') req.kind = b.kind;
+  if (isSessionKind(b.kind)) req.kind = b.kind;
   if (str(b.command) !== undefined) req.command = str(b.command);
   if (Array.isArray(b.args)) req.args = b.args.filter((a): a is string => typeof a === 'string');
   else if (b.args !== undefined) req.args = [];
@@ -406,6 +407,19 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
       manager.setLiveCwd(hookedId, (raw as { cwd?: unknown }).cwd);
       if (parsed.name === 'UserPromptSubmit') deps.onPromptSubmitted?.(hookedId);
       deps.onHook?.(hookedId, parsed.name);
+      send(res, 204);
+      return;
+    }
+
+    // Reports of the other AI tools come from the generic report script, which holds only the
+    // hook token too. The session's adapter says what a report means.
+    const reportMatch = /^\/api\/report\/([^/]+)$/.exec(path);
+    if (reportMatch) {
+      if (method !== 'POST') throw new HttpError(405, 'Method not allowed');
+      const given = req.headers['x-shellyard-hook-token'];
+      if (typeof given !== 'string' || !safeEqual(given, deps.hookToken)) throw new HttpError(403, 'Forbidden');
+      const raw = await readJson(req);
+      if (!manager.report(decodeId(reportMatch[1]!), raw)) throw new HttpError(404, 'No such live session');
       send(res, 204);
       return;
     }

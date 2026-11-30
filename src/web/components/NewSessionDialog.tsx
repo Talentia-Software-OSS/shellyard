@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AGENT_TRAITS, followsStatus, KIND_ORDER, traitsOf } from '../../shared/agents.js';
 import type { CreateSessionRequest, Profile, SessionKind, WorktreeListing } from '../../shared/types.js';
 import { api } from '../api.js';
 import { requestPermissionOnce } from '../notify.js';
@@ -45,7 +46,8 @@ export function NewSessionDialog({ onClose, initialStoryId }: { onClose: () => v
 
   const profile: Profile | undefined = useMemo(() => meta.profiles.find((p) => p.id === profileId), [meta.profiles, profileId]);
   const effectiveKind: SessionKind = profile ? profile.kind : kind;
-  const isClaude = effectiveKind === 'claude';
+  const traits = traitsOf(effectiveKind);
+  const followed = followsStatus(effectiveKind);
 
   const folder = cwd.trim() || story?.cwd || profile?.cwd || '';
 
@@ -73,13 +75,13 @@ export function NewSessionDialog({ onClose, initialStoryId }: { onClose: () => v
   const setsOwnFolder = isWslSession(profile?.args);
   const offered = useMemo(() => (setsOwnFolder ? [] : sessionChoices(listing)), [listing, setsOwnFolder]);
 
-  // A Claude session left unnamed is named after the branch it will work on.
-  const branchName = isClaude && !setsOwnFolder ? branchNameFor(listing, offered.length > 1 ? chosen : '') : null;
+  // An AI session left unnamed is named after the branch it will work on.
+  const branchName = followed && !setsOwnFolder ? branchNameFor(listing, offered.length > 1 ? chosen : '') : null;
 
   useEscape(onClose);
 
   const model = (): string | null | undefined => {
-    if (!isClaude) return undefined;
+    if (!traits.models) return undefined;
     if (modelChoice === DEFAULT_MODEL) return profile ? undefined : null;
     if (modelChoice === OTHER_MODEL) return otherModel.trim() || null;
     return modelChoice;
@@ -118,7 +120,7 @@ export function NewSessionDialog({ onClose, initialStoryId }: { onClose: () => v
 
     setBusy(true);
     try {
-      if (isClaude) requestPermissionOnce();
+      if (followed) requestPermissionOnce();
       const session = await api.createSession(req);
       if (saveAsProfile && !session.error) {
         const saved = meta.profiles.filter((p) => meta.saved.includes(p.id));
@@ -171,8 +173,11 @@ export function NewSessionDialog({ onClose, initialStoryId }: { onClose: () => v
             <label>
               <span>Type</span>
               <select value={kind} onChange={(e) => setKind(e.target.value as SessionKind)}>
-                <option value="shell">Shell or other program</option>
-                <option value="claude">Claude Code</option>
+                {KIND_ORDER.map((k) => (
+                  <option key={k} value={k}>
+                    {AGENT_TRAITS[k].label}
+                  </option>
+                ))}
               </select>
             </label>
           </>
@@ -220,12 +225,13 @@ export function NewSessionDialog({ onClose, initialStoryId }: { onClose: () => v
           </div>
         )}
 
-        {isClaude && (
+        {traits.models && (
           <label>
             <span>Model</span>
             <select value={modelChoice} onChange={(e) => setModelChoice(e.target.value)}>
               <option value={DEFAULT_MODEL}>{profile?.model ? `Launcher default (${profile.model})` : 'Default'}</option>
-              {meta.models.map((m) => (
+              {/* The settings' list holds Claude Code's aliases; another tool's model is typed in. */}
+              {(traits.listedModels ? meta.models : []).map((m) => (
                 <option key={m} value={m}>
                   {m}
                 </option>
@@ -234,7 +240,7 @@ export function NewSessionDialog({ onClose, initialStoryId }: { onClose: () => v
             </select>
           </label>
         )}
-        {isClaude && modelChoice === OTHER_MODEL && (
+        {traits.models && modelChoice === OTHER_MODEL && (
           <label>
             <span>Model name</span>
             <input value={otherModel} onChange={(e) => setOtherModel(e.target.value)} placeholder="A model alias or full model id" spellCheck={false} />

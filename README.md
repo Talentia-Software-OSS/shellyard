@@ -530,6 +530,30 @@ the last lines of `shellyard.log`; the access tokens and the page's address are 
 can be attached to an issue. The fifty newest are kept. Refusals you can act on (a branch git
 turns down, a session that cannot start) are not errors here: they are said where they happen.
 
+## Codex CLI and other AI tools
+
+A launcher has a kind: *Claude Code*, *Codex CLI*, *AI tool (any other)* or *Shell or other
+program*. When `codex` is on the PATH, a **Codex CLI** launcher is offered with the others.
+
+- **Status.** A Codex session is working while it writes and possibly waiting once it goes quiet,
+  like any AI tool. ShellYard also passes `-c notify=[...]` on the command line, so that Codex runs
+  ShellYard's report script at the end of every turn: the session is then shown as finished. Your
+  `config.toml` is not modified, but a `notify` program of your own is replaced for these sessions.
+- **Model.** A model can be given when the session starts (`-m`); it is typed in, since the list
+  of models in the settings holds Claude Code's aliases.
+- **Conversations.** The report of the first finished turn names the conversation. From then on
+  a restart of the server, or **Reopen here**, continues it with `codex resume <id>`. A session
+  that never finished a turn starts afresh, and moving a session to another worktree starts a new
+  conversation.
+- **Not yet for Codex:** prompts typed by ShellYard (tickets, recipes, schedules, sending to
+  several sessions), since nothing says when Codex is ready for one; Codex conversations in the
+  **Conversations** list; usage figures; permission requests in the attention panel.
+
+An *AI tool (any other)* is followed from its output only. Supporting another tool takes traits
+for its kind (`src/shared/agents.ts`) and an adapter (`src/server/agents.ts`). A tool that can run a
+program at the end of a turn points it at the report script (`dist/hook/report.js`), which posts the
+JSON it is given to ShellYard; the adapter says what it means.
+
 ## How the status of a Claude Code session is known
 
 ShellYard starts `claude` with an extra settings file of its own (passed with `--settings`) that

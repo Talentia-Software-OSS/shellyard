@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { followsStatus, traitsOf } from '../../shared/agents.js';
 import type { ClosedSession, FlowSummary, Story } from '../../shared/types.js';
 import { api } from '../api.js';
 import { areaBranch, areaSummary, boardAreas, byActivity, glyphCounts, type BoardArea, type GlyphCounts } from '../board.js';
@@ -56,7 +57,7 @@ function ClosedList({ story, onDone }: { story: Story | null; onDone: () => void
       <span className="closed-text">
         <strong>{c.name}</strong>
         <span className="hint">
-          {c.resumes ? 'continues its conversation' : c.kind === 'claude' ? 'starts a new conversation' : 'new shell in the same folder'}
+          {c.resumes ? 'continues its conversation' : traitsOf(c.kind).conversations ? 'starts a new conversation' : followsStatus(c.kind) ? 'starts again in the same folder' : 'new shell in the same folder'}
           {', closed '}
           {now - c.closedAt < 60_000 ? 'just now' : `${durationLabel(now - c.closedAt)} ago`}
           {from !== null && `, from ${from}`}

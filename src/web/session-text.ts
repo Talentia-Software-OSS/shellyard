@@ -1,4 +1,5 @@
 import type { SessionInfo } from '../shared/types.js';
+import { traitsOf } from '../shared/agents.js';
 import { glyphOf, type Glyph } from './status-glyph.js';
 
 const FAMILIES = ['opus', 'sonnet', 'haiku', 'fable'];
@@ -53,6 +54,6 @@ function programOf(command: string): string {
 /** The second line of a session row: what it does, then the model, the program or what went wrong. */
 export function sessionLine(s: SessionInfo, rate: number): string {
   const doing = DOING[glyphOf(s, rate)];
-  const extra = s.error ?? (s.kind === 'claude' ? modelLabel(s.model) : programOf(s.command) || null);
+  const extra = s.error ?? (traitsOf(s.kind).models ? modelLabel(s.model) : programOf(s.command) || null);
   return extra ? `${doing} · ${extra}` : doing;
 }
