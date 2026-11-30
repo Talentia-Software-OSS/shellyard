@@ -69,7 +69,7 @@ function PermissionCard({ session }: { session: SessionInfo }): React.JSX.Elemen
             {p.tool && <span className="ny-tool">{p.tool}</span>} {p.detail}
           </code>
         ) : (
-          <p className="ny-message">{p?.message ?? 'Claude Code is waiting for a permission or an answer.'}</p>
+          <p className="ny-message">{p?.message ?? 'The session is waiting for a permission or an answer.'}</p>
         )}
         {canAnswer && <p className="ny-ask">{askLine(session)}</p>}
         {rule && (
@@ -112,7 +112,7 @@ function PermissionCard({ session }: { session: SessionInfo }): React.JSX.Elemen
 
 function QuestionCard({ session }: { session: SessionInfo }): React.JSX.Element {
   const p = session.pending;
-  const text = p?.detail ?? p?.message ?? 'Claude Code is waiting for your answer.';
+  const text = p?.detail ?? p?.message ?? 'The session is waiting for your answer.';
   return (
     <article className="ny-card ny-permission" aria-label={`${session.name}: question`}>
       <CardHead session={session} kind="question" since={p?.since ?? session.statusSince} />

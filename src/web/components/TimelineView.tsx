@@ -5,7 +5,7 @@ import { setView, useStore } from '../store.js';
 const TICKS = ['−60m', '−45m', '−30m', '−15m', 'now'];
 
 /**
- * The last hour of every Claude session, one bar each: where the time went, and where it
+ * The last hour of every AI tool session, one bar each: where the time went, and where it
  * waited on you. Read from the server's log, so it survives reloading the page.
  */
 export function TimelineView({ flow }: { flow: FlowSummary | null }): React.JSX.Element {
@@ -23,7 +23,7 @@ export function TimelineView({ flow }: { flow: FlowSummary | null }): React.JSX.
         <span className="hint">Where did the waiting go?</span>
       </header>
       {rows.length === 0 ? (
-        <p className="empty">No Claude session in the last hour.</p>
+        <p className="empty">No AI tool session in the last hour.</p>
       ) : (
         <>
           <ul className="tl-rows">
