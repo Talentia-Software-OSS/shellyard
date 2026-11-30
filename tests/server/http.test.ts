@@ -652,6 +652,24 @@ describe('http api', () => {
     });
   });
 
+  it('starts an exited session again, with its command or as a shell, and not while it runs', async () => {
+    const s = await newSession('claude');
+    const restart = (id: string, body: unknown) => call('POST', `/api/sessions/${id}/restart`, { body: JSON.stringify(body) });
+    expect((await restart(s.id, {})).status).toBe(409);
+    ptys.last().exit(0);
+    await vi.waitFor(() => expect(mgr.get(s.id)!.status).toBe('exited'));
+    const again = await restart(s.id, {});
+    expect(again.status).toBe(200);
+    expect(again.json()).toMatchObject({ id: s.id, kind: 'claude', status: 'idle' });
+    ptys.last().exit(0);
+    await vi.waitFor(() => expect(mgr.get(s.id)!.status).toBe('exited'));
+    const shell = await restart(s.id, { shell: true });
+    expect(shell.status).toBe(200);
+    expect(shell.json()).toMatchObject({ id: s.id, kind: 'shell', command: builtin.command, status: 'running' });
+    expect((await restart('nope', {})).status).toBe(404);
+    expect((await call('GET', `/api/sessions/${s.id}/restart`)).status).toBe(405);
+  });
+
   it('shuts down on request', async () => {
     expect((await call('POST', '/api/shutdown')).status).toBe(204);
     expect(shutdowns).toBe(1);

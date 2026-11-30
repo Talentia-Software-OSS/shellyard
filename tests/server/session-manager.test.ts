@@ -1186,3 +1186,82 @@ describe('SessionManager hasLiveProcessIn', () => {
   });
 
 });
+
+describe('SessionManager restart', () => {
+  const home = useTempHome();
+  let ptys: ReturnType<typeof fakePtyFactory>;
+  let mgr: SessionManager;
+  let work: string;
+  const shellProfile: Profile = { id: 'sh', name: 'Shell', kind: 'shell', command: node, args: ['-i'], cwd: '', color: '#222222', env: { SHELL_ONLY: '1' }, model: null };
+
+  beforeEach(() => {
+    ptys = fakePtyFactory();
+    work = join(home.dir(), 'work');
+    mkdirSync(work);
+    const stories: Story[] = [{ id: 'st1', name: 'Story', ticket: '', cwd: work, color: '#445566', sound: '' }];
+    mgr = new SessionManager({
+      ptyFactory: ptys.factory,
+      now: new FakeClock().now,
+      config: () => defaultConfig(),
+      port: 7717,
+      hookToken: 't',
+      hookScriptPath: '/h.js',
+      statusScriptPath: '/s.js',
+      builtins: () => [],
+      stories: () => stories,
+      gitOf: async () => null,
+      headOf: () => null,
+    });
+  });
+
+  it('refuses a session still running, and answers null for an unknown one', () => {
+    const s = mgr.create({ kind: 'claude', command: node, cwd: work });
+    expect(mgr.restart(s.id)).toBe('running');
+    expect(mgr.restart('nope')).toBeNull();
+    expect(ptys.ptys).toHaveLength(1);
+  });
+
+  it('starts an agent that exited again in the same place, with a new conversation', () => {
+    const s = mgr.create({ kind: 'claude', command: node, args: ['--verbose'], cwd: work, name: 'Mine', color: '#123456', storyId: 'st1' });
+    const before = mgr.conversationOf(s.id)!;
+    ptys.last().exit(0);
+    expect(mgr.get(s.id)!.status).toBe('exited');
+    const r = mgr.restart(s.id) as SessionInfo;
+    expect(r).toMatchObject({ id: s.id, kind: 'claude', name: 'Mine', color: '#123456', storyId: 'st1', cwd: work, status: 'idle', exitCode: null });
+    expect(ptys.ptys).toHaveLength(2);
+    expect(ptys.last().launch.args).toContain('--verbose');
+    expect(mgr.conversationOf(s.id)).not.toBe(before);
+    expect(mgr.isRetiredConversation(s.id, before)).toBe(true);
+    // Typing reaches the new process.
+    mgr.input(s.id, 'hello');
+    expect(ptys.last().written).toEqual(['hello']);
+  });
+
+  it('opens a shell in place of an agent that exited, in the folder it was last in', () => {
+    const s = mgr.create({ kind: 'claude', command: node, cwd: work, model: 'opus', storyId: 'st1' });
+    const conversation = mgr.conversationOf(s.id)!;
+    const sub = join(work, 'sub');
+    mkdirSync(sub);
+    mgr.setLiveCwd(s.id, sub);
+    ptys.last().exit(0);
+    const r = mgr.restart(s.id, shellProfile) as SessionInfo;
+    expect(r).toMatchObject({ id: s.id, kind: 'shell', command: node, args: ['-i'], model: null, storyId: 'st1', status: 'running' });
+    expect(ptys.last().opts.cwd).toBe(sub);
+    expect(ptys.last().launch.args).toEqual(['-i']);
+    expect(ptys.last().opts.cwd).toBe(sub);
+    expect(ptys.last().opts.env.SHELL_ONLY).toBe('1');
+    expect(ptys.last().opts.env.SHELLYARD_SESSION_ID).toBeUndefined();
+    expect(mgr.conversationOf(s.id)).toBeNull();
+    expect(mgr.isRetiredConversation(s.id, conversation)).toBe(true);
+    expect(mgr.restorable()[0]).toMatchObject({ profileId: 'sh', conversationId: null });
+  });
+
+  it('starts again a session that could not start, once the problem is gone', () => {
+    const missing = join(work, 'later');
+    const s = mgr.create({ kind: 'shell', command: node, cwd: missing });
+    expect(mgr.get(s.id)!.error).toBeTruthy();
+    mkdirSync(missing);
+    const r = mgr.restart(s.id) as SessionInfo;
+    expect(r).toMatchObject({ status: 'running', error: null, cwd: missing });
+  });
+});
