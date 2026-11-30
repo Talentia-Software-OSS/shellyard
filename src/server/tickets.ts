@@ -1,4 +1,4 @@
-import type { CreateSessionRequest, Profile, SessionInfo, Story, WorktreeListing } from '../shared/types.js';
+import type { CreateSessionRequest, Profile, RemoteBranch, SessionInfo, Story, WorktreeListing } from '../shared/types.js';
 import { planTicket, type Recipe, type TicketPlan } from '../shared/recipes.js';
 
 // Starts the work on a ticket in one step: the worktree on its branch, an area in it, and the
@@ -22,7 +22,9 @@ export interface TicketDeps {
   deliverPrompt: (sessionId: string, prompt: string) => void;
   git: {
     branches(folder: string): Promise<string[]>;
-    createWorktree(repo: string, o: { path: string; branch: string; newBranch: boolean; base?: string }): Promise<WorktreeListing>;
+    remoteBranches(folder: string): Promise<RemoteBranch[]>;
+    fetchRemotes(folder: string): Promise<void>;
+    createWorktree(repo: string, o: { path: string; branch: string; newBranch: boolean; base?: string; track?: string }): Promise<WorktreeListing>;
     removeWorktree(repo: string, path: string, o: { force: boolean; deleteBranch: boolean }): Promise<unknown>;
   };
   /** Turns a git failure into the message to show, or rethrows what is not one. */
@@ -36,6 +38,14 @@ export interface TicketStart {
   sessions: SessionInfo[];
   /** True when the branch was made for this ticket; false when an existing one was checked out. */
   newBranch: boolean;
+  /** The remote branch ("origin/x") the new local branch tracks, when the ticket was started elsewhere and pushed. */
+  tracking: string | null;
+}
+
+/** The remote branch to track for `branch`: origin's when several remotes have it. */
+function remoteOf(found: RemoteBranch[], branch: string): string | null {
+  const same = found.filter((b) => b.name === branch);
+  return (same.find((b) => b.remote === 'origin') ?? same[0])?.ref ?? null;
 }
 
 export async function startFromTicket(deps: TicketDeps, recipeId: string, rawTicket: string): Promise<TicketStart> {
@@ -50,10 +60,24 @@ export async function startFromTicket(deps: TicketDeps, recipeId: string, rawTic
   const missing = plan.sessions.find((s) => !known.has(s.profileId));
   if (missing) throw new TicketError(409, `The recipe starts the launcher "${missing.profileId}", which no longer exists. Edit the recipe.`);
 
-  // A branch that already exists (the ticket was started elsewhere before) is checked out as is.
-  const newBranch = !(await deps.git.branches(plan.repo)).includes(plan.branch);
+  // A branch that already exists (the ticket was started here before) is checked out as is; one
+  // that only a remote has (it was started elsewhere and pushed) is checked out tracking it, after
+  // a fetch that may fail (offline): the remote branches as last fetched are used then.
+  const local = (await deps.git.branches(plan.repo)).includes(plan.branch);
+  let tracking: string | null = null;
+  if (!local) {
+    await deps.git.fetchRemotes(plan.repo).catch(() => undefined);
+    tracking = remoteOf(await deps.git.remoteBranches(plan.repo), plan.branch);
+  }
+  const newBranch = !local && tracking === null;
   try {
-    await deps.git.createWorktree(plan.repo, { path: plan.worktree, branch: plan.branch, newBranch, base: newBranch ? plan.base : undefined });
+    await deps.git.createWorktree(plan.repo, {
+      path: plan.worktree,
+      branch: plan.branch,
+      newBranch,
+      base: newBranch ? plan.base : undefined,
+      ...(tracking ? { track: tracking } : {}),
+    });
   } catch (e) {
     throw new TicketError(409, deps.gitMessage(e));
   }
@@ -63,7 +87,7 @@ export async function startFromTicket(deps: TicketDeps, recipeId: string, rawTic
     story = deps.stories.create({ name: plan.areaName, ticket: plan.ticket, cwd: plan.worktree });
   } catch (e) {
     // Nothing runs in the new worktree yet: take it away again, with the branch made for it.
-    await deps.git.removeWorktree(plan.repo, plan.worktree, { force: false, deleteBranch: newBranch }).catch(() => undefined);
+    await deps.git.removeWorktree(plan.repo, plan.worktree, { force: false, deleteBranch: !local }).catch(() => undefined);
     throw new TicketError(409, `The area could not be made: ${(e as Error).message}`);
   }
 
@@ -73,5 +97,5 @@ export async function startFromTicket(deps: TicketDeps, recipeId: string, rawTic
     return session;
   });
   await deps.refreshGit(plan.repo).catch(() => undefined);
-  return { plan, story, sessions, newBranch };
+  return { plan, story, sessions, newBranch, tracking };
 }

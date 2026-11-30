@@ -23,7 +23,7 @@ import type { ClosedStore } from './closed.js';
 import { findConversation } from './conversations.js';
 import { reopenEntry } from './restore.js';
 import { FolderError, listFolders } from './folders.js';
-import { branches, createWorktree, GitError, removeWorktree, retryWhileBusy, samePath, switchBranch, worktreesOf, worktreeStatus } from './git.js';
+import { branches, createWorktree, fetchRemotes, GitError, remoteBranches, removeWorktree, retryWhileBusy, samePath, switchBranch, worktreesOf, worktreeStatus } from './git.js';
 import { assertConfigWritable, ConfigInvalidError, loadConfig, normalizeProfiles, saveConfig } from './config.js';
 import { parseTrim, TRIM_RULE } from '../shared/trim.js';
 import { listConversations } from './conversations.js';
@@ -878,7 +878,7 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
             profiles: () => manager.profiles(),
             createSession: (r) => manager.create(r),
             deliverPrompt: (sid, prompt) => deps.deliverPrompt?.(sid, prompt),
-            git: { branches, createWorktree, removeWorktree },
+            git: { branches, remoteBranches, fetchRemotes, createWorktree, removeWorktree },
             gitMessage: (e) => {
               if (e instanceof GitError) return e.message;
               throw e;
@@ -895,6 +895,19 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
       }
     }
 
+    // The branches of the remotes as last fetched, and a fetch to bring them up to date.
+    if (path === '/api/git/remote-branches') {
+      if (method !== 'GET') throw new HttpError(405, 'Method not allowed');
+      return send(res, 200, await remoteBranches(absolutePath(url.searchParams.get('path'))));
+    }
+    if (path === '/api/git/fetch') {
+      if (method !== 'POST') throw new HttpError(405, 'Method not allowed');
+      const b = await readObject(req);
+      const folder = absolutePath(b.path);
+      await gitCall(() => fetchRemotes(folder));
+      return send(res, 200, await remoteBranches(folder));
+    }
+
     if (path === '/api/git/worktrees' || path === '/api/git/branches' || path === '/api/git/status') {
       if (method === 'GET') {
         const folder = absolutePath(url.searchParams.get('path'));
@@ -908,9 +921,11 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
         const target = absolutePath(b.path);
         if (typeof b.branch !== 'string') throw new HttpError(400, 'branch must be a string');
         if (b.base !== undefined && typeof b.base !== 'string') throw new HttpError(400, 'base must be a string');
+        if (b.track !== undefined && typeof b.track !== 'string') throw new HttpError(400, 'track must be a string');
         const branch = b.branch;
         const base = b.base as string | undefined;
-        const listing = await gitCall(() => createWorktree(repo, { path: target, branch, newBranch: b.newBranch === true, base }));
+        const track = b.track as string | undefined;
+        const listing = await gitCall(() => createWorktree(repo, { path: target, branch, newBranch: b.newBranch === true, base, track }));
         await manager.refreshGitIn(repo);
         return send(res, 201, listing);
       }
@@ -953,11 +968,13 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
       const b = await readObject(req);
       const target = absolutePath(b.path);
       if (typeof b.branch !== 'string') throw new HttpError(400, 'branch must be a string');
+      if (b.track !== undefined && typeof b.track !== 'string') throw new HttpError(400, 'track must be a string');
       const branch = b.branch;
+      const track = b.track as string | undefined;
       // Only the top folder of a worktree, as its own repository lists it.
       const listing = await worktreesOf(target);
       if (!listing?.worktrees.some((w) => samePath(w.path, target))) throw new HttpError(422, 'Not a worktree');
-      await gitCall(() => switchBranch(target, { branch, create: b.create === true }));
+      await gitCall(() => switchBranch(target, { branch, create: b.create === true, track }));
       await manager.refreshGitIn(target);
       return send(res, 204);
     }
