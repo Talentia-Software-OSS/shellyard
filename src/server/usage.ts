@@ -89,6 +89,8 @@ export interface FileState {
   /** Time of the last message line read, to date what follows. */
   lastAt: number;
   models: Record<string, ModelTotals>;
+  /** The model in use as last read, for formats that name it apart from the amounts. */
+  modelId?: string;
 }
 
 /** The move of a conversation's running cost made by the step an amount belongs to. */
@@ -104,6 +106,50 @@ export interface ScannedAmount {
   costUsd: number;
   tokensIn: number;
   tokensOut: number;
+}
+
+/** What a read of the complete lines of a provider's file found. */
+export interface ScanResult {
+  /** Where to continue from; its offset is set by the reader. */
+  state: FileState;
+  amounts: ScannedAmount[];
+  /** For each amount, the move of the running cost it belongs to (only for a source with live reports too). */
+  spans?: CostSpan[];
+  /** The limits as the file last stated them, and when; null if it stated none. */
+  limits?: LimitScan | null;
+}
+
+export interface LimitScan {
+  /** By the key of the provider's limit. */
+  readings: Record<string, LimitReading>;
+  /** When the tool read them (milliseconds since the epoch). */
+  at: number;
+}
+
+/** A file in which a provider keeps what it spent, usually one per conversation. */
+export interface UsageFile {
+  file: string;
+  /** The conversation it holds, when known: its amounts go to that conversation's story. */
+  id: string | null;
+  size: number;
+  mtimeMs: number;
+}
+
+/**
+ * Where a provider's usage is read from on disk. The scanner (usage-scanner.ts) lists the
+ * files, reads only what was added since the last time, in complete lines, and hands them to
+ * scan; the store keeps the point reached. Everything about the tool's format is in scan.
+ */
+export interface UsageFileSource {
+  /** The provider the amounts belong to (UsageProvider.id). */
+  provider: string;
+  /** The files worth reading: written in the last month. Never throws; none when the tool never ran. */
+  list(): Promise<UsageFile[]>;
+  /**
+   * Reads complete lines (text ends with a line break), continuing from `prev`. `fallbackAt`
+   * dates amounts found before any dated line. Must skip, never throw on, what it does not know.
+   */
+  scan(text: string, prev: FileState, fallbackAt: number): ScanResult;
 }
 
 interface Baseline {
@@ -143,7 +189,8 @@ function readFiles(v: unknown): Dict<FileState> {
         models[id] = { costUsd: amount(m.costUsd) ?? 0, tokensIn: amount(m.tokensIn) ?? 0, tokensOut: amount(m.tokensOut) ?? 0 };
       }
     }
-    out[file] = { offset, lastAt: typeof s.lastAt === 'number' && Number.isFinite(s.lastAt) ? s.lastAt : 0, models };
+    const modelId = text(s.modelId);
+    out[file] = { offset, lastAt: typeof s.lastAt === 'number' && Number.isFinite(s.lastAt) ? s.lastAt : 0, models, ...(modelId ? { modelId } : {}) };
   }
   return out;
 }
@@ -432,9 +479,11 @@ export class UsageStore {
     story: { storyId: string | null; storyName: string | null },
     conversationId: string | null = null,
     spans: CostSpan[] = [],
+    limits: LimitScan | null = null,
   ): void {
     this.files[file] = state;
     this.dirty = true;
+    const limitsChanged = limits !== null && this.takeLimits(provider.slice(0, MAX_NAME), limits);
     // The part of each step that the live reports of this conversation already counted is
     // left out: the step moved the running total from span.before to span.after, and the
     // reports covered range.from to range.to.
@@ -468,7 +517,27 @@ export class UsageStore {
       }
     }
     this.scheduleSave();
-    if (amounts.length > 0) for (const cb of this.changeCbs) cb();
+    if (amounts.length > 0 || limitsChanged) for (const cb of this.changeCbs) cb();
+  }
+
+  /**
+   * Limits a provider wrote down in its files. Read like those of a status report: a reading
+   * of a window that has ended, or of an earlier window than the one stored, is not taken.
+   */
+  private takeLimits(provider: string, scan: LimitScan): boolean {
+    const now = this.deps.now();
+    let changed = false;
+    for (const [key, incoming] of Object.entries(scan.readings)) {
+      if (key.length > MAX_NAME) continue;
+      const reading = storedReading(incoming);
+      const stored = this.limits[provider]?.readings[key] ?? null;
+      if (!reading || !this.accept(reading, stored, now) || sameReading(reading, stored)) continue;
+      const limits = (this.limits[provider] ??= { readings: dict<LimitReading>(), readAt: null });
+      limits.readings[key] = reading;
+      limits.readAt = Math.max(limits.readAt ?? 0, Math.min(scan.at, now));
+      changed = true;
+    }
+    return changed;
   }
 
   /** Remembers what a provider calls a model, to show that in place of its id. */
