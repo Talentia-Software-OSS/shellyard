@@ -2,7 +2,7 @@ import { createReadStream, statSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { pipeline } from 'node:stream';
 import { extname, isAbsolute, resolve, sep } from 'node:path';
-import type { ConversationItem, CreateSessionRequest, HookName, Meta } from '../shared/types.js';
+import type { ConversationItem, CreateSessionRequest, HookName, Meta, Profile } from '../shared/types.js';
 import { classifyHost, healthProof, isChallenge, originAllowed, requestAuthorized, safeEqual } from './auth.js';
 import { MAX_IMAGE_BYTES, readImage, saveImage } from './backgrounds.js';
 import { MAX_SOUND_BYTES, SoundStore } from './sounds.js';
@@ -504,7 +504,7 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
       return send(res, 200, { results: ids.map((id) => ({ id, outcome: manager.typePrompt(id, prompt) })) });
     }
 
-    const sessionMatch = /^\/api\/sessions\/([^/]+)(\/ack|\/editor|\/worktree|\/answer)?$/.exec(path);
+    const sessionMatch = /^\/api\/sessions\/([^/]+)(\/ack|\/editor|\/worktree|\/answer|\/restart)?$/.exec(path);
     if (sessionMatch) {
       const id = decodeId(sessionMatch[1]!);
       if (sessionMatch[2] === '/answer') {
@@ -556,6 +556,20 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
         if (worktree.prunable) throw new HttpError(422, 'The folder of that worktree is missing');
         const restarted = manager.restartIn(id, worktree.path);
         if (!restarted) throw new HttpError(404, 'No such session');
+        return send(res, 200, restarted);
+      }
+      if (sessionMatch[2] === '/restart') {
+        if (method !== 'POST') throw new HttpError(405, 'Method not allowed');
+        const b = await readObject(req);
+        let shell: Profile | undefined;
+        if (b.shell === true) {
+          // The first shell launcher, in the order the user gave them.
+          shell = manager.profiles().find((p) => p.kind === 'shell');
+          if (!shell) throw new HttpError(409, 'There is no shell launcher to open here');
+        }
+        const restarted = manager.restart(id, shell);
+        if (!restarted) throw new HttpError(404, 'No such session');
+        if (restarted === 'running') throw new HttpError(409, 'This session is still running');
         return send(res, 200, restarted);
       }
       if (sessionMatch[2] === '/editor') {

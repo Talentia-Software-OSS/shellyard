@@ -184,6 +184,7 @@ export const api = {
   changes: (path: string): Promise<WorktreeChanges | null> => call('GET', `/api/git/changes?path=${encodeURIComponent(path)}`),
   diff: (path: string, file: string): Promise<FileDiff> => call('GET', `/api/git/diff?path=${encodeURIComponent(path)}&file=${encodeURIComponent(file)}`),
   moveSessionToWorktree: (id: string, path: string): Promise<SessionInfo> => call('POST', `/api/sessions/${encodeURIComponent(id)}/worktree`, { path }),
+  restartSession: (id: string, shell: boolean): Promise<SessionInfo> => call('POST', `/api/sessions/${encodeURIComponent(id)}/restart`, { shell }),
   errors: (): Promise<ErrorReport[]> => call('GET', '/api/errors'),
   /** Null when the server wrote nothing (too many errors at once). */
   reportError: (b: { message: string; stack: string | null; context: string | null }): Promise<ErrorReport | null> => call('POST', '/api/errors', b),

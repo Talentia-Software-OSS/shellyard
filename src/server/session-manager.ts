@@ -351,6 +351,40 @@ export class SessionManager {
     const entry = this.entries.get(id);
     if (!entry) return null;
     const { info } = entry;
+    const from = info.git?.worktree ?? info.cwd;
+    return this.relaunch(entry, mapIntoWorktree(info.liveCwd ?? info.cwd, from, worktree));
+  }
+
+  /**
+   * Starts a session that has exited again, in the folder it was last in, keeping its id, name,
+   * colour, area and place: with its own command, or with `shell`, a shell launcher (the
+   * session becomes a shell). A Claude session starts a new conversation. Null for an unknown
+   * id; 'running' while its process still runs.
+   */
+  restart(id: string, shell?: Profile): SessionInfo | null | 'running' {
+    const entry = this.entries.get(id);
+    if (!entry) return null;
+    const { info } = entry;
+    if (info.status !== 'exited') return 'running';
+    if (shell) {
+      if (info.kind === 'claude' && entry.conversationId) entry.retired.add(entry.conversationId);
+      info.kind = 'shell';
+      info.command = shell.command;
+      info.args = [...shell.args];
+      info.model = null;
+      entry.env = { ...shell.env };
+      entry.profileId = shell.id;
+      entry.launchModel = null;
+      entry.conversationId = null;
+    }
+    // The folder it last reported, if it still exists; else the one it started in.
+    const cwd = info.liveCwd && isDirectory(info.liveCwd) ? info.liveCwd : info.cwd;
+    return this.relaunch(entry, cwd);
+  }
+
+  private relaunch(entry: Entry, cwd: string): SessionInfo {
+    const { info } = entry;
+    const id = info.id;
     const now = this.deps.now();
 
     // Callbacks of the old process are ignored from here on, its exit included: it must
@@ -359,8 +393,6 @@ export class SessionManager {
     this.stop(entry);
     cleanupClaudeLaunch(id);
 
-    const from = info.git?.worktree ?? info.cwd;
-    const cwd = mapIntoWorktree(info.liveCwd ?? info.cwd, from, worktree);
     Object.assign(info, initialState(info.kind));
     info.statusSince = now;
     info.exitCode = null;
