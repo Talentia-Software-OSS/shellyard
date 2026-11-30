@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
-import type { Worktree, WorktreeListing } from '../shared/types.js';
+import type { RemoteBranch, Worktree, WorktreeListing } from '../shared/types.js';
 import { removeDirPatiently } from './remove-dir.js';
 
 /**
@@ -77,13 +77,13 @@ export function withoutProgress(stderr: string): string {
  * Runs git without a shell and returns stdout. Throws GitError when git fails, is missing, or
  * does not finish in time. Git speaks English here (LC_ALL=C), so that its messages can be recognised.
  */
-export function runGit(args: string[], cwd: string, o: { timeoutMs?: number } = {}): Promise<string> {
+export function runGit(args: string[], cwd: string, o: { timeoutMs?: number; env?: Record<string, string> } = {}): Promise<string> {
   const timeoutMs = o.timeoutMs ?? TIMEOUT_MS;
   return new Promise((resolvePromise, reject) => {
     execFile(
       'git',
       args,
-      { cwd, timeout: timeoutMs, windowsHide: true, maxBuffer: 16 * 1024 * 1024, env: { ...process.env, LC_ALL: 'C', LANG: 'C' } },
+      { cwd, timeout: timeoutMs, windowsHide: true, maxBuffer: 16 * 1024 * 1024, env: { ...process.env, ...o.env, LC_ALL: 'C', LANG: 'C' } },
       (error, stdout, stderr) => {
         if (error) {
           const code = (error as NodeJS.ErrnoException).code ?? undefined;
@@ -251,6 +251,46 @@ export async function branches(folder: string): Promise<string[]> {
   }
 }
 
+/** How long a fetch may take before it is stopped: a remote can be slow, or ask for a password. */
+export const FETCH_TIMEOUT_MS = 60 * 1000;
+
+/**
+ * The branches of the remotes, as last fetched (no network): without the symbolic HEADs
+ * ("origin/HEAD"). Empty outside a repository, or in one without remotes.
+ */
+export async function remoteBranches(folder: string, run: RunGit = runGit): Promise<RemoteBranch[]> {
+  try {
+    const remotes = (await run(['remote'], folder)).split(/\r?\n/).filter((l) => l.length > 0);
+    // The longest name first: a remote "a/b" must not be read as remote "a" with branch "b/…".
+    remotes.sort((a, b) => b.length - a.length);
+    const out = await run(['for-each-ref', '--format=%(refname:lstrip=2)%00%(symref)', 'refs/remotes'], folder);
+    const found: RemoteBranch[] = [];
+    for (const line of out.split(/\r?\n/)) {
+      const [ref, symref] = line.split('\0');
+      if (!ref || symref) continue;
+      const remote = remotes.find((r) => ref.startsWith(`${r}/`));
+      if (!remote) continue;
+      const name = ref.slice(remote.length + 1);
+      if (name.length > 0 && name !== 'HEAD') found.push({ remote, name, ref });
+    }
+    return found;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Brings the branches of every remote up to date and drops those deleted there. Never prompts
+ * for a password (it fails instead), and is stopped after FETCH_TIMEOUT_MS.
+ */
+export async function fetchRemotes(folder: string): Promise<void> {
+  await runGit(['fetch', '--all', '--prune', '--quiet'], folder, {
+    timeoutMs: FETCH_TIMEOUT_MS,
+    // No terminal to type into, and no credential window nobody would see.
+    env: { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' },
+  });
+}
+
 function refuseDash(label: string, value: string): void {
   if (value.startsWith('-')) throw new GitRefusal(`${label} must not start with "-"`);
 }
@@ -269,15 +309,26 @@ async function listingOf(repo: string): Promise<WorktreeListing> {
   return listing;
 }
 
+/** Refuses a remote branch ("origin/x") this repository does not know. */
+async function validateRemoteRef(folder: string, ref: string): Promise<void> {
+  refuseDash('Remote branch', ref);
+  if (!(await remoteBranches(folder)).some((b) => b.ref === ref)) throw new GitRefusal(`No remote branch ${ref}`);
+}
+
+/**
+ * Adds a worktree on `branch`: an existing local one, a new one from `base`, or (with `track`, a
+ * remote branch such as "origin/x") a new local one that tracks it.
+ */
 export async function createWorktree(
   repo: string,
-  o: { path: string; branch: string; newBranch: boolean; base?: string },
+  o: { path: string; branch: string; newBranch: boolean; base?: string; track?: string },
 ): Promise<WorktreeListing> {
   if (!isAbsolute(o.path)) throw new GitRefusal('The worktree path must be absolute');
   refuseDash('Path', o.path);
   await validateBranch(repo, o.branch);
   const base = o.base ?? 'HEAD';
   refuseDash('Base', base);
+  if (o.track !== undefined) await validateRemoteRef(repo, o.track);
   if (existsSync(o.path)) {
     let entries: string[];
     try {
@@ -288,17 +339,21 @@ export async function createWorktree(
     if (entries.length > 0) throw new GitRefusal('The worktree folder already exists and is not empty');
   }
   // Quiet: the progress of the checkout has nowhere to be shown, and it is not an error.
-  const args = o.newBranch
-    ? ['worktree', 'add', '--quiet', '-b', o.branch, '--', o.path, base]
-    : ['worktree', 'add', '--quiet', '--', o.path, o.branch];
+  const makesBranch = o.newBranch || o.track !== undefined;
+  const args =
+    o.track !== undefined
+      ? ['worktree', 'add', '--quiet', '--track', '-b', o.branch, '--', o.path, o.track]
+      : o.newBranch
+        ? ['worktree', 'add', '--quiet', '-b', o.branch, '--', o.path, base]
+        : ['worktree', 'add', '--quiet', '--', o.path, o.branch];
   try {
     await runGit(args, repo, { timeoutMs: CHECKOUT_TIMEOUT_MS });
   } catch (e) {
     // Git stopped half-way has listed the worktree (and made the branch) already, so the same
     // request would be refused next time. It is not undone here: that deletes files.
     if (!(e instanceof GitTimeout)) throw e;
-    const left = o.newBranch ? `the worktree ${o.path} and the new branch ${o.branch}` : `the worktree ${o.path}`;
-    throw new GitTimeout(`${e.message} It left ${left} incomplete: remove ${o.newBranch ? 'them' : 'it'} before trying again.`);
+    const left = makesBranch ? `the worktree ${o.path} and the new branch ${o.branch}` : `the worktree ${o.path}`;
+    throw new GitTimeout(`${e.message} It left ${left} incomplete: remove ${makesBranch ? 'them' : 'it'} before trying again.`);
   }
   return listingOf(repo);
 }
@@ -359,10 +414,19 @@ export async function removeWorktree(
   return { listing: await listingOf(repo), warning: warnings.length > 0 ? warnings.join('\n') : null };
 }
 
+/**
+ * Switches a worktree to `branch`: an existing local one, a new one (`create`), or a new local
+ * one tracking the remote branch `track` ("origin/x").
+ */
 export async function switchBranch(
   worktreePath: string,
-  o: { branch: string; create: boolean },
+  o: { branch: string; create: boolean; track?: string },
 ): Promise<void> {
   await validateBranch(worktreePath, o.branch);
+  if (o.track !== undefined) {
+    await validateRemoteRef(worktreePath, o.track);
+    await runGit(['switch', '--quiet', '-c', o.branch, '--track', o.track], worktreePath);
+    return;
+  }
   await runGit(['switch', ...(o.create ? ['-c'] : []), o.branch], worktreePath);
 }

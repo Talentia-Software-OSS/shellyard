@@ -2,9 +2,10 @@ import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { api } from '../api.js';
 import { useStore } from '../store.js';
-import { leaveDetachedPrompt, sessionsIn, worktreeName } from '../worktrees.js';
+import { chosenBranch, leaveDetachedPrompt, remoteOnly, remoteOption, sessionsIn, worktreeName } from '../worktrees.js';
 import { useEscape } from '../escape.js';
 import { confirmShared } from './WorktreeChip.js';
+import { RemoteFetchStatus, useRemoteBranches } from './RemoteFetch.js';
 
 /**
  * Switches the branch checked out in a worktree: to an existing one, or to a new one.
@@ -30,6 +31,7 @@ export function BranchDialog({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const remote = useRemoteBranches(worktree);
 
   useEffect(() => {
     let live = true;
@@ -53,6 +55,12 @@ export function BranchDialog({
 
   useEscape(onClose);
 
+  // A branch only a remote has is offered too: switching to it makes a local one tracking it.
+  // The local branch checked out now is left out of those too (its name is a local branch).
+  const remoteChoices = remoteOnly(remote.branches ?? [], [...(branches ?? []), ...(current ? [current] : [])]);
+  const choices = [...(branches ?? []), ...remoteChoices.map(remoteOption)];
+  const chosenExisting = choices.includes(existing) ? existing : (choices[0] ?? '');
+
   /** Detached: asks before leaving behind commits that no branch holds. True to go on. */
   const confirmLeavingDetached = async (): Promise<boolean> => {
     if (current !== null) return true;
@@ -69,7 +77,8 @@ export function BranchDialog({
 
   const submit = async (e: React.FormEvent): Promise<void> => {
     e.preventDefault();
-    const branch = (mode === 'new' ? fresh : existing).trim();
+    const picked = mode === 'new' ? { branch: fresh.trim() } : chosenBranch(chosenExisting, remote.branches ?? []);
+    const branch = picked?.branch ?? '';
     if (!branch) {
       // The reason the list is empty stays on screen; no need to say "choose" over it.
       if (mode === 'existing' && loadError) return;
@@ -84,7 +93,7 @@ export function BranchDialog({
       return;
     }
     try {
-      await api.switchBranch({ path: worktree, branch, create: mode === 'new' });
+      await api.switchBranch({ path: worktree, branch, create: mode === 'new', ...(picked?.track ? { track: picked.track } : {}) });
       onClose();
     } catch (err) {
       setError((err as Error).message);
@@ -107,18 +116,28 @@ export function BranchDialog({
         <p className="hint" title={worktree}>
           In {worktreeName(worktree)}
         </p>
+        <RemoteFetchStatus remote={remote} />
         <label className="check">
           <input type="radio" name="branch-mode" checked={mode === 'existing'} onChange={() => setMode('existing')} />
           <span>Existing branch</span>
         </label>
         {mode === 'existing' && (
-          <select value={existing} onChange={(e) => setExisting(e.target.value)} aria-label="Branch" disabled={branches === null}>
+          <select value={chosenExisting} onChange={(e) => setExisting(e.target.value)} aria-label="Branch" disabled={branches === null}>
             {branches === null && <option>Loading…</option>}
             {branches?.map((b) => (
               <option key={b} value={b}>
                 {b}
               </option>
             ))}
+            {remoteChoices.length > 0 && (
+              <optgroup label="Only on the remote (switched to tracking it)">
+                {remoteChoices.map((b) => (
+                  <option key={b.ref} value={remoteOption(b)}>
+                    {b.ref}
+                  </option>
+                ))}
+              </optgroup>
+            )}
           </select>
         )}
         <label className="check">

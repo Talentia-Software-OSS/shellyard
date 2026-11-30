@@ -1,4 +1,4 @@
-import type { AreaRule, ConversationItem, ErrorReport, FileDiff, WorktreeChanges, FlowSummary, CreateSessionRequest, FolderListing, Meta, PermissionChoice, Profile, Schedule, ScheduleRun, SessionInfo, SoundFile, SoundLibrary, SoundSettings, Story, TerminalBackground, TerminalFont, WorktreeListing } from '../shared/types.js';
+import type { AreaRule, ConversationItem, ErrorReport, FileDiff, WorktreeChanges, FlowSummary, CreateSessionRequest, FolderListing, Meta, PermissionChoice, Profile, RemoteBranch, Schedule, ScheduleRun, SessionInfo, SoundFile, SoundLibrary, SoundSettings, Story, TerminalBackground, TerminalFont, WorktreeListing } from '../shared/types.js';
 import type { SendOutcome } from './selection.js';
 import type { Recipe } from '../shared/recipes.js';
 
@@ -140,7 +140,7 @@ export const api = {
   updateRecipe: (id: string, r: Omit<Recipe, 'id'>): Promise<Recipe> => call('PUT', `/api/recipes/${encodeURIComponent(id)}`, r),
   deleteRecipe: (id: string): Promise<void> => call('DELETE', `/api/recipes/${encodeURIComponent(id)}`),
   /** Worktree, area and sessions for a ticket, in one step. */
-  startTicket: (recipeId: string, ticket: string): Promise<{ story: Story; sessions: SessionInfo[]; newBranch: boolean }> => call('POST', '/api/tickets', { recipeId, ticket }),
+  startTicket: (recipeId: string, ticket: string): Promise<{ story: Story; sessions: SessionInfo[]; newBranch: boolean; tracking: string | null }> => call('POST', '/api/tickets', { recipeId, ticket }),
   /** Opens VS Code on the folder of an area. */
   openAreaEditor: (storyId: string): Promise<void> => call('POST', `/api/stories/${encodeURIComponent(storyId)}/editor`),
   deleteSession: (id: string): Promise<void> => call('DELETE', `/api/sessions/${encodeURIComponent(id)}`),
@@ -175,12 +175,15 @@ export const api = {
   deleteSchedule: (id: string): Promise<void> => call('DELETE', `/api/schedules/${encodeURIComponent(id)}`),
   worktrees: (path: string): Promise<WorktreeListing | null> => call('GET', `/api/git/worktrees?path=${encodeURIComponent(path)}`),
   branches: (path: string): Promise<string[]> => call('GET', `/api/git/branches?path=${encodeURIComponent(path)}`),
+  remoteBranches: (path: string): Promise<RemoteBranch[]> => call('GET', `/api/git/remote-branches?path=${encodeURIComponent(path)}`),
+  /** Fetches every remote of the repository, then gives its remote branches. */
+  fetchRemotes: (path: string): Promise<RemoteBranch[]> => call('POST', '/api/git/fetch', { path }),
   worktreeStatus: (path: string): Promise<{ dirty: boolean; unreachable: number }> => call('GET', `/api/git/status?path=${encodeURIComponent(path)}`),
   /** `base` is left out when absent; the server rejects null. */
-  createWorktree: (b: { repo: string; path: string; branch: string; newBranch: boolean; base?: string }): Promise<WorktreeListing> => call('POST', '/api/git/worktrees', b),
+  createWorktree: (b: { repo: string; path: string; branch: string; newBranch: boolean; base?: string; track?: string }): Promise<WorktreeListing> => call('POST', '/api/git/worktrees', b),
   removeWorktree: (b: { repo: string; path: string; force: boolean; deleteBranch: boolean }): Promise<{ listing: WorktreeListing; warning: string | null }> =>
     call('DELETE', '/api/git/worktrees', b),
-  switchBranch: (b: { path: string; branch: string; create: boolean }): Promise<void> => call('POST', '/api/git/switch', b),
+  switchBranch: (b: { path: string; branch: string; create: boolean; track?: string }): Promise<void> => call('POST', '/api/git/switch', b),
   changes: (path: string): Promise<WorktreeChanges | null> => call('GET', `/api/git/changes?path=${encodeURIComponent(path)}`),
   diff: (path: string, file: string): Promise<FileDiff> => call('GET', `/api/git/diff?path=${encodeURIComponent(path)}&file=${encodeURIComponent(file)}`),
   moveSessionToWorktree: (id: string, path: string): Promise<SessionInfo> => call('POST', `/api/sessions/${encodeURIComponent(id)}/worktree`, { path }),

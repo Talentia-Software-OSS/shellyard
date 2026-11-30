@@ -8,6 +8,8 @@ import {
   branches,
   createWorktree,
   countOf,
+  fetchRemotes,
+  remoteBranches,
   isInside,
   GitError,
   GitRefusal,
@@ -378,6 +380,85 @@ describe.skipIf(!hasGit)('git worktrees', () => {
   it('marks no entry of a normal repository as bare', async () => {
     git(repo, 'worktree', 'add', '-b', 'feat', wtDir);
     expect((await worktreesOf(repo))!.worktrees.every((w) => !w.bare)).toBe(true);
+  });
+});
+
+describe.skipIf(!hasGit)('remote branches', () => {
+  let root = '';
+  let remote = '';
+  let repo = '';
+  let other = '';
+  beforeEach(() => {
+    root = realpathSync.native(mkdtempSync(join(tmpdir(), 'shellyard-remote-')));
+    const seed = join(root, 'seed');
+    makeRepo(seed);
+    remote = join(root, 'remote.git');
+    git(root, 'clone', '--quiet', '--bare', seed, remote);
+    repo = join(root, 'repo');
+    git(root, 'clone', '--quiet', remote, repo);
+    // Someone else pushes a branch the clone has not fetched yet.
+    other = join(root, 'other');
+    git(root, 'clone', '--quiet', remote, other);
+    git(other, 'config', 'user.name', 'Test');
+    git(other, 'config', 'user.email', 'test@example.com');
+    git(other, 'config', 'commit.gpgsign', 'false');
+    git(other, 'switch', '--quiet', '-c', 'feat/pushed');
+    writeFileSync(join(other, 'b.txt'), 'b');
+    git(other, 'add', '.');
+    git(other, 'commit', '--quiet', '-m', 'pushed');
+    git(other, 'push', '--quiet', 'origin', 'feat/pushed');
+  });
+  afterEach(() => removeDir(root));
+
+  const refs = async (folder: string): Promise<string[]> => (await remoteBranches(folder)).map((b) => b.ref).sort();
+
+  it('lists the branches of the remotes as last fetched, without origin/HEAD', async () => {
+    expect(await remoteBranches(repo)).toEqual([{ remote: 'origin', name: 'main', ref: 'origin/main' }]);
+  });
+
+  it('is empty outside a repository and in one without remotes', async () => {
+    expect(await remoteBranches(root)).toEqual([]);
+    expect(await remoteBranches(join(root, 'seed'))).toEqual([]);
+  });
+
+  it('fetches the branches pushed since, and drops those deleted on the remote', async () => {
+    await fetchRemotes(repo);
+    expect(await refs(repo)).toEqual(['origin/feat/pushed', 'origin/main']);
+    git(other, 'push', '--quiet', 'origin', '--delete', 'feat/pushed');
+    await fetchRemotes(repo);
+    expect(await refs(repo)).toEqual(['origin/main']);
+  });
+
+  it('fails with what git said when a remote cannot be reached', async () => {
+    git(repo, 'remote', 'add', 'gone', join(root, 'nowhere.git'));
+    await expect(fetchRemotes(repo)).rejects.toBeInstanceOf(GitError);
+  });
+
+  it('creates a worktree on a local branch tracking a remote one', async () => {
+    await fetchRemotes(repo);
+    const wt = join(root, 'wt');
+    await createWorktree(repo, { path: wt, branch: 'feat/pushed', newBranch: false, track: 'origin/feat/pushed' });
+    expect(git(wt, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('feat/pushed');
+    expect(git(wt, 'rev-parse', '--abbrev-ref', '@{upstream}')).toBe('origin/feat/pushed');
+    expect(existsSync(join(wt, 'b.txt'))).toBe(true);
+  });
+
+  it('creates a new branch from a remote base', async () => {
+    const wt = join(root, 'wt');
+    await createWorktree(repo, { path: wt, branch: 'feat/new', newBranch: true, base: 'origin/main' });
+    expect(git(wt, 'rev-parse', 'HEAD')).toBe(git(repo, 'rev-parse', 'origin/main'));
+  });
+
+  it('refuses to track a remote branch it does not know, or one starting with -', async () => {
+    await expect(createWorktree(repo, { path: join(root, 'wt'), branch: 'feat/pushed', newBranch: false, track: 'origin/feat/pushed' })).rejects.toThrow(/No remote branch/);
+    await expect(switchBranch(repo, { branch: 'x', create: false, track: '--orphan' })).rejects.toBeInstanceOf(GitRefusal);
+  });
+
+  it('switches a worktree to a new local branch tracking a remote one', async () => {
+    await fetchRemotes(repo);
+    await switchBranch(repo, { branch: 'feat/pushed', create: false, track: 'origin/feat/pushed' });
+    expect(git(repo, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('feat/pushed');
+    expect(git(repo, 'rev-parse', '--abbrev-ref', '@{upstream}')).toBe('origin/feat/pushed');
   });
 });
 

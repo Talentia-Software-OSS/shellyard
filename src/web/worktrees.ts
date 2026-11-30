@@ -1,4 +1,4 @@
-import type { SessionGit, SessionInfo, Worktree, WorktreeListing } from '../shared/types.js';
+import type { RemoteBranch, SessionGit, SessionInfo, Worktree, WorktreeListing } from '../shared/types.js';
 
 /** The last segment of a folder path, whichever separator it uses. */
 export function worktreeName(path: string): string {
@@ -143,4 +143,37 @@ export function joinPath(root: string, rel: string): string {
   if (!rel) return root;
   const sep = root.includes('\\') && !root.includes('/') ? '\\' : '/';
   return `${root.replace(/[\\/]+$/, '')}${sep}${rel.split(/[\\/]+/).filter(Boolean).join(sep)}`;
+}
+
+/**
+ * The remote branches worth offering beside the local ones: those no local branch has the name
+ * of (checking one out makes that local branch), one per name, origin's first, sorted by name.
+ */
+export function remoteOnly(remote: RemoteBranch[], local: string[]): RemoteBranch[] {
+  const have = new Set(local);
+  const byName = new Map<string, RemoteBranch>();
+  for (const b of remote) {
+    if (have.has(b.name)) continue;
+    const seen = byName.get(b.name);
+    if (!seen || (b.remote === 'origin' && seen.remote !== 'origin')) byName.set(b.name, b);
+  }
+  return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+const REMOTE_OPTION = 'remote:';
+
+/** The value of the option of a remote branch in a list of branches, apart from local names. */
+export function remoteOption(b: RemoteBranch): string {
+  return REMOTE_OPTION + b.ref;
+}
+
+/**
+ * The branch an option of a list stands for: a local one by its name, or a remote one, checked
+ * out as a new local branch of the same name tracking it. Null for a remote branch no longer known.
+ */
+export function chosenBranch(value: string, remote: RemoteBranch[]): { branch: string; track?: string } | null {
+  if (!value.startsWith(REMOTE_OPTION)) return { branch: value };
+  const ref = value.slice(REMOTE_OPTION.length);
+  const b = remote.find((r) => r.ref === ref);
+  return b ? { branch: b.name, track: b.ref } : null;
 }

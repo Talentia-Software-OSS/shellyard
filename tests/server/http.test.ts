@@ -738,6 +738,8 @@ describe.skipIf(!hasGit)('http api: git', () => {
     expect((await call('POST', '/api/git/worktrees', { ...none, body })).status).toBe(401);
     expect((await call('DELETE', '/api/git/worktrees', { ...none, body })).status).toBe(401);
     expect((await call('POST', '/api/git/switch', { ...none, body })).status).toBe(401);
+    expect((await call('GET', `/api/git/remote-branches?path=${q(repo)}`, none)).status).toBe(401);
+    expect((await call('POST', '/api/git/fetch', { ...none, body })).status).toBe(401);
     expect((await call('POST', '/api/sessions/x/worktree', { ...none, body })).status).toBe(401);
     expect((await call('GET', `/api/git/worktrees?path=${q(repo)}`, { auth: 'hook' })).status).toBe(401);
   });
@@ -784,6 +786,27 @@ describe.skipIf(!hasGit)('http api: git', () => {
     expect((await call('GET', `/api/git/diff?path=${q(repo)}`)).status).toBe(400);
     expect((await call('GET', `/api/git/changes?path=relative`)).status).toBe(400);
     expect((await call('GET', `/api/git/changes?path=${q(plain)}`)).json()).toBeNull();
+  });
+
+  it('fetches the remotes and lists their branches, and checks one out tracking it', async () => {
+    const origin = join(root, 'origin.git');
+    git(root, 'clone', '--quiet', '--bare', repo, origin);
+    git(repo, 'remote', 'add', 'origin', origin);
+    expect((await call('GET', `/api/git/remote-branches?path=${q(repo)}`)).json()).toEqual([]);
+    const f = await post('/api/git/fetch', { path: repo });
+    expect(f.status).toBe(200);
+    expect(f.json().map((b: { ref: string }) => b.ref).sort()).toEqual(['origin/feature', 'origin/main']);
+    git(repo, 'push', '--quiet', 'origin', 'main:remote-only');
+    await post('/api/git/fetch', { path: repo });
+    const wt = join(root, 'tracking');
+    const c = await post('/api/git/worktrees', { repo, path: wt, branch: 'remote-only', newBranch: false, track: 'origin/remote-only' });
+    expect(c.status).toBe(201);
+    expect(git(wt, 'rev-parse', '--abbrev-ref', '@{upstream}')).toBe('origin/remote-only');
+    expect((await post('/api/git/worktrees', { repo, path: join(root, 'y'), branch: 'y', newBranch: false, track: 7 })).status).toBe(400);
+    expect((await post('/api/git/fetch', { path: 'relative' })).status).toBe(400);
+    git(repo, 'remote', 'set-url', 'origin', join(root, 'gone.git'));
+    const failed = await post('/api/git/fetch', { path: repo });
+    expect(failed.status).toBeGreaterThanOrEqual(400);
   });
 
   it('lists branches and tells whether a worktree is dirty', async () => {
