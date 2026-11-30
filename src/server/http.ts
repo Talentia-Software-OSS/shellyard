@@ -2,6 +2,7 @@ import { createReadStream, statSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { pipeline } from 'node:stream';
 import { extname, isAbsolute, resolve, sep } from 'node:path';
+import { isSessionKind } from '../shared/agents.js';
 import type { ConversationItem, CreateSessionRequest, HookName, Meta } from '../shared/types.js';
 import { classifyHost, healthProof, isChallenge, originAllowed, requestAuthorized, safeEqual } from './auth.js';
 import { MAX_IMAGE_BYTES, readImage, saveImage } from './backgrounds.js';
@@ -243,7 +244,7 @@ function decodeId(raw: string): string {
 function toCreateRequest(b: Record<string, unknown>): CreateSessionRequest {
   const req: CreateSessionRequest = {};
   if (str(b.profileId)) req.profileId = str(b.profileId);
-  if (b.kind === 'claude' || b.kind === 'shell') req.kind = b.kind;
+  if (isSessionKind(b.kind)) req.kind = b.kind;
   if (str(b.command) !== undefined) req.command = str(b.command);
   if (Array.isArray(b.args)) req.args = b.args.filter((a): a is string => typeof a === 'string');
   else if (b.args !== undefined) req.args = [];

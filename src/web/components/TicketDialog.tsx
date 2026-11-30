@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { traitsOf } from '../../shared/agents.js';
 import { newRecipe, planTicket, recipeError, type Recipe, type RecipeSession } from '../../shared/recipes.js';
 import { api } from '../api.js';
 import { useEscape } from '../escape.js';
@@ -89,7 +90,7 @@ function RecipeForm({ draft, onSaved, onCancel }: { draft: Draft; onSaved: (r: R
                     ))}
                   </select>
                 </label>
-                {profile?.kind === 'claude' && (
+                {profile && traitsOf(profile.kind).models && (
                   <label>
                     <span>Model</span>
                     <select value={s.model ?? ''} onChange={(e) => setSession(i, { model: e.target.value || null })}>
@@ -106,7 +107,7 @@ function RecipeForm({ draft, onSaved, onCancel }: { draft: Draft; onSaved: (r: R
                   ✕
                 </button>
               </div>
-              {profile?.kind === 'claude' && (
+              {profile && traitsOf(profile.kind).prompts && (
                 <label>
                   <span>Prompt</span>
                   <textarea rows={2} value={s.prompt} onChange={(e) => setSession(i, { prompt: e.target.value })} placeholder="Read the ticket {ticket}, propose a plan, wait for my OK." />
@@ -251,7 +252,7 @@ export function TicketDialog({ onClose }: { onClose: () => void }): React.JSX.El
                   <li key={i}>
                     {launcher(s.profileId)}
                     {s.model ? ` · ${modelLabel(s.model)}` : ''}
-                    {s.prompt.trim() && meta.profiles.find((p) => p.id === s.profileId)?.kind === 'claude' && <> with the prompt “{s.prompt.trim()}”</>}
+                    {s.prompt.trim() && traitsOf(meta.profiles.find((p) => p.id === s.profileId)?.kind ?? 'shell').prompts && <> with the prompt “{s.prompt.trim()}”</>}
                   </li>
                 ))}
               </ol>

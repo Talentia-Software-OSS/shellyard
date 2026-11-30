@@ -372,7 +372,7 @@ describe('http api', () => {
         { id: a.id, outcome: 'sent' },
         { id: b.id, outcome: 'busy' },
         { id: fresh.id, outcome: 'starting' },
-        { id: sh.id, outcome: 'not-claude' },
+        { id: sh.id, outcome: 'no-prompts' },
         { id: 'gone', outcome: 'missing' },
       ]);
       expect(ptys.ptys.find((p) => p.written.length > 0)?.written[0]).toBe('\x1b[200~run the tests\x1b[201~');

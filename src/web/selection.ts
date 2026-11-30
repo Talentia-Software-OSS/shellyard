@@ -15,7 +15,7 @@ export function isSelectGesture(e: { shiftKey: boolean; ctrlKey: boolean; metaKe
   return !e.altKey && (e.shiftKey || e.ctrlKey || e.metaKey);
 }
 
-export type SendOutcome = 'sent' | 'busy' | 'starting' | 'not-claude' | 'exited' | 'missing';
+export type SendOutcome = 'sent' | 'busy' | 'starting' | 'no-prompts' | 'exited' | 'missing';
 
 /** Why a session did not take the prompt; "sent" and "missing" are worded where they are used. */
 const WHY: Record<SendOutcome, string> = {
@@ -23,7 +23,7 @@ const WHY: Record<SendOutcome, string> = {
   missing: 'closed',
   busy: 'busy: it is working or waiting on a question',
   starting: 'still starting: try again in a moment',
-  'not-claude': 'not a Claude Code session',
+  'no-prompts': 'it does not take prompts from ShellYard',
   exited: 'it has ended',
 };
 

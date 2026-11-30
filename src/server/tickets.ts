@@ -1,3 +1,4 @@
+import { traitsOf } from '../shared/agents.js';
 import type { CreateSessionRequest, Profile, SessionInfo, Story, WorktreeListing } from '../shared/types.js';
 import { planTicket, type Recipe, type TicketPlan } from '../shared/recipes.js';
 
@@ -69,7 +70,7 @@ export async function startFromTicket(deps: TicketDeps, recipeId: string, rawTic
 
   const sessions = plan.sessions.map((s) => {
     const session = deps.createSession({ profileId: s.profileId, storyId: story.id, cwd: plan.worktree, ...(s.model ? { model: s.model } : {}) });
-    if (s.prompt.trim() && session.kind === 'claude' && session.status !== 'exited') deps.deliverPrompt(session.id, s.prompt);
+    if (s.prompt.trim() && traitsOf(session.kind).prompts && session.status !== 'exited') deps.deliverPrompt(session.id, s.prompt);
     return session;
   });
   await deps.refreshGit(plan.repo).catch(() => undefined);

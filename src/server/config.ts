@@ -1,6 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { kindFromSaved } from '../shared/agents.js';
 import type { Profile, SoundFile, SoundSettings, Story } from '../shared/types.js';
 import { parseTrim, type Trim } from '../shared/trim.js';
 import { normalizeBackground } from './backgrounds.js';
@@ -113,7 +114,7 @@ function toProfile(v: unknown): Profile | null {
   return {
     id: v.id,
     name: v.name,
-    kind: v.kind === 'claude' ? 'claude' : 'shell',
+    kind: kindFromSaved(v.kind),
     command: v.command,
     args: isStringArray(v.args) ? v.args : [],
     cwd: typeof v.cwd === 'string' ? v.cwd : '',

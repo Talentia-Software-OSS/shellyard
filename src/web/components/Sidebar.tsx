@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { followsStatus } from '../../shared/agents.js';
 import type { Profile, Schedule, Story } from '../../shared/types.js';
 import { api } from '../api.js';
 import { LAUNCHER_DRAG } from '../drag.js';
@@ -91,7 +92,7 @@ export function Sidebar({ onNewSession, drawerOpen = false, onCloseDrawer }: { o
   };
 
   const launch = (p: Profile): void => {
-    if (p.kind === 'claude') requestPermissionOnce();
+    if (followsStatus(p.kind)) requestPermissionOnce();
     api
       .createSession({ profileId: p.id })
       .then((s) => setView({ kind: 'single', id: s.id }))
