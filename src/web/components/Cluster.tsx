@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { stateCounts, type ChipState } from '../board.js';
 import { limitDisplay, revLevel, zoneOf } from '../gauges.js';
+import { inStory } from '../selectors.js';
 import { setView, useStore } from '../store.js';
 import { Dial } from './Dial.js';
 import { GlyphMark } from './StatusGlyph.js';
@@ -61,36 +62,40 @@ function Limits(): React.JSX.Element {
   );
 }
 
-const CHIPS: Array<{ glyph: ChipState; one: string; many: string; always: boolean }> = [
-  { glyph: 'needs', one: 'needs you', many: 'need you', always: true },
-  { glyph: 'finished', one: 'finished', many: 'finished', always: false },
-  { glyph: 'working', one: 'working', many: 'working', always: true },
-  { glyph: 'idle', one: 'idle', many: 'idle', always: true },
+/** `queue`: the chip opens the answer queue rather than the terminals narrowed to its state. */
+const CHIPS: Array<{ glyph: ChipState; one: string; many: string; always: boolean; queue: boolean }> = [
+  { glyph: 'needs', one: 'needs you', many: 'need you', always: true, queue: true },
+  { glyph: 'finished', one: 'finished', many: 'finished', always: false, queue: true },
+  { glyph: 'working', one: 'working', many: 'working', always: true, queue: false },
+  { glyph: 'idle', one: 'idle', many: 'idle', always: true, queue: false },
 ];
 
 /**
- * How many sessions are in each state, as chips that show only those terminals. The chip of the
- * state shown is pressed, and pressing it again shows them all. "Finished" only when there are some.
+ * How many sessions are in each state, in the area the view is narrowed to. "Need you" and
+ * "finished" open the answer queue; "working" and "idle" show only those terminals, and the
+ * chip of the state shown is pressed: pressing it again shows them all. "Finished" only when
+ * there are some.
  */
 function StatusChips(): React.JSX.Element {
-  const { sessions, steady, view } = useStore();
-  const counts = stateCounts(sessions, steady);
+  const { sessions, stories, steady, view } = useStore();
+  const storyFilter = view.kind === 'grid' || view.kind === 'attention' ? view.storyFilter : undefined;
+  const counts = stateCounts(inStory(sessions, storyFilter, stories), steady);
   const current = view.kind === 'grid' ? view.stateFilter : undefined;
   return (
     <ul className="chips" aria-label="Sessions by state">
       {CHIPS.filter((c) => c.always || counts[c.glyph] > 0 || current === c.glyph).map((c) => {
         const n = counts[c.glyph];
         const label = `${n} ${n === 1 ? c.one : c.many}`;
-        const pressed = current === c.glyph;
-        const storyFilter = view.kind === 'grid' ? view.storyFilter : undefined;
+        const pressed = !c.queue && current === c.glyph;
+        const title = c.queue ? 'Open the answer queue' : pressed ? 'Show all terminals' : `Show only the terminals that are ${c.many}`;
         return (
           <li key={c.glyph}>
             <button
               type="button"
               className={`chip chip-${c.glyph}${n > 0 ? ' chip-lit' : ''}${pressed ? ' chip-pressed' : ''}`}
-              aria-pressed={pressed}
-              title={pressed ? 'Show all terminals' : `Show only the terminals that are ${c.glyph === 'needs' ? 'waiting for you' : c.many}`}
-              onClick={() => setView({ kind: 'grid', storyFilter, stateFilter: pressed ? undefined : c.glyph })}
+              aria-pressed={c.queue ? undefined : pressed}
+              title={title}
+              onClick={() => setView(c.queue ? { kind: 'attention', storyFilter } : { kind: 'grid', storyFilter, stateFilter: pressed ? undefined : c.glyph })}
             >
               <GlyphMark glyph={c.glyph} size={12} />
               {label}

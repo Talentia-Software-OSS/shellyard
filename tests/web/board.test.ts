@@ -218,6 +218,55 @@ describe('settleStates', () => {
     expect(shownOf(settleStates(a.states, [session('sh', 'exited')], {}, 10))).toBe('exited');
   });
 
+  it('counts a shell printing in bursts, a line every 2 s, as working once the bursts have lasted the delay', () => {
+    let r = settleStates({}, [shell], {}, 0);
+    for (let t = 1000; t <= 2000 + D; t += 1000) {
+      const printing = (t - 1000) % 2000 === 0;
+      r = settleStates(r.states, [shell], printing ? { sh: 40 } : {}, t);
+      if (t < 1000 + D) expect(shownOf(r)).toBe('idle');
+    }
+    expect(shownOf(r)).toBe('working');
+  });
+
+  it('keeps such a shell working through its pauses, and idle only once it has been quiet for the delay', () => {
+    let r = settleStates({}, [shell], { sh: 40 }, 0);
+    r = settleStates(r.states, [shell], {}, 1000);
+    r = settleStates(r.states, [shell], { sh: 40 }, 2000);
+    r = settleStates(r.states, [shell], {}, 3000);
+    expect(shownOf(settleStates(r.states, [shell], {}, 1000 + D))).toBe('working');
+    expect(shownOf(settleStates(r.states, [shell], {}, 3000 + D))).toBe('idle');
+  });
+
+  it('starts the wait afresh when a shell prints again after a pause as long as the delay', () => {
+    let r = settleStates({}, [shell], {}, 0);
+    r = settleStates(r.states, [shell], { sh: 40 }, 1000);
+    r = settleStates(r.states, [shell], {}, 2000);
+    r = settleStates(r.states, [shell], { sh: 40 }, 1000 + D);
+    expect(shownOf(r)).toBe('idle');
+    expect(r.wakeAt).toBe(1000 + 2 * D);
+  });
+
+  it('shows at once a session that no longer needs the user, or that was restarted', () => {
+    const a = settleStates({}, [session('sh', 'attention', 'blocked')], {}, 0);
+    expect(shownOf(settleStates(a.states, [session('sh', 'working')], {}, 10))).toBe('working');
+    const b = settleStates({}, [session('sh', 'exited')], {}, 0);
+    expect(shownOf(settleStates(b.states, [session('sh', 'idle')], {}, 10))).toBe('idle');
+  });
+
+  it('keeps for the delay, in the narrowed terminals only, a session whose state changed at once', () => {
+    const working = [session('sh', 'working')];
+    const blocked = [session('sh', 'attention', 'blocked')];
+    const a = settleStates({}, working, {}, 0);
+    const b = settleStates(a.states, blocked, {}, 1000);
+    expect(b.wakeAt).toBe(1000 + D);
+    expect(inState(blocked, b.states, 'working').map((s) => s.id)).toEqual(['sh']);
+    expect(inState(blocked, b.states, 'needs').map((s) => s.id)).toEqual(['sh']);
+    expect(stateCounts(blocked, b.states)).toMatchObject({ working: 0, needs: 1 });
+    const c = settleStates(b.states, blocked, {}, 1000 + D);
+    expect(inState(blocked, c.states, 'working')).toEqual([]);
+    expect(c.wakeAt).toBeNull();
+  });
+
   it('forgets the sessions that are gone', () => {
     const a = settleStates({}, [shell], {}, 0);
     expect(settleStates(a.states, [], {}, 10).states).toEqual({});
