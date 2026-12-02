@@ -17,6 +17,14 @@ export function visibleCards(attention: SessionInfo[], previous: string[], focus
   return others;
 }
 
+/**
+ * Whether looking at a session settles it: one that finished or is only maybe waiting has
+ * been seen once the user focuses it. A blocked one still needs an answer, so focus leaves it.
+ */
+export function ackOnFocus(s: SessionInfo): boolean {
+  return s.status === 'attention' && (s.reason === 'finished' || s.reason === 'maybe-waiting');
+}
+
 export function titleFor(count: number): string {
   return count > 0 ? `(${count}) ShellYard` : 'ShellYard';
 }

@@ -27,6 +27,7 @@ describe('reduce (claude)', () => {
     ['output on maybe-waiting', { type: 'output' }, [maybe], working],
     ['silence on working', { type: 'silence' }, [working], maybe],
     ['ack on finished', { type: 'ack' }, [finished], idle],
+    ['ack on maybe-waiting', { type: 'ack' }, [maybe], idle],
     ['exit', { type: 'exit' }, live, exited],
   ];
   for (const [label, event, froms, to] of table) {
@@ -41,7 +42,7 @@ describe('reduce (claude)', () => {
     ['input', { type: 'input' }, [idle, working, finished, maybe]],
     ['output', { type: 'output' }, [idle, working, blocked, finished]],
     ['silence', { type: 'silence' }, [idle, blocked, finished, maybe]],
-    ['ack', { type: 'ack' }, [idle, working, blocked, maybe]],
+    ['ack', { type: 'ack' }, [idle, working, blocked]],
     ['idle reminder', { type: 'hook', name: 'Notification', idleReminder: true }, [idle, blocked, finished, maybe]],
     // The menu may never show (another hook or the permission mode answers): only the notification blocks.
     ['PermissionRequest', { type: 'hook', name: 'PermissionRequest' }, live],
