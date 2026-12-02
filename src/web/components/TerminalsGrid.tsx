@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import type { SessionInfo } from '../../shared/types.js';
 import { api } from '../api.js';
-import { reasonLabel } from '../attention.js';
+import { ackOnFocus, reasonLabel } from '../attention.js';
 import { inStory } from '../selectors.js';
 import { inState, type ChipState } from '../board.js';
-import { setView, useStore, type GridFilters } from '../store.js';
+import { getState, setView, useStore, type GridFilters } from '../store.js';
 import { Tachometer } from './Cluster.js';
 import { ColorDot, Elapsed, SessionActions, StatusBadge, StoryFilter, StorySelect } from './SessionBits.js';
 import { BackgroundButton } from './BackgroundEditor.js';
@@ -38,6 +38,17 @@ export function detachOrWarn(id: string): void {
 }
 
 /**
+ * Marks a session seen when it is finished or maybe waiting, reading its state from the store
+ * at the moment of the call. Returns whether it asked the server to.
+ */
+export function ackIfSeen(id: string): boolean {
+  const s = getState().sessions.find((x) => x.id === id);
+  if (!s || !ackOnFocus(s)) return false;
+  api.ackSession(id).catch(() => undefined);
+  return true;
+}
+
+/**
  * The terminal of a session; what stands in for it when the session never started, or when it
  * is shown in a window of its own (`inOwnWindow` is that window, which always draws it).
  */
@@ -52,7 +63,12 @@ export function SessionBody({ session, autoFocus, onFocusChange, inOwnWindow }: 
       </div>
     );
   }
-  return <TerminalView sessionId={session.id} autoFocus={autoFocus} onFocusChange={onFocusChange} background={session.background} font={session.font} size={{ cols: session.cols, rows: session.rows }} />;
+  // Focusing the terminal is looking at the session: it is seen, here and in its own window.
+  const focusChange = (focused: boolean): void => {
+    if (focused) ackIfSeen(session.id);
+    onFocusChange?.(focused);
+  };
+  return <TerminalView sessionId={session.id} autoFocus={autoFocus} onFocusChange={focusChange} background={session.background} font={session.font} size={{ cols: session.cols, rows: session.rows }} />;
 }
 
 /**

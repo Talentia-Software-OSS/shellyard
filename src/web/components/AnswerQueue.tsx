@@ -11,7 +11,7 @@ import { setView, useStore } from '../store.js';
 import { useNow } from './Cluster.js';
 import { StoryFilter } from './SessionBits.js';
 import { StatusGlyph } from './StatusGlyph.js';
-import { SessionBody } from './TerminalsGrid.js';
+import { ackIfSeen, SessionBody } from './TerminalsGrid.js';
 
 /** Leaving a terminal lets go of its session a moment later: focus moves on mouse-down, before the click lands. */
 const RELEASE_DELAY_MS = 400;
@@ -98,6 +98,9 @@ export function AnswerQueue({ storyFilter }: { storyFilter?: string | null }): R
   const select = (id: string | null): void => {
     setError(null);
     setTrack((t) => ({ ...t, selected: id }));
+    // Selecting a finished session is reading it: it is acked, and held so the card stays.
+    clearTimeout(release.current);
+    setHeld(id !== null && ackIfSeen(id) ? id : null);
   };
 
   const answer = async (s: SessionInfo, choice: PermissionChoice): Promise<void> => {

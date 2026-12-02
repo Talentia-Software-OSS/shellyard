@@ -61,6 +61,6 @@ export function reduce(kind: SessionKind, s: StatusState, e: StatusEvent): Statu
     case 'silence':
       return s.status === 'working' ? { status: 'attention', reason: 'maybe-waiting' } : s;
     case 'ack':
-      return s.status === 'attention' && s.reason === 'finished' ? { status: 'idle', reason: null } : s;
+      return s.status === 'attention' && s.reason !== 'blocked' ? { status: 'idle', reason: null } : s;
   }
 }
