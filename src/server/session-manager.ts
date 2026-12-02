@@ -57,6 +57,8 @@ const ECHO_WINDOW_MS = 500;
 const REPAINT_WINDOW_MS = 1500;
 /** A stopped process not reported gone after this long is not waited for any more. */
 const DYING_MS = 10000;
+/** How long after its process ended a session is still restored at the next start. */
+const RESTORE_GRACE_MS = 120_000;
 
 interface Entry {
   info: SessionInfo;
@@ -83,6 +85,8 @@ interface Entry {
   pendingCommand: { requestId: string; command: string | null } | null;
   /** Claude Code has drawn its main screen (its first status line came): typing now reaches it. */
   ready: boolean;
+  /** When the process of a started session ended; null while it runs or if it never started. */
+  exitedAt: number | null;
 }
 
 /**
@@ -277,6 +281,7 @@ export class SessionManager {
       conversationId: kind === 'claude' ? (conversation?.id ?? id) : null,
       gitSeq: 0,
       generation: 0,
+      exitedAt: null,
       retired: new Set(),
       env: { ...(profile?.env ?? {}) },
       asked: null,
@@ -356,6 +361,7 @@ export class SessionManager {
     // Callbacks of the old process are ignored from here on, its exit included: it must
     // neither close the session nor remove the settings file of the new process.
     entry.generation++;
+    entry.exitedAt = null;
     this.stop(entry);
     cleanupClaudeLaunch(id);
 
@@ -486,6 +492,7 @@ export class SessionManager {
       cleanupClaudeLaunch(info.id);
       // Removed by the user (reported then) or by the server stopping (not a closing at all).
       if (!this.entries.has(info.id)) return;
+      entry.exitedAt = this.deps.now();
       this.emitClosed(entry);
       this.dispatch(entry, { type: 'exit' }, true);
     });
@@ -599,9 +606,18 @@ export class SessionManager {
     };
   }
 
-  /** What would be needed to start the running sessions again after a restart. */
+  /**
+   * What would be needed to start the sessions on the board again after a restart: the running
+   * ones, and those whose process ended only just now. An installer or a shutdown kills every
+   * process before the server stops, and the sessions must still come back; a session the user
+   * removed is no longer in entries, and one that ended long ago (the user typed /exit) stays
+   * gone. A session that never started is left out as well.
+   */
   restorable(): RestoreEntry[] {
-    return [...this.entries.values()].filter((e) => e.info.status !== 'exited').map((e) => this.describe(e));
+    const now = this.deps.now();
+    return [...this.entries.values()]
+      .filter((e) => e.info.status !== 'exited' || (e.exitedAt !== null && now - e.exitedAt <= RESTORE_GRACE_MS))
+      .map((e) => this.describe(e));
   }
 
   private emitClosed(e: Entry): void {

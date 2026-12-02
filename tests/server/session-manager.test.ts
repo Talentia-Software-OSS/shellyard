@@ -61,6 +61,26 @@ describe('order', () => {
     });
   });
 
+  describe('restorable', () => {
+    it('keeps a session whose process was killed just before the stop', () => {
+      const s = shell();
+      ptys.last().exit(1);
+      clock.advance(30_000);
+      expect(mgr.restorable().map((r) => r.name)).toEqual([s.name]);
+    });
+
+    it('drops a removed session, one that ended long ago and one that never started', () => {
+      const removed = shell();
+      ptys.last().exit(1);
+      mgr.remove(removed.id);
+      shell();
+      ptys.last().exit(0);
+      clock.advance(3_600_000);
+      mgr.create({ kind: 'shell', command: node, cwd: join(tmp, 'missing') });
+      expect(mgr.restorable()).toEqual([]);
+    });
+  });
+
   describe('create', () => {
     it('starts a shell as running and a claude session as idle', () => {
       expect(shell()).toMatchObject({ kind: 'shell', status: 'running', reason: null, exitCode: null, error: null, cols: 120, rows: 30 });
