@@ -271,7 +271,11 @@ export type ClientMessage =
   | { t: 'attach'; id: string; cols: number; rows: number }
   | { t: 'detach'; id: string }
   | { t: 'input'; id: string; data: string }
-  | { t: 'resize'; id: string; cols: number; rows: number };
+  | { t: 'resize'; id: string; cols: number; rows: number }
+  /** A paired device's answer to the challenge of its connection (phone access): the signature, base64. */
+  | { t: 'proof'; signature: string }
+  /** A paired device has the page on screen (phone access): it is in use, not idle. */
+  | { t: 'seen' };
 
 /** When a schedule runs. Times are the local time of the machine ShellYard runs on. */
 export type ScheduleWhen =
@@ -384,31 +388,119 @@ export interface ErrorReport {
   seen: boolean;
 }
 
-/** An address of this computer on a local network, with the name of its network adapter. */
+/** An address of this computer on a local network, the name of its network adapter, and the subnet phone access answers there. */
 export interface LanAddress {
   name: string;
   ip: string;
+  /** As "192.168.1.0/24". */
+  subnet: string;
 }
 
-/** Phone access: a second listener on the local network, off unless the user turns it on. */
+/** What a paired device may do: watch and answer, or everything the page on the computer does. */
+export type LanLevel = 'answer' | 'full';
+
+/** Why phone access switched itself off. */
+export type LanStopReason = 'idle' | 'locked' | 'network' | 'policy';
+
+/** A device that has paired and waits to be allowed in, on the computer. */
+export interface LanPendingDevice {
+  id: string;
+  name: string;
+  ip: string | null;
+  /** Shown on the device too: the same code on both means it is the device being allowed. */
+  code: string;
+}
+
+/** Phone access: a listener of its own on one local network, off unless the user turns it on. */
 export interface LanStatus {
   enabled: boolean;
+  /** The address it listens on, while on. */
+  address: LanAddress | null;
   /** The port it listens on (when off, the one it will try first). */
   port: number;
-  /** This computer's addresses on private networks, the likeliest (Wi-Fi, Ethernet) first. */
+  /** The addresses it may listen on, the likeliest (Wi-Fi, Ethernet) first. */
   addresses: LanAddress[];
-  /** Pages connected through it right now. */
+  /** Devices connected through it right now. */
   clients: number;
-  /** Changes whenever the link changes (a new link, a new port), so a shown QR code can be refreshed. */
+  /** An organization policy forbids phone access on this computer. */
+  disabledByPolicy: boolean;
+  /** Why it last switched itself off, until it is switched on again. */
+  stoppedBecause: LanStopReason | null;
+  /** Devices waiting to be allowed in. */
+  pending: LanPendingDevice[];
+  /** Changes with every change of the devices or the pairing, so the dialog reads them again. */
   revision: number;
 }
 
-/** The status plus the links themselves, which carry the token: only answered to a page that asks. */
+/** A paired device, as the computer lists it. */
+export interface LanDevice {
+  id: string;
+  name: string;
+  fullControl: boolean;
+  /** The network it was paired on, as "192.168.1.0/24": it connects on that network only. */
+  network: string;
+  createdAt: number;
+  expiresAt: number;
+  lastSeenAt: number | null;
+  lastIp: string | null;
+  /** Pages it has open right now. */
+  connections: number;
+}
+
+/** A pairing under way: what the computer shows while a new device is being set up. */
+export interface LanPairing {
+  deviceId: string;
+  name: string;
+  /** The page the device opens first (the QR code). */
+  url: string;
+  /** The one-time password of the device's certificate file. */
+  password: string;
+  /** Whether the device has taken its certificate file (it is handed out once). */
+  downloaded: boolean;
+  expiresAt: number;
+}
+
+export interface LanLogEntry {
+  at: number;
+  /** The device's name, or null for something done on the computer. */
+  device: string | null;
+  ip: string | null;
+  action: string;
+}
+
+/** The root of a network, as a phone's settings show it. */
+export interface LanRoot {
+  name: string;
+  fingerprint: string;
+  /** The first bytes of the fingerprint, to compare at a glance. */
+  fingerprintStart: string;
+}
+
+/** Everything the Phone access dialog shows: only answered to the page on this computer. */
 export interface LanInfo extends LanStatus {
-  /** Per address: `url` opens ShellYard (with the token), `setupUrl` installs the root on a new phone. */
-  links: Array<LanAddress & { url: string; setupUrl: string }>;
-  /** The root each phone trusts once, as its settings will show it. */
-  certificate: { name: string; fingerprint: string };
+  devices: LanDevice[];
+  pairing: LanPairing | null;
+  /** The root of the network it listens on, while on. */
+  root: LanRoot | null;
+  /** Minutes without anything done from a device after which it switches itself off. */
+  idleMinutes: number;
+  log: LanLogEntry[];
+}
+
+/** Something that happened through phone access, told to the pages on the computer. */
+export interface LanEvent {
+  kind: 'connected';
+  deviceId: string;
+  name: string;
+  ip: string | null;
+  at: number;
+}
+
+/** A paired device's session: what it gets for signing a challenge with its key. */
+export interface DeviceSession {
+  token: string;
+  level: LanLevel;
+  name: string;
 }
 
 export type ServerMessage =
@@ -424,13 +516,20 @@ export type ServerMessage =
   | { t: 'errors'; errors: ErrorReport[] }
   /** The uncommitted changes of the worktrees sessions work in; a worktree without any is absent. */
   | { t: 'changes'; changes: ChangeSummary[] }
-  /** Whether phone access is on, where, and how many phones are connected. Never carries the link. */
+  /** Whether phone access is on, where, and how many devices are connected. */
   | { t: 'lan'; lan: LanStatus }
+  /** To the pages on this computer: a device connected through phone access. */
+  | { t: 'lanEvent'; event: LanEvent }
+  /** To a paired device, first: sign this with your key (see the 'proof' message). */
+  | { t: 'challenge'; nonce: string }
   /** The screen of a session, and the size it was taken at. */
   | { t: 'snapshot'; id: string; data: string; cols: number; rows: number }
   | { t: 'output'; id: string; data: string }
-  /** The session has this size from this point of its output on. */
-  | { t: 'size'; id: string; cols: number; rows: number };
+  /**
+   * The session has this size from this point of its output on. `kept`: the size this page
+   * asked for was not taken, as a page on the computer decides it (phone access).
+   */
+  | { t: 'size'; id: string; cols: number; rows: number; kept?: boolean };
 
 export interface Worktree {
   path: string;

@@ -1,31 +1,28 @@
-import { createHash, createPublicKey, generateKeyPairSync, randomBytes, sign } from 'node:crypto';
+import { createHash, createPublicKey, generateKeyPairSync, randomBytes, sign, X509Certificate } from 'node:crypto';
+import { bits, boolTrue, explicit, integer, octets, oid, sequence, set, time, tlv, utf8 } from './der.js';
 
-// Certificates for phone access over HTTPS, made with Node's own crypto: no dependency.
+// Certificates for phone access, made with Node's own crypto: no dependency.
 //
-// ShellYard is its own small certificate authority. The phone trusts its root once; the root
-// then vouches for the certificate of this computer's addresses, which is made again whenever
-// they change or it comes near its end, without the phone noticing. The root is limited by a
-// name constraint to the private IPv4 ranges and to the reserved name "invalid": even if its key
-// were stolen, a phone that trusts it would refuse a certificate it signed for any real site.
+// ShellYard is its own small certificate authority, one per local network (subnet) phone access
+// was used on. A phone trusts the root of a network once; the root then vouches for:
+// - the certificate of this computer's address, made at each start of phone access;
+// - the certificate of each paired device, which the device presents to get in (mutual TLS).
+// The root is limited by a name constraint to the one subnet it was made for, and to the
+// reserved name "invalid": even with its key, a phone that trusts it accepts nothing it signs
+// for a website, nor for an address outside that subnet.
 //
-// The encoding is DER (X.690) of X.509 v3 (RFC 5280), only as much of it as these two
-// certificates need. Keys are ECDSA P-256, signatures ECDSA with SHA-256.
+// The encoding is DER (X.690) of X.509 v3 (RFC 5280), only as much of it as these certificates
+// need. Keys are ECDSA P-256, signatures ECDSA with SHA-256.
 
-/** The ranges the root may vouch for: the private ranges phone access answers (lan.ts). */
-export const PERMITTED_RANGES: ReadonlyArray<readonly [string, number]> = [
-  ['10.0.0.0', 8],
-  ['172.16.0.0', 12],
-  ['192.168.0.0', 16],
-  ['169.254.0.0', 16],
-  ['100.64.0.0', 10],
-];
-
-/** How long the root lasts. */
+/** How long a root lasts. */
 const AUTHORITY_YEARS = 10;
-/** How long a certificate of this computer lasts; phones refuse server certificates over 825 days. */
-export const SERVER_DAYS = 90;
+/** How long a certificate of this computer lasts; it is made again at each start of phone access. */
+export const SERVER_DAYS = 30;
+/** How long a device's certificate lasts; the device is then paired again. */
+export const DEVICE_DAYS = 30;
 /** Backdating, for phones whose clock is a little behind. */
 const SKEW_MS = 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 const OID = {
   commonName: '2.5.4.3',
@@ -35,71 +32,20 @@ const OID = {
   keyUsage: '2.5.29.15',
   extKeyUsage: '2.5.29.37',
   serverAuth: '1.3.6.1.5.5.7.3.1',
+  clientAuth: '1.3.6.1.5.5.7.3.2',
   subjectAltName: '2.5.29.17',
   nameConstraints: '2.5.29.30',
   subjectKeyIdentifier: '2.5.29.14',
   authorityKeyIdentifier: '2.5.29.35',
 };
 
-// --- DER ------------------------------------------------------------------------------------
-
-function length(n: number): Buffer {
-  if (n < 0x80) return Buffer.from([n]);
-  const bytes: number[] = [];
-  for (let v = n; v > 0; v = Math.floor(v / 256)) bytes.unshift(v % 256);
-  return Buffer.from([0x80 | bytes.length, ...bytes]);
+/** An IPv4 network: its first address and the length of its prefix. */
+export interface Subnet {
+  ip: string;
+  prefix: number;
 }
 
-function tlv(tag: number, content: Buffer): Buffer {
-  return Buffer.concat([Buffer.from([tag]), length(content.length), content]);
-}
-
-const sequence = (...items: Buffer[]): Buffer => tlv(0x30, Buffer.concat(items));
-const set = (...items: Buffer[]): Buffer => tlv(0x31, Buffer.concat(items));
-const octets = (b: Buffer): Buffer => tlv(0x04, b);
-const utf8 = (s: string): Buffer => tlv(0x0c, Buffer.from(s, 'utf8'));
-const explicit = (n: number, content: Buffer): Buffer => tlv(0xa0 | n, content);
-const boolTrue = (): Buffer => tlv(0x01, Buffer.from([0xff]));
-
-/** A BIT STRING whose last `unused` bits are padding. */
-const bits = (unused: number, b: Buffer): Buffer => tlv(0x03, Buffer.concat([Buffer.from([unused]), b]));
-
-function oid(dotted: string): Buffer {
-  const parts = dotted.split('.').map(Number);
-  const out = [40 * parts[0]! + parts[1]!];
-  for (const p of parts.slice(2)) {
-    const group = [p % 128];
-    for (let v = Math.floor(p / 128); v > 0; v = Math.floor(v / 128)) group.unshift(0x80 | v % 128);
-    out.push(...group);
-  }
-  return tlv(0x06, Buffer.from(out));
-}
-
-/** An INTEGER from unsigned big-endian bytes, in its shortest form and never negative. */
-function integer(bytes: Buffer): Buffer {
-  let b = bytes;
-  while (b.length > 1 && b[0] === 0 && (b[1]! & 0x80) === 0) b = b.subarray(1);
-  if (b[0]! & 0x80) b = Buffer.concat([Buffer.from([0]), b]);
-  return tlv(0x02, b);
-}
-
-function time(d: Date): Buffer {
-  const two = (n: number): string => String(n).padStart(2, '0');
-  const y = d.getUTCFullYear();
-  const rest = `${two(d.getUTCMonth() + 1)}${two(d.getUTCDate())}${two(d.getUTCHours())}${two(d.getUTCMinutes())}${two(d.getUTCSeconds())}Z`;
-  // UTCTime up to 2049, GeneralizedTime from 2050 (RFC 5280, 4.1.2.5).
-  return y < 2050 ? tlv(0x17, Buffer.from(two(y % 100) + rest, 'ascii')) : tlv(0x18, Buffer.from(String(y) + rest, 'ascii'));
-}
-
-function name(commonName: string): Buffer {
-  return sequence(set(sequence(oid(OID.commonName), utf8(commonName))));
-}
-
-function extension(id: string, critical: boolean, value: Buffer): Buffer {
-  return sequence(oid(id), ...(critical ? [boolTrue()] : []), octets(value));
-}
-
-function ipv4Bytes(ip: string): Buffer {
+export function ipv4Bytes(ip: string): Buffer {
   const parts = ip.split('.').map(Number);
   if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) throw new Error(`Not an IPv4 address: ${ip}`);
   return Buffer.from(parts);
@@ -110,25 +56,36 @@ function maskBytes(prefix: number): Buffer {
   return Buffer.from([mask >>> 24, (mask >>> 16) & 0xff, (mask >>> 8) & 0xff, mask & 0xff]);
 }
 
+function name(commonName: string): Buffer {
+  return sequence(set(sequence(oid(OID.commonName), utf8(commonName))));
+}
+
+function extension(id: string, critical: boolean, value: Buffer): Buffer {
+  return sequence(oid(id), ...(critical ? [boolTrue()] : []), octets(value));
+}
+
 // GeneralName, implicitly tagged (RFC 5280, 4.2.1.6): dNSName [2], iPAddress [7].
 const dnsName = (s: string): Buffer => tlv(0x82, Buffer.from(s, 'ascii'));
 const ipAddress = (b: Buffer): Buffer => tlv(0x87, b);
 
-// --- Certificates ---------------------------------------------------------------------------
-
-/** The root: its certificate and key (PEM), and the name it signs with. */
+/** The root of one network: its certificate and key (PEM), the name it signs with, and the subnet it vouches for. */
 export interface Authority {
   name: string;
   cert: string;
   key: string;
 }
 
-export interface ServerCertificate {
+export interface IssuedCertificate {
   cert: string;
   key: string;
+  notAfter: Date;
+  /** The SHA-256 fingerprint, as a TLS peer shows it (see fingerprint). */
+  fingerprint: string;
+}
+
+export interface ServerCertificate extends IssuedCertificate {
   /** The addresses it is valid for. */
   ips: string[];
-  notAfter: Date;
 }
 
 function pem(label: string, der: Buffer): string {
@@ -141,7 +98,7 @@ export function certificateDer(certPem: string): Buffer {
   return Buffer.from(certPem.replace(/-----(BEGIN|END) CERTIFICATE-----/g, '').replace(/\s+/g, ''), 'base64');
 }
 
-/** The SHA-256 fingerprint as phones show it: pairs of hex digits, colon-separated. */
+/** The SHA-256 fingerprint as phones and Node's TLS show it: pairs of hex digits, colon-separated. */
 export function fingerprint(certPem: string): string {
   return (createHash('sha256').update(certificateDer(certPem)).digest('hex').toUpperCase().match(/../g) ?? []).join(':');
 }
@@ -158,7 +115,8 @@ function newKeyPair(): { spki: Buffer; keyPem: string } {
 
 function serial(): Buffer {
   const b = randomBytes(16);
-  b[0] = b[0]! & 0x7f;
+  // Positive, and never starting with a zero byte, so every tool prints it the same way.
+  b[0] = (b[0]! & 0x7f) | 0x10;
   return b;
 }
 
@@ -180,15 +138,18 @@ function tbsCertificate(o: { issuer: string; subject: string; notBefore: Date; n
   );
 }
 
-/** A new root, limited to the private IPv4 ranges. */
-export function createAuthority(commonName: string, now: Date = new Date()): Authority {
+/** A new root that vouches for the addresses of `subnets` only, and for no DNS name. */
+export function createAuthority(commonName: string, subnets: Subnet[], now: Date = new Date()): Authority {
+  if (subnets.length === 0) throw new Error('A root needs at least one subnet');
   const { spki, keyPem } = newKeyPair();
   const notAfter = new Date(now);
   notAfter.setUTCFullYear(notAfter.getUTCFullYear() + AUTHORITY_YEARS);
-  const permitted = [...PERMITTED_RANGES.map(([ip, prefix]) => sequence(ipAddress(Buffer.concat([ipv4Bytes(ip), maskBytes(prefix)])))),
+  const permitted = [
+    ...subnets.map((s) => sequence(ipAddress(Buffer.concat([ipv4Bytes(s.ip), maskBytes(s.prefix)])))),
     // With a dNSName subtree present, every DNS name must fall under it: "invalid" is reserved
-    // (RFC 2606) and never names a real site, so the root vouches for no DNS name at all.
-    sequence(dnsName('invalid'))];
+    // (RFC 2606) and never names a real site. Device certificates carry such a name.
+    sequence(dnsName('invalid')),
+  ];
   const tbs = tbsCertificate({
     issuer: commonName,
     subject: commonName,
@@ -206,31 +167,62 @@ export function createAuthority(commonName: string, now: Date = new Date()): Aut
   return { name: commonName, cert: signCertificate(tbs, keyPem), key: keyPem };
 }
 
+function leafExtensions(authority: Authority, spki: Buffer, usage: string, altNames: Buffer[]): Buffer[] {
+  const authoritySpki = createPublicKey(authority.cert).export({ type: 'spki', format: 'der' });
+  const extensions = [
+    extension(OID.basicConstraints, true, sequence()),
+    // digitalSignature (bit 0): what an ECDSA key does in TLS.
+    extension(OID.keyUsage, true, bits(7, Buffer.from([0x80]))),
+    extension(OID.extKeyUsage, false, sequence(oid(usage))),
+    extension(OID.subjectKeyIdentifier, false, octets(keyId(spki))),
+    extension(OID.authorityKeyIdentifier, false, sequence(tlv(0x80, keyId(authoritySpki)))),
+  ];
+  if (altNames.length > 0) extensions.push(extension(OID.subjectAltName, false, sequence(...altNames)));
+  return extensions;
+}
+
 /**
  * A certificate for this computer's addresses, signed by the root. `dnsNames` exists for the
  * tests, which check that the root's constraint makes phones refuse such names.
  */
 export function issueServerCertificate(authority: Authority, ips: string[], now: Date = new Date(), days: number = SERVER_DAYS, dnsNames: string[] = []): ServerCertificate {
   const { spki, keyPem } = newKeyPair();
-  const authoritySpki = createPublicKey(authority.cert).export({ type: 'spki', format: 'der' });
-  const notAfter = new Date(now.getTime() + days * 24 * 60 * 60 * 1000);
-  const extensions = [
-    extension(OID.basicConstraints, true, sequence()),
-    // digitalSignature (bit 0): what an ECDSA key does in TLS.
-    extension(OID.keyUsage, true, bits(7, Buffer.from([0x80]))),
-    extension(OID.extKeyUsage, false, sequence(oid(OID.serverAuth))),
-    extension(OID.subjectKeyIdentifier, false, octets(keyId(spki))),
-    extension(OID.authorityKeyIdentifier, false, sequence(tlv(0x80, keyId(authoritySpki)))),
-  ];
+  const notAfter = new Date(now.getTime() + days * DAY_MS);
   const altNames = [...dnsNames.map(dnsName), ...ips.map((ip) => ipAddress(ipv4Bytes(ip)))];
-  if (altNames.length > 0) extensions.push(extension(OID.subjectAltName, false, sequence(...altNames)));
   const tbs = tbsCertificate({
     issuer: authority.name,
     subject: 'ShellYard phone access',
     notBefore: new Date(now.getTime() - SKEW_MS),
     notAfter,
     spki,
-    extensions,
+    extensions: leafExtensions(authority, spki, OID.serverAuth, altNames),
   });
-  return { cert: signCertificate(tbs, authority.key), key: keyPem, ips: [...ips], notAfter };
+  const cert = signCertificate(tbs, authority.key);
+  return { cert, key: keyPem, ips: [...ips], notAfter, fingerprint: fingerprint(cert) };
+}
+
+/**
+ * The certificate a paired device presents to get in. `deviceId` gives it a name under
+ * "invalid", inside the root's constraint, so that verifiers never take its common name (the
+ * name the user gave the device) for a host name.
+ */
+export function issueDeviceCertificate(authority: Authority, deviceId: string, commonName: string, now: Date = new Date(), days: number = DEVICE_DAYS): IssuedCertificate {
+  if (!/^[0-9a-f]{8,64}$/.test(deviceId)) throw new Error('A device id is lowercase hex');
+  const { spki, keyPem } = newKeyPair();
+  const notAfter = new Date(now.getTime() + days * DAY_MS);
+  const tbs = tbsCertificate({
+    issuer: authority.name,
+    subject: commonName,
+    notBefore: new Date(now.getTime() - SKEW_MS),
+    notAfter,
+    spki,
+    extensions: leafExtensions(authority, spki, OID.clientAuth, [dnsName(`${deviceId}.device.invalid`)]),
+  });
+  const cert = signCertificate(tbs, authority.key);
+  return { cert, key: keyPem, notAfter, fingerprint: fingerprint(cert) };
+}
+
+/** When a certificate ends. */
+export function notAfterOf(certPem: string): Date {
+  return new Date(new X509Certificate(certPem).validTo);
 }

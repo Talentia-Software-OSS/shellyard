@@ -16,15 +16,21 @@ import { NewSessionDialog } from './components/NewSessionDialog.js';
 import { Sidebar } from './components/Sidebar.js';
 import { MenuIcon, PhoneIcon, SearchIcon } from './components/icons.js';
 import { PhoneDialog } from './components/PhoneDialog.js';
+import { ApprovalPrompt, LanNotices, PhoneScreen } from './components/PhoneScreens.js';
+import { api } from './api.js';
 import { onPhoneLink } from './phone.js';
 import { SingleTerminal, TerminalsGrid } from './components/TerminalsGrid.js';
 import { useEscape } from './escape.js';
 import { paletteKey } from './palette.js';
 import { selectCounts } from './selectors.js';
-import { useStore } from './store.js';
+import { dismissLanEvent, useStore } from './store.js';
+
+/** How long the notice of a device connecting stays, unless dismissed sooner. */
+const NOTICE_MS = 20_000;
 
 export function App(): React.JSX.Element {
-  const { sessions, stories, view, connection, lan } = useStore();
+  const { sessions, stories, view, connection, lan, phone, level, lanEvents } = useStore();
+  const [answering, setAnswering] = useState(false);
   const [phoneDialog, setPhoneDialog] = useState(false);
   const [dialog, setDialog] = useState<{ storyId?: string } | null>(null);
   const [palette, setPalette] = useState(false);
@@ -64,12 +70,22 @@ export function App(): React.JSX.Element {
     return () => window.removeEventListener('keydown', onKey, true);
   }, []);
 
-  // On a phone, the way back is the QR code on the computer, not a command.
+  useEffect(() => {
+    if (lanEvents.length === 0) return;
+    const oldest = lanEvents[0]!;
+    const t = setTimeout(() => dismissLanEvent(oldest), Math.max(0, oldest.at + NOTICE_MS - Date.now()));
+    return () => clearTimeout(t);
+  }, [lanEvents]);
+
+  // A phone shows ShellYard once the computer has let it in.
+  if (phone && phone.stage !== 'in') return <PhoneScreen phone={phone} />;
+
+  // On a phone, the way back is on the computer, not a command.
   if (connection === 'unauthorized') {
     return onPhoneLink() ? (
       <main className="down">
-        <h1>This link no longer opens ShellYard</h1>
-        <p>A new link was made on the computer. Scan its QR code again: on the computer, the sliders button at the right of the header, then Phone access…</p>
+        <h1>This device is no longer allowed in</h1>
+        <p>On the computer, open Phone access and add it again.</p>
       </main>
     ) : (
       <main className="down">
@@ -85,7 +101,7 @@ export function App(): React.JSX.Element {
     return onPhoneLink() ? (
       <main className="down">
         <h1>The computer cannot be reached</h1>
-        <p>Phone access may be switched off, or the computer asleep or on another network. This page reconnects by itself.</p>
+        <p>Phone access may be switched off, the computer asleep or on another network, or this device removed there. This page reconnects by itself.</p>
       </main>
     ) : (
       <main className="down">
@@ -116,12 +132,12 @@ export function App(): React.JSX.Element {
             <kbd className="key">Ctrl K</kbd>
           </button>
           <Cluster />
-          {lan?.enabled && (
+          {lan?.enabled && level === 'local' && (
             <button
               type="button"
               className="phone-chip"
               onClick={() => setPhoneDialog(true)}
-              title="Phone access is on: devices on this network with the link can open ShellYard"
+              title="Phone access is on: the devices allowed in can open ShellYard from this network"
               aria-label={`Phone access is on, ${lan.clients} connected`}
             >
               <PhoneIcon size={18} />
@@ -154,6 +170,28 @@ export function App(): React.JSX.Element {
       {errorsDialog && <RecentErrorsDialog onClose={() => setErrorsDialog(false)} />}
       {phoneDialog && <PhoneDialog onClose={() => setPhoneDialog(false)} />}
       <ErrorNotices onShowAll={() => setErrorsDialog(true)} />
+      {level === 'local' && (
+        <LanNotices
+          events={lanEvents}
+          onDisconnect={(e) => {
+            dismissLanEvent(e);
+            void api.disconnectDevice(e.deviceId).catch(() => undefined);
+          }}
+          onDismiss={dismissLanEvent}
+        />
+      )}
+      {level === 'local' && lan?.pending[0] && (
+        <ApprovalPrompt
+          key={lan.pending[0].id}
+          device={lan.pending[0]}
+          busy={answering}
+          onAnswer={(allow, fullControl) => {
+            const id = lan.pending[0]!.id;
+            setAnswering(true);
+            void (allow ? api.approveDevice(id, fullControl) : api.denyDevice(id)).catch(() => undefined).finally(() => setAnswering(false));
+          }}
+        />
+      )}
       {palette && (
         <CommandPalette
           onClose={() => setPalette(false)}

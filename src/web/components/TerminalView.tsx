@@ -6,7 +6,7 @@ import '@xterm/xterm/css/xterm.css';
 import { useEffect, useRef, useState } from 'react';
 import type { TerminalBackground, TerminalFont } from '../../shared/types.js';
 import { backgroundUrl } from '../api.js';
-import { getSocket, getState, onThemeChange } from '../store.js';
+import { canControl, getSocket, getState, onThemeChange, useStore } from '../store.js';
 import { hostStyle, terminalFont, terminalLook } from '../terminal-look.js';
 import { HIGHLIGHT_LIMIT, isSearchKey, isValidPattern, searchCountText } from '../terminal-search.js';
 import { TOUCH_KEYS, touchKeySequence, useTouchScreen, type TouchKeyName } from '../touch-keys.js';
@@ -170,6 +170,8 @@ export function TerminalView(props: {
       allowProposedApi: true,
       // Needed for an image to show through; it has to be decided when the terminal is made.
       allowTransparency: true,
+      // A phone that may only watch and answer does not type into terminals.
+      disableStdin: !canControl(),
       ...look(),
     });
     applyLook.current = () => {
@@ -275,7 +277,14 @@ export function TerminalView(props: {
         // A snapshot arriving before this is reached has its own size, a newer one.
         const told = screen;
         term.write('', () => {
-          if (told === screen) follow(m);
+          if (told !== screen) return;
+          // Kept: the page on the computer decides the size of this terminal, and a phone
+          // takes it (scrolling sideways) rather than waiting for the size it asked for.
+          if (m.kept) {
+            asked = null;
+            deciding = false;
+          }
+          follow(m);
         });
         return;
       }
@@ -292,7 +301,9 @@ export function TerminalView(props: {
     });
     if (socket.state() === 'open') attach();
 
-    const input = term.onData((data) => socket.send({ t: 'input', id: sessionId, data }));
+    const input = term.onData((data) => {
+      if (canControl()) socket.send({ t: 'input', id: sessionId, data });
+    });
 
     // Ctrl+C copies when there is a selection (otherwise it interrupts, as in any terminal),
     // and Ctrl+V is left to the browser so that its paste event reaches the terminal.
@@ -379,7 +390,9 @@ export function TerminalView(props: {
     };
   }, [sessionId, autoFocus]);
 
-  const touch = useTouchScreen();
+  const touchScreen = useTouchScreen();
+  const { level } = useStore();
+  const touch = touchScreen && canControl(level);
   const pressKey = (name: TouchKeyName): void => {
     const term = terminal.current;
     if (!term) return;

@@ -26,10 +26,14 @@ const ENTER_DELAY_MS = 400;
  * its line breaks do not submit it. Control characters are removed, so that nothing in a
  * prompt can end the paste early or act as a key press.
  */
-export function pasteOf(prompt: string): string {
+/** The prompt as it is typed: line ends as newlines, control characters taken out. */
+export function promptText(prompt: string): string {
   // eslint-disable-next-line no-control-regex
-  const text = prompt.replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '');
-  return `\x1b[200~${text}\x1b[201~`;
+  return prompt.replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '');
+}
+
+export function pasteOf(prompt: string): string {
+  return `\x1b[200~${promptText(prompt)}\x1b[201~`;
 }
 
 export class PromptDelivery {

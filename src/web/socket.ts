@@ -1,10 +1,11 @@
-import type { AreaRule, ChangeSummary, ClientMessage, ClosedSession, ErrorReport, LanStatus, Schedule, ServerMessage, SessionInfo, Story, UsageSummary } from '../shared/types.js';
+import type { AreaRule, ChangeSummary, ClientMessage, ClosedSession, ErrorReport, LanEvent, LanStatus, Schedule, ServerMessage, SessionInfo, Story, UsageSummary } from '../shared/types.js';
 
 export type ConnectionState = 'connecting' | 'open' | 'reconnecting' | 'down' | 'unauthorized';
 export type TerminalMessage =
   | { t: 'snapshot'; data: string; cols: number; rows: number }
   | { t: 'output'; data: string }
-  | { t: 'size'; cols: number; rows: number };
+  /** `kept`: the size this page asked for was not taken; a page on the computer decides it (phone access). */
+  | { t: 'size'; cols: number; rows: number; kept?: boolean };
 
 export interface Socket {
   send(m: ClientMessage): void;
@@ -20,6 +21,8 @@ export interface Socket {
   onErrors(cb: (e: ErrorReport[]) => void): void;
   onChanges(cb: (c: ChangeSummary[]) => void): void;
   onLan(cb: (l: LanStatus) => void): void;
+  /** Something that happened through phone access (to the page on the computer only). */
+  onLanEvent(cb: (e: LanEvent) => void): void;
   /** Called on every state change. Returns an unsubscribe. */
   onState(cb: (s: ConnectionState) => void): () => void;
   /** Called every time a connection attempt fails or a connection is lost. */
@@ -33,8 +36,12 @@ const FIRST_DELAY_MS = 500;
 const MAX_DELAY_MS = 8000;
 const FAILURES_BEFORE_DOWN = 5;
 
-/** A WebSocket that reconnects by itself and tells its listeners what state it is in. */
-export function connect(url: string, protocols: string[]): Socket {
+/**
+ * A WebSocket that reconnects by itself and tells its listeners what state it is in.
+ * `protocols` is asked again at each attempt (a phone's session token can change meanwhile).
+ * `prove`, on a phone: signs the challenge the server sends first, with the device's key.
+ */
+export function connect(url: string, protocols: string[] | (() => string[]), prove?: (nonce: string) => Promise<string | null>): Socket {
   let ws: WebSocket | null = null;
   let state: ConnectionState = 'connecting';
   let failures = 0;
@@ -50,10 +57,13 @@ export function connect(url: string, protocols: string[]): Socket {
   const errorCbs: Array<(e: ErrorReport[]) => void> = [];
   const changesCbs: Array<(c: ChangeSummary[]) => void> = [];
   const lanCbs: Array<(l: LanStatus) => void> = [];
+  const lanEventCbs: Array<(e: LanEvent) => void> = [];
   const stateCbs = new Set<(s: ConnectionState) => void>();
   const failedCbs: Array<() => void> = [];
   let stopped = false;
   let retry: ReturnType<typeof setTimeout> | undefined;
+  /** Whether the server takes messages on the current connection: on a phone, once it has the proof. */
+  let ready = false;
 
   const setState = (s: ConnectionState): void => {
     if (s === state) return;
@@ -63,12 +73,19 @@ export function connect(url: string, protocols: string[]): Socket {
 
   const open = (): void => {
     if (stopped) return;
-    const socket = new WebSocket(url, protocols);
+    const socket = new WebSocket(url, typeof protocols === 'function' ? protocols() : protocols);
     ws = socket;
-    socket.onopen = () => {
+    ready = false;
+    const opened = (): void => {
+      ready = true;
       failures = 0;
       delay = FIRST_DELAY_MS;
       setState('open');
+    };
+    // A phone's connection is open once it has answered its challenge: before that the server
+    // takes nothing else (a terminal attaching at once would get it closed).
+    socket.onopen = () => {
+      if (!prove) opened();
     };
     socket.onmessage = (ev) => {
       let m: ServerMessage;
@@ -97,6 +114,20 @@ export function connect(url: string, protocols: string[]): Socket {
         for (const cb of changesCbs) cb(m.changes);
       } else if (m.t === 'lan') {
         for (const cb of lanCbs) cb(m.lan);
+      } else if (m.t === 'lanEvent') {
+        for (const cb of lanEventCbs) cb(m.event);
+      } else if (m.t === 'challenge') {
+        // Nothing else comes until it is answered; without an answer the server closes.
+        const answer = prove ? prove(m.nonce) : Promise.resolve(null);
+        void answer.then(
+          (signature) => {
+            if (signature && socket.readyState === WebSocket.OPEN && ws === socket) {
+              socket.send(JSON.stringify({ t: 'proof', signature }));
+              opened();
+            } else socket.close();
+          },
+          () => socket.close(),
+        );
       } else {
         const subs = terminalSubs.get(m.id);
         if (subs) for (const cb of [...subs]) cb(m);
@@ -120,7 +151,7 @@ export function connect(url: string, protocols: string[]): Socket {
 
   return {
     send(m) {
-      if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m));
+      if (ws && ready && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m));
     },
     subscribe(id, cb) {
       let set = terminalSubs.get(id);
@@ -160,6 +191,9 @@ export function connect(url: string, protocols: string[]): Socket {
     },
     onLan(cb) {
       lanCbs.push(cb);
+    },
+    onLanEvent(cb) {
+      lanEventCbs.push(cb);
     },
     onState(cb) {
       stateCbs.add(cb);

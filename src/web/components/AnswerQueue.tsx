@@ -7,7 +7,7 @@ import { answerable, areaRuleFor, askLine, REQUEST_BADGE, requestKind, requestSu
 import { inStory, selectAttention } from '../selectors.js';
 import { shortAge, waitClock } from '../session-text.js';
 import { isTypingTarget } from '../shortcuts.js';
-import { setView, useStore } from '../store.js';
+import { canControl, setView, useStore } from '../store.js';
 import { useNow } from './Cluster.js';
 import { StoryFilter } from './SessionBits.js';
 import { StatusGlyph } from './StatusGlyph.js';
@@ -45,7 +45,7 @@ function QueueItem({ session, selected, waiting, onSelect }: { session: SessionI
  * put, even once it no longer waits, until the focus leaves it.
  */
 export function AnswerQueue({ storyFilter }: { storyFilter?: string | null }): React.JSX.Element {
-  const { sessions: all, stories, loaded } = useStore();
+  const { sessions: all, stories, loaded, level } = useStore();
   const sessions = inStory(all, storyFilter, stories);
   const waiting = selectAttention(sessions);
   const waitingIds = new Set(waiting.map((s) => s.id));
@@ -143,7 +143,7 @@ export function AnswerQueue({ storyFilter }: { storyFilter?: string | null }): R
         inDialog: (active?.closest('[role="dialog"], dialog, .overlay, .popover') ?? null) !== null || document.querySelector('.overlay, [aria-modal="true"]') !== null,
         hasItem: s !== null,
         answerable: s !== null && answerable(s) && !working,
-        canAlways: s !== null && areaRuleFor(s, areas) !== null,
+        canAlways: s !== null && canControl() && areaRuleFor(s, areas) !== null,
         sinceAdvanceMs: Date.now() - advancedAt.current,
       });
       if (!action) return;
@@ -172,7 +172,8 @@ export function AnswerQueue({ storyFilter }: { storyFilter?: string | null }): R
   const stillWaiting = selected !== null && waitingIds.has(selected.id);
   const kind = selected && stillWaiting ? requestKind(selected) : null;
   const canAnswer = selected !== null && answerable(selected);
-  const rule = selected ? areaRuleFor(selected, areaIds) : null;
+  // Adding a rule is for the computer: a phone that may only answer allows once or denies.
+  const rule = selected && canControl(level) ? areaRuleFor(selected, areaIds) : null;
   const areaName = stories.find((x) => x.id === selected?.storyId)?.name ?? '';
   const p = selected?.pending ?? null;
 

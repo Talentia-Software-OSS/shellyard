@@ -119,11 +119,18 @@ async function uploadSound(file: File): Promise<SoundFile> {
 
 export const api = {
   meta: (): Promise<Meta> => call('GET', '/api/meta'),
-  /** Phone access with its links, which carry the token. */
+  /** Phone access, its devices, the pairing under way and its log: on the computer only. */
   lan: (): Promise<LanInfo> => call('GET', '/api/lan'),
-  /** Asked from a phone, the change follows the answer, which is then empty. */
-  setLan: (enabled: boolean): Promise<LanInfo | undefined> => call('PUT', '/api/lan', { enabled }),
-  newLanLink: (): Promise<LanInfo | undefined> => call('POST', '/api/lan/new-link'),
+  /** On, on one of the addresses listed (the first when absent), or off. */
+  setLan: (enabled: boolean, address?: string): Promise<LanInfo> => call('PUT', '/api/lan', address ? { enabled, address } : { enabled }),
+  startPairing: (name: string): Promise<LanInfo> => call('POST', '/api/lan/pairing', { name }),
+  cancelPairing: (): Promise<LanInfo> => call('DELETE', '/api/lan/pairing'),
+  approveDevice: (id: string, fullControl: boolean): Promise<LanInfo> => call('POST', `/api/lan/devices/${encodeURIComponent(id)}/approve`, { fullControl }),
+  denyDevice: (id: string): Promise<LanInfo> => call('POST', `/api/lan/devices/${encodeURIComponent(id)}/deny`, {}),
+  disconnectDevice: (id: string): Promise<LanInfo> => call('POST', `/api/lan/devices/${encodeURIComponent(id)}/disconnect`, {}),
+  setFullControl: (id: string, fullControl: boolean): Promise<LanInfo> => call('PATCH', `/api/lan/devices/${encodeURIComponent(id)}`, { fullControl }),
+  removeDevice: (id: string): Promise<LanInfo> => call('DELETE', `/api/lan/devices/${encodeURIComponent(id)}`),
+  removeAllDevices: (): Promise<LanInfo> => call('POST', '/api/lan/revoke-all', {}),
   createSession: (req: CreateSessionRequest): Promise<SessionInfo> => call('POST', '/api/sessions', req),
   updateSession: (id: string, patch: { name?: string; color?: string; background?: TerminalBackground | null; font?: TerminalFont | null }): Promise<SessionInfo> =>
     call('PATCH', `/api/sessions/${encodeURIComponent(id)}`, patch),

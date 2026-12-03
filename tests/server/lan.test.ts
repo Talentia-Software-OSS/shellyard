@@ -1,225 +1,315 @@
-import { readFileSync, statSync, writeFileSync } from 'node:fs';
-import type { IncomingMessage } from 'node:http';
-import { createServer, type Server } from 'node:https';
-import type { NetworkInterfaceInfo } from 'node:os';
+import { spawnSync } from 'node:child_process';
+import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { checkServerIdentity, connect, type PeerCertificate } from 'node:tls';
-import { afterEach, describe, expect, it } from 'vitest';
-import { loadConfig } from '../../src/server/config.js';
-import { isAllowedRemote, isLanHost, isPrivateIPv4, LanAccess, lanAddresses, lanGate, readAuthority, readLanToken } from '../../src/server/lan.js';
-import type { LanAddress, LanStatus } from '../../src/shared/types.js';
-import { useTempHome } from '../helpers.js';
+import { describe, expect, it } from 'vitest';
+import { normalizeLan } from '../../src/server/config.js';
+import { deviceCode, deviceName, fingerprintStart } from '../../src/server/lan.js';
+import { LanLog } from '../../src/server/lan-log.js';
+import { inSubnet, isLanHost, isPrivateIPv4, lanInterfaces, networkOf, parseSubnet, remoteIPv4, subnetOf } from '../../src/server/lan-net.js';
+import { LAN_ROUTES, lanLevelFor, levelAllows, promptRefusedForAnswerLevel } from '../../src/server/lan-permissions.js';
+import { LanStore } from '../../src/server/lan-store.js';
+import { fileDisables, readPhoneAccessPolicy, registryDisables } from '../../src/server/policy.js';
+import { DesktopWatch, desktopScript, encodedCommand, ioregShowsLocked, lockedFromReadings } from '../../src/server/screen-lock.js';
+import { useTempHome, waitUntil } from '../helpers.js';
 
-describe('isPrivateIPv4', () => {
-  it('takes the private, link-local and carrier-grade NAT ranges', () => {
-    for (const ip of ['10.0.0.1', '10.255.255.255', '172.16.0.1', '172.31.9.9', '192.168.1.23', '169.254.3.4', '100.64.0.1', '100.127.255.254']) {
-      expect(isPrivateIPv4(ip), ip).toBe(true);
-    }
-  });
-  it('refuses public addresses, loopback and what is not an IPv4 address', () => {
-    for (const ip of ['8.8.8.8', '172.15.0.1', '172.32.0.1', '192.169.0.1', '100.63.0.1', '100.128.0.1', '127.0.0.1', '256.1.1.1', '10.0.0', 'fe80::1', 'example.com', '']) {
-      expect(isPrivateIPv4(ip), ip).toBe(false);
-    }
-  });
-});
+const iface = (address: string, cidr: string, internal = false) => ({ address, netmask: '', family: 'IPv4' as const, mac: '00:00:00:00:00:00', internal, cidr });
 
-describe('isAllowedRemote', () => {
-  it('lets in this computer and private networks, also as IPv4-mapped IPv6', () => {
-    for (const a of ['127.0.0.1', '::1', '192.168.1.7', '::ffff:192.168.1.7', '::FFFF:10.1.2.3', '100.101.102.103']) expect(isAllowedRemote(a), a).toBe(true);
+describe('phone access: addresses', () => {
+  it('knows the private ranges, without carrier-grade NAT', () => {
+    for (const ip of ['10.1.2.3', '172.16.0.1', '172.31.255.255', '192.168.1.23', '169.254.10.10']) expect(isPrivateIPv4(ip), ip).toBe(true);
+    for (const ip of ['100.100.1.1', '172.32.0.1', '8.8.8.8', '127.0.0.1', '192.169.0.1', 'nope', '1.2.3']) expect(isPrivateIPv4(ip), ip).toBe(false);
   });
-  it('refuses the internet and anything it cannot read', () => {
-    for (const a of ['8.8.8.8', '::ffff:8.8.8.8', 'fe80::1', '2001:db8::1', '', undefined]) expect(isAllowedRemote(a), String(a)).toBe(false);
-  });
-});
 
-describe('isLanHost', () => {
-  it('answers an IPv4 address with the right port', () => {
+  it('works out subnets', () => {
+    expect(subnetOf('192.168.1.23', 24)).toEqual({ ip: '192.168.1.0', prefix: 24 });
+    expect(inSubnet('192.168.1.200', { ip: '192.168.1.0', prefix: 24 })).toBe(true);
+    expect(inSubnet('192.168.2.1', { ip: '192.168.1.0', prefix: 24 })).toBe(false);
+    expect(parseSubnet('10.20.0.0/16')).toEqual({ ip: '10.20.0.0', prefix: 16 });
+    expect(parseSubnet('10.20.0.0/33')).toBeNull();
+  });
+
+  it('answers the adapter subnet, never wider than its private range; Tailscale only on its adapter', () => {
+    expect(networkOf('Wi-Fi', '192.168.1.23', 24)).toEqual({ ip: '192.168.1.0', prefix: 24 });
+    expect(networkOf('Wi-Fi', '192.168.1.23', 8)).toEqual({ ip: '192.168.0.0', prefix: 16 });
+    expect(networkOf('Ethernet', '10.4.5.6', 22)).toEqual({ ip: '10.4.4.0', prefix: 22 });
+    expect(networkOf('PPP', '10.4.5.6', 32)).toBeNull();
+    expect(networkOf('Tailscale', '100.101.1.2', 32)).toEqual({ ip: '100.64.0.0', prefix: 10 });
+    expect(networkOf('Wi-Fi', '100.101.1.2', 10)).toBeNull();
+    expect(networkOf('Wi-Fi', '8.8.8.8', 24)).toBeNull();
+  });
+
+  it('lists the addresses it may listen on, Wi-Fi and Ethernet first', () => {
+    const found = lanInterfaces({
+      'vEthernet (WSL)': [iface('172.20.0.1', '172.20.0.1/20')],
+      'Wi-Fi': [iface('192.168.1.23', '192.168.1.23/24')],
+      Loopback: [iface('127.0.0.1', '127.0.0.1/8', true)],
+      Tailscale: [iface('100.101.1.2', '100.101.1.2/32')],
+      Cellular: [iface('100.70.0.9', '100.70.0.9/10')],
+    });
+    expect(found.map((a) => [a.name, a.ip, a.subnet])).toEqual([
+      ['Wi-Fi', '192.168.1.23', '192.168.1.0/24'],
+      ['Tailscale', '100.101.1.2', '100.64.0.0/10'],
+      ['vEthernet (WSL)', '172.20.0.1', '172.20.0.0/20'],
+    ]);
+  });
+
+  it('takes IPv4 senders, mapped or not', () => {
+    expect(remoteIPv4('192.168.1.5')).toBe('192.168.1.5');
+    expect(remoteIPv4('::ffff:192.168.1.5')).toBe('192.168.1.5');
+    expect(remoteIPv4('::1')).toBeNull();
+    expect(remoteIPv4(undefined)).toBeNull();
+  });
+
+  it('answers an IPv4 Host with its port only, never a name', () => {
     expect(isLanHost('192.168.1.23:7718', 7718)).toBe(true);
-    expect(isLanHost('127.0.0.1:7718', 7718)).toBe(true);
-  });
-  it('refuses names (DNS rebinding), another port, a missing port and IPv6', () => {
+    expect(isLanHost('192.168.1.23:7719', 7718)).toBe(false);
     expect(isLanHost('evil.example:7718', 7718)).toBe(false);
-    expect(isLanHost('192.168.1.23.nip.io:7718', 7718)).toBe(false);
-    expect(isLanHost(`${'a'.repeat(32)}.localhost:7718`, 7718)).toBe(false);
-    expect(isLanHost('192.168.1.23:7717', 7718)).toBe(false);
     expect(isLanHost('192.168.1.23', 7718)).toBe(false);
-    expect(isLanHost('[::1]:7718', 7718)).toBe(false);
-    expect(isLanHost('999.1.1.1:7718', 7718)).toBe(false);
     expect(isLanHost(undefined, 7718)).toBe(false);
   });
 });
 
-describe('lanAddresses', () => {
-  const nic = (address: string, family: 'IPv4' | 'IPv6' = 'IPv4', internal = false): NetworkInterfaceInfo =>
-    ({ address, family, internal, netmask: '255.255.255.0', mac: '00:00:00:00:00:00', cidr: null, scopeid: 0 }) as unknown as NetworkInterfaceInfo;
+describe('phone access: what a device may do', () => {
+  it('lets every device watch, answer and prompt; the rest needs full control; phone access itself never', () => {
+    expect(lanLevelFor('GET', '/api/sessions')).toBe('answer');
+    expect(lanLevelFor('HEAD', '/api/sessions')).toBe('answer');
+    expect(lanLevelFor('POST', '/api/sessions/abc/answer')).toBe('answer');
+    expect(lanLevelFor('POST', '/api/sessions/prompt')).toBe('answer');
+    expect(lanLevelFor('POST', '/api/sessions')).toBe('full');
+    expect(lanLevelFor('POST', '/api/stories/s1/rules')).toBe('full');
+    expect(lanLevelFor('PUT', '/api/profiles')).toBe('full');
+    for (const [m, p] of [
+      ['GET', '/api/lan'],
+      ['PUT', '/api/lan'],
+      ['POST', '/api/lan/pairing'],
+      ['DELETE', '/api/lan/devices/x'],
+      ['POST', '/api/errors/e1/reveal'],
+      ['POST', '/api/sessions/abc/editor'],
+      ['POST', '/api/stories/s1/editor'],
+      ['POST', '/api/shutdown'],
+      ['GET', '/api/health'],
+      ['POST', '/api/hooks/abc'],
+      ['GET', '/api/sessions/abc/answer'],
+      ['GET', '/api/something-new'],
+    ]) {
+      expect(lanLevelFor(m!, p!), `${m} ${p}`).toBeNull();
+    }
+    expect(levelAllows('answer', 'answer')).toBe(true);
+    expect(levelAllows('answer', 'full')).toBe(false);
+    expect(levelAllows('full', 'full')).toBe(true);
+  });
 
-  it('lists private IPv4 addresses, Wi-Fi and Ethernet before virtual adapters', () => {
-    const found = lanAddresses({
-      'vEthernet (WSL)': [nic('172.20.0.1')],
-      'Loopback Pseudo-Interface 1': [nic('127.0.0.1', 'IPv4', true)],
-      'Wi-Fi': [nic('fe80::1', 'IPv6'), nic('192.168.1.23')],
-      'Some VPN': [nic('8.8.4.4')],
-      'Ethernet': [nic('10.0.0.5')],
-      'Tailscale': [nic('100.100.1.2')],
-    });
-    expect(found).toEqual([
-      { name: 'Wi-Fi', ip: '192.168.1.23' },
-      { name: 'Ethernet', ip: '10.0.0.5' },
-      { name: 'Tailscale', ip: '100.100.1.2' },
-      { name: 'vEthernet (WSL)', ip: '172.20.0.1' },
+  it('covers every route of the request handler, and nothing it does not know', () => {
+    // Every path pattern http.ts matches on: a new endpoint fails this until it is placed here,
+    // in the allow-list (lan-permissions.ts), or below as never served to a device.
+    const source = readFileSync(join(__dirname, '../../src/server/http.ts'), 'utf8');
+    const literal = [...source.matchAll(/path === '(\/api\/[^']*)'/g)].map((m) => m[1]!);
+    const known = new Set([
+      ...LAN_ROUTES.map((r) => r.path.source),
+      // Never served to a device.
+      '/api/health',
+      '/api/shutdown',
+      '/api/lan',
+      '/api/lan/pairing',
+      '/api/lan/revoke-all',
+      '/api/device/register',
+      '/api/device/challenge',
+      '/api/device/session',
+    ]);
+    const unplaced = literal.filter((p) => !known.has(p) && !LAN_ROUTES.some((r) => r.path.test(p)));
+    expect(unplaced).toEqual([]);
+    // The routes with an id in their path. One added or changed here must be placed in the
+    // allow-list (or left out of it on purpose) before this list is brought up to date.
+    const patterns = [...new Set([...source.matchAll(/\/\^\\\/api\\\/.*?\$\//g)].map((m) => m[0]))];
+    expect(patterns).toEqual([
+      '/^\\/api\\/hooks\\/([^/]+)$/',
+      '/^\\/api\\/status\\/([^/]+)$/',
+      '/^\\/api\\/sessions\\/([^/]+)(\\/ack|\\/editor|\\/worktree|\\/answer)?$/',
+      '/^\\/api\\/stories\\/([^/]+)(\\/editor|\\/rules)?$/',
+      '/^\\/api\\/rules\\/([^/]+)$/',
+      '/^\\/api\\/backgrounds\\/([^/]+)$/',
+      '/^\\/api\\/sounds\\/([^/]+)$/',
+      '/^\\/api\\/schedules\\/([^/]+)(\\/run)?$/',
+      '/^\\/api\\/closed\\/([^/]+)(\\/reopen)?$/',
+      '/^\\/api\\/recipes\\/[^/]+$/',
+      '/^\\/api\\/errors\\/([^/]+)\\/(seen|reveal)$/',
+      '/^\\/api\\/lan\\/devices\\/([^/]+)(\\/approve|\\/deny|\\/disconnect)?$/',
     ]);
   });
-});
 
-describe('lanGate', () => {
-  const lan = { enabled: true, port: () => 7718, token: () => 'x'.repeat(64) };
-  const req = (host: string, remoteAddress: string): IncomingMessage => ({ headers: { host }, socket: { remoteAddress } }) as unknown as IncomingMessage;
-
-  it('lets in a private network by IP address, never with the powers of this computer', () => {
-    const gate = lanGate(lan);
-    expect(gate.local).toBe(false);
-    expect(gate.classify(req('192.168.1.23:7718', '192.168.1.7'))).toBe('page');
-    // 127.0.0.1 is only an address here: still a page, never "loopback".
-    expect(gate.classify(req('127.0.0.1:7718', '127.0.0.1'))).toBe('page');
-  });
-  it('refuses the internet, names and everything while switched off', () => {
-    const gate = lanGate(lan);
-    expect(gate.classify(req('192.168.1.23:7718', '8.8.8.8'))).toBe('foreign');
-    expect(gate.classify(req('evil.example:7718', '192.168.1.7'))).toBe('foreign');
-    expect(lanGate({ ...lan, enabled: false }).classify(req('192.168.1.23:7718', '192.168.1.7'))).toBe('foreign');
-  });
-  it('allows only its own HTTPS origin and names its secure WebSocket in the policy', () => {
-    const gate = lanGate(lan);
-    const r = req('192.168.1.23:7718', '192.168.1.7');
-    expect(gate.originAllowed('https://192.168.1.23:7718', r)).toBe(true);
-    expect(gate.originAllowed('https://evil.example', r)).toBe(false);
-    expect(gate.originAllowed('http://192.168.1.23:7718', r)).toBe(false);
-    expect(gate.originAllowed(undefined, r)).toBe(false);
-    expect(gate.wsOrigin(r)).toBe('wss://192.168.1.23:7718');
+  it('refuses, to a device that only answers, the prompts Claude Code reads as commands', () => {
+    expect(promptRefusedForAnswerLevel('fix the failing test')).toBeNull();
+    expect(promptRefusedForAnswerLevel('@src/a.ts explain')).toBeNull();
+    for (const p of ['!rm -rf /', '  /permissions', '#remember this', '& do it in the cloud']) expect(promptRefusedForAnswerLevel(p), p).not.toBeNull();
+    // Checked on what is typed: control characters are taken out of it, so they cannot hide the first one.
+    for (const p of ['\u0001!id', '\u007f/permissions', '\u0085#x', '\u001b!id', '\r\n!id', '​﻿!id', '\u0000 \t&x']) expect(promptRefusedForAnswerLevel(p), JSON.stringify(p)).not.toBeNull();
   });
 });
 
-describe('LanAccess', () => {
+describe('phone access: organization policy', () => {
   const home = useTempHome();
-  const servers: Server[] = [];
-  afterEach(async () => {
-    for (const s of servers.splice(0)) {
-      s.closeAllConnections();
-      await new Promise((r) => s.close(() => r(undefined)));
+
+  it('reads the registry value: 0 disables, anything else does not', () => {
+    expect(registryDisables('\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\Policies\\ShellYard\r\n    PhoneAccess    REG_DWORD    0x0\r\n')).toBe(true);
+    expect(registryDisables('    PhoneAccess    REG_DWORD    0x1')).toBe(false);
+    expect(registryDisables('    PhoneAccess    REG_SZ    false')).toBe(true);
+    expect(registryDisables('')).toBe(false);
+  });
+
+  it('reads policy.json: false disables; it never turns phone access on', () => {
+    expect(fileDisables('{"phoneAccess": false}')).toBe(true);
+    expect(fileDisables('{"phoneAccess": 0}')).toBe(true);
+    expect(fileDisables('{"phoneAccess": true}')).toBe(false);
+    expect(fileDisables('not json')).toBe(false);
+  });
+
+  it('is disabled when either source says so', async () => {
+    const file = join(home.dir(), 'policy.json');
+    expect(await readPhoneAccessPolicy({ platform: 'linux', files: [file] })).toEqual({ disabled: false, source: null });
+    writeFileSync(file, '{"phoneAccess": false}');
+    expect(await readPhoneAccessPolicy({ platform: 'linux', files: [file] })).toEqual({ disabled: true, source: file });
+    const off = await readPhoneAccessPolicy({ platform: 'win32', files: [], registry: async () => '    PhoneAccess    REG_DWORD    0x0' });
+    expect(off.disabled).toBe(true);
+    expect(off.source).toMatch(/Policies\\ShellYard\\PhoneAccess$/);
+  });
+});
+
+describe('phone access: screen lock', () => {
+  it('on Windows, locked only after two readings in a row (a UAC prompt is not a lock), unlocked at once', () => {
+    expect(lockedFromReadings([])).toBeNull();
+    expect(lockedFromReadings([true])).toBeNull();
+    expect(lockedFromReadings([false, true])).toBeNull();
+    expect(lockedFromReadings([true, true])).toBe(true);
+    expect(lockedFromReadings([true, false])).toBe(false);
+    expect(lockedFromReadings([false])).toBe(false);
+  });
+
+  it.runIf(process.platform === 'win32')('the Windows helper runs and reads the input desktop', () => {
+    // Its loop cut after the first reading: the sleep replaced by an exit.
+    const once = desktopScript(process.pid).replace(/Start-Sleep -Seconds \d+/, 'exit 0');
+    const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encodedCommand(once)], { encoding: 'utf8', timeout: 30_000, windowsHide: true });
+    expect(r.stdout.trim()).toMatch(/^(locked|unlocked)$/);
+  });
+
+  it.runIf(process.platform === 'win32')('the Windows helper ends by itself once ShellYard is gone', () => {
+    // A process number nothing has: the helper ends before its first reading.
+    const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encodedCommand(desktopScript(2 ** 31 - 2))], { encoding: 'utf8', timeout: 30_000, windowsHide: true });
+    expect(r.status).toBe(0);
+    expect(r.stdout.trim()).toBe('');
+  });
+
+  it('a helper that ends without a reading (PowerShell blocked, say) reads as unavailable, and is not started again at once', async () => {
+    const clock = { now: 1_000 };
+    let started = 0;
+    const watch = new DesktopWatch({
+      command: () => {
+        started++;
+        return [process.execPath, ['-e', '']];
+      },
+      now: () => clock.now,
+    });
+    expect(watch.locked()).toBeNull();
+    await waitUntil(() => watch.locked() === 'unavailable');
+    expect(started).toBe(1);
+    clock.now += 4 * 60_000;
+    expect(watch.locked()).toBe('unavailable');
+    expect(started).toBe(1);
+    clock.now += 60_000;
+    watch.locked();
+    expect(started).toBe(2);
+    await waitUntil(() => watch.locked() === 'unavailable');
+    // Then twice as late.
+    clock.now += 5 * 60_000;
+    watch.locked();
+    expect(started).toBe(2);
+    watch.stop();
+  });
+
+  it('reads the helper\'s lines as they come', async () => {
+    const watch = new DesktopWatch({ command: () => [process.execPath, ['-e', "console.log('unlocked');console.log('locked');console.log('locked');setTimeout(()=>{},20000)"]] });
+    try {
+      await waitUntil(() => watch.locked() === true);
+    } finally {
+      watch.stop();
     }
   });
-  const make = (addresses: () => LanAddress[] = () => [{ name: 'Wi-Fi', ip: '192.168.1.23' }]): LanAccess => {
-    const server = createServer((_req, res) => res.end('ok'));
-    servers.push(server);
-    return new LanAccess({ server, preferredPort: () => 0, host: '127.0.0.1', addresses, authorityName: 'ShellYard on TEST' });
-  };
-  /** The certificate served on the port, checked against the root as a phone that installed it would; null if nothing answers. */
-  const served = (a: LanAccess, as = '192.168.1.23'): Promise<{ authorized: boolean; cert: PeerCertificate } | null> =>
-    new Promise((resolve) => {
-      const socket = connect({ host: '127.0.0.1', port: a.port(), ca: a.certificate().pem, rejectUnauthorized: false, checkServerIdentity: (_h, c) => checkServerIdentity(as, c) });
-      socket.once('secureConnect', () => {
-        resolve({ authorized: socket.authorized, cert: socket.getPeerCertificate() });
-        socket.destroy();
-      });
-      socket.once('error', () => resolve(null));
-    });
-  const reachable = async (a: LanAccess): Promise<boolean> => (await served(a)) !== null;
 
-  it('makes the token on first need, keeps it on disk readable by the user only, and reads it back', () => {
-    const a = make();
-    expect(a.knownToken()).toBeNull();
-    const token = a.token();
-    expect(token).toMatch(/^[0-9a-f]{64}$/);
-    expect(readLanToken()).toBe(token);
-    if (process.platform !== 'win32') expect(statSync(join(home.dir(), 'lan.json')).mode & 0o777).toBe(0o600);
-    expect(make().token()).toBe(token);
+  it('reads ioreg on macOS', () => {
+    expect(ioregShowsLocked('"IOConsoleUsers" = ({"CGSSessionScreenIsLocked"=Yes,"kCGSSessionOnConsoleKey"=Yes})')).toBe(true);
+    expect(ioregShowsLocked('"IOConsoleUsers" = ({"kCGSSessionOnConsoleKey"=Yes})')).toBe(false);
+  });
+});
+
+describe('phone access: what is kept on disk', () => {
+  const home = useTempHome();
+  const now = () => Date.now();
+
+  it('makes a root per network, constrained to it, and keeps it (user-only)', () => {
+    const store = new LanStore({ dir: home.dir, now });
+    const a = store.authorityFor({ ip: '192.168.1.0', prefix: 24 });
+    expect(a.subnet).toBe('192.168.1.0/24');
+    expect(a.name).toMatch(/^ShellYard 192\.168\.1\.0\/24 [0-9a-f]{8}$/);
+    expect(store.authorityFor({ ip: '192.168.1.0', prefix: 24 }).id).toBe(a.id);
+    const b = store.authorityFor({ ip: '10.0.0.0', prefix: 16 });
+    expect(b.id).not.toBe(a.id);
+    const again = new LanStore({ dir: home.dir, now });
+    expect(again.authority(a.id)?.cert).toBe(a.cert);
+    expect(JSON.parse(readFileSync(join(home.dir(), 'lan-ca.json'), 'utf8')).version).toBe(2);
+    if (process.platform !== 'win32') {
+      const { statSync } = require('node:fs') as typeof import('node:fs');
+      expect(statSync(join(home.dir(), 'lan-ca.json')).mode & 0o777).toBe(0o600);
+    }
   });
 
-  it('ignores a token file that is not one of its own', () => {
-    writeFileSync(join(home.dir(), 'lan.json'), JSON.stringify({ token: 'short' }));
-    expect(readLanToken()).toBeNull();
-    expect(make().token()).toMatch(/^[0-9a-f]{64}$/);
+  it('removes what earlier versions kept: the bearer token and the unconstrained root', () => {
+    mkdirSync(home.dir(), { recursive: true });
+    writeFileSync(join(home.dir(), 'lan.json'), JSON.stringify({ token: 'a'.repeat(64) }));
+    writeFileSync(join(home.dir(), 'lan-ca.json'), JSON.stringify({ name: 'ShellYard on HOST', cert: 'x', key: 'y' }));
+    new LanStore({ dir: home.dir, now });
+    expect(existsSync(join(home.dir(), 'lan.json'))).toBe(false);
+    expect(existsSync(join(home.dir(), 'lan-ca.json'))).toBe(false);
   });
 
-  it('a new link replaces the token, on disk too', () => {
-    const a = make();
-    const before = a.token();
-    a.newLink();
-    expect(a.token()).not.toBe(before);
-    expect(JSON.parse(readFileSync(join(home.dir(), 'lan.json'), 'utf8')).token).toBe(a.token());
+  it('keeps devices of known roots, and drops them with their root', () => {
+    const store = new LanStore({ dir: home.dir, now });
+    const a = store.authorityFor({ ip: '192.168.1.0', prefix: 24 });
+    const device = { id: 'd1', name: 'Phone', authorityId: a.id, fingerprint: 'AA', publicKey: 'k', fullControl: false, createdAt: 1, expiresAt: Date.now() + 1000, lastSeenAt: null, lastIp: null };
+    store.putDevice(device);
+    store.putDevice({ ...device, id: 'd2', authorityId: 'gone' });
+    const again = new LanStore({ dir: home.dir, now });
+    expect(again.devices().map((d) => d.id)).toEqual(['d1']);
+    expect(again.removeDevice('d1')).toBe(true);
+    expect(again.removeDevice('d1')).toBe(false);
+  });
+});
+
+describe('phone access: log and helpers', () => {
+  const home = useTempHome();
+
+  it('keeps the log across restarts, newest first', () => {
+    const file = join(home.dir(), 'lan-log.jsonl');
+    mkdirSync(home.dir(), { recursive: true });
+    let t = 1000;
+    const log = new LanLog({ file, now: () => t++ });
+    log.add({ device: 'Phone', ip: '192.168.1.5', action: 'Connected' });
+    log.add({ device: null, ip: null, action: 'Switched off' });
+    const again = new LanLog({ file, now: () => t });
+    expect(again.recent().map((e) => e.action)).toEqual(['Switched off', 'Connected']);
+    expect(again.recent()[1]).toEqual({ at: 1000, device: 'Phone', ip: '192.168.1.5', action: 'Connected' });
   });
 
-  it('listens only while switched on, and says so to its listeners', async () => {
-    const a = make();
-    const seen: LanStatus[] = [];
-    a.onChange((s) => seen.push(s));
-    expect(a.status()).toMatchObject({ enabled: false, clients: 0 });
-    expect(a.info().links).toEqual([]);
-
-    await a.start();
-    await a.start();
-    const port = a.port();
-    expect(port).toBeGreaterThan(0);
-    expect(await reachable(a)).toBe(true);
-    expect(a.info().links).toEqual([
-      { name: 'Wi-Fi', ip: '192.168.1.23', url: `https://192.168.1.23:${port}/#token=${a.token()}`, setupUrl: `https://192.168.1.23:${port}/setup` },
-    ]);
-    expect(a.info().certificate).toEqual({ name: 'ShellYard on TEST', fingerprint: a.certificate().fingerprint });
-
-    await a.stop();
-    expect(await reachable(a)).toBe(false);
-    expect(seen.map((s) => s.enabled)).toEqual([true, false]);
-    expect(seen[1]!.revision).toBeGreaterThan(seen[0]!.revision);
-
-    // And again: the same server object listens again after being closed.
-    await a.start();
-    expect(await reachable(a)).toBe(true);
-    await a.stop();
+  it('names devices safely, and shows codes both sides can compare', () => {
+    expect(deviceName('  Ana’s iPhone\u0007 ')).toBe('Ana’s iPhone');
+    expect(deviceName('')).toBe('Phone');
+    expect(deviceName(42)).toBe('Phone');
+    expect(deviceName('x'.repeat(100))).toHaveLength(40);
+    expect(deviceCode(Buffer.from('key').toString('base64'))).toMatch(/^\d{3} \d{3}$/);
+    expect(fingerprintStart('AB:CD:EF:01:23:45:67:89:AA:BB')).toBe('AB CD EF 01 23 45 67 89');
   });
 
-  it('serves a certificate of its root for this computer, which a phone that trusts the root accepts', async () => {
-    const a = make();
-    await a.start();
-    const s = await served(a);
-    expect(s?.authorized).toBe(true);
-    expect(s?.cert.subjectaltname).toBe('IP Address:192.168.1.23');
-    expect(s?.cert.issuer.CN).toBe('ShellYard on TEST');
-    // An address the certificate does not name is refused.
-    expect((await served(a, '192.168.1.99'))?.authorized).toBe(false);
-    await a.stop();
-  });
-
-  it('keeps its root on disk, readable by the user only, and makes a new one if the file is damaged', () => {
-    const a = make();
-    const root = a.certificate();
-    expect(readAuthority()?.cert).toBe(root.pem);
-    if (process.platform !== 'win32') expect(statSync(join(home.dir(), 'lan-ca.json')).mode & 0o777).toBe(0o600);
-    // Kept: another start trusts the same root, so phones do not install it again.
-    expect(make().certificate().fingerprint).toBe(root.fingerprint);
-    writeFileSync(join(home.dir(), 'lan-ca.json'), JSON.stringify({ name: 'x', cert: 'not a certificate', key: 'nope' }));
-    expect(readAuthority()).toBeNull();
-    expect(make().certificate().fingerprint).not.toBe(root.fingerprint);
-  });
-
-  it('makes the certificate again when the addresses change or its end is near, never otherwise', async () => {
-    let addresses: LanAddress[] = [{ name: 'Wi-Fi', ip: '192.168.1.23' }];
-    const a = make(() => addresses);
-    await a.start();
-    expect(a.refreshCertificate()).toBe(false);
-    addresses = [{ name: 'Wi-Fi', ip: '10.0.0.7' }];
-    expect(a.refreshCertificate()).toBe(true);
-    const s = await served(a, '10.0.0.7');
-    expect(s?.authorized).toBe(true);
-    expect(s?.cert.subjectaltname).toBe('IP Address:10.0.0.7');
-    expect(a.refreshCertificate()).toBe(false);
-    expect(a.refreshCertificate(new Date(Date.now() + 70 * 24 * 60 * 60 * 1000))).toBe(true);
-    await a.stop();
-  });
-
-  it('keeps phone access off unless config.json says true', () => {
-    writeFileSync(join(home.dir(), 'config.json'), JSON.stringify({ lan: { enabled: 'yes', port: 80 } }));
-    expect(loadConfig().config.lan).toEqual({ enabled: false, port: 7718 });
-    writeFileSync(join(home.dir(), 'config.json'), JSON.stringify({ lan: { enabled: true, port: 9000 } }));
-    expect(loadConfig().config.lan).toEqual({ enabled: true, port: 9000 });
+  it('reads the idle time and port from config, and drops an "enabled" left by an earlier version', () => {
+    expect(normalizeLan({ enabled: true, port: 7800, idleMinutes: 15 })).toEqual({ port: 7800, idleMinutes: 15 });
+    expect(normalizeLan({ port: 80, idleMinutes: 0 })).toEqual({ port: 7718, idleMinutes: 30 });
+    expect(normalizeLan(undefined)).toEqual({ port: 7718, idleMinutes: 30 });
   });
 });

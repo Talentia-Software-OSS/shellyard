@@ -1,4 +1,4 @@
-import type { ErrorReport, SessionInfo } from '../shared/types.js';
+import type { ErrorReport, LanEvent, SessionInfo } from '../shared/types.js';
 import { reasonLabel } from './attention.js';
 
 let asked = false;
@@ -105,4 +105,14 @@ export function notifyError(report: ErrorReport, onClick: () => void, sound: boo
   if (document.hasFocus()) return;
   const title = report.source === 'page' ? 'ShellYard: the page hit an error' : 'ShellYard hit an error';
   show(title, { body: `${report.message}\nReport: ${report.file}`, tag: `shellyard-error-${report.id}`, silent: !sound }, onClick);
+}
+
+/**
+ * A device connected through phone access. Shown even with the page in front (the notice in
+ * the page has the Disconnect button; a click here opens Phone access, which has it too).
+ */
+export function notifyConnected(event: LanEvent, onClick: () => void): void {
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+  const from = event.ip ? ` from ${event.ip}` : '';
+  show(`${event.name} connected to ShellYard`, { body: `Through phone access${from}. Click to see it, or to disconnect it.`, tag: `shellyard-lan-${event.deviceId}`, requireInteraction: false }, onClick);
 }

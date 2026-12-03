@@ -6,7 +6,7 @@ import { dropLauncher } from '../drag-actions.js';
 import { requestPermissionOnce } from '../notify.js';
 import { selectCounts } from '../selectors.js';
 import { isTypingTarget, launcherIndex } from '../shortcuts.js';
-import { setView, useStore } from '../store.js';
+import { canControl, setView, useStore } from '../store.js';
 import { useNarrow } from '../narrow.js';
 import { dragSource, useDropTarget } from './drag-target.js';
 import { LAUNCHERS_FOLDED_KEY, SESSIONS_FOLDED_KEY, SIDEBAR_FOLDED_KEY, readFlag, writeFlag } from '../sidebar-memory.js';
@@ -72,7 +72,9 @@ function scheduleNote(schedules: Schedule[], now: number): string | null {
 
 /** Where to go, the sessions under their areas, and what to start. */
 export function Sidebar({ onNewSession, drawerOpen = false, onCloseDrawer }: { onNewSession: (storyId?: string) => void; drawerOpen?: boolean; onCloseDrawer?: () => void }): React.JSX.Element {
-  const { sessions, schedules, view, meta, lan } = useStore();
+  const { sessions, schedules, view, meta, lan, level } = useStore();
+  // A phone that may only watch and answer starts nothing and changes nothing.
+  const control = canControl(level);
   // On a phone the sidebar is a drawer over the page: always unfolded, and its toggle closes it.
   const narrow = useNarrow();
   const counts = selectCounts(sessions);
@@ -164,6 +166,7 @@ export function Sidebar({ onNewSession, drawerOpen = false, onCloseDrawer }: { o
         </button>
       </nav>
 
+      {control && (
       <div className="new-buttons">
         <button type="button" className="start" title="New session" aria-label="New session" onClick={() => onNewSession()}>
           <span className="start-ring start-full" aria-hidden="true">
@@ -179,6 +182,7 @@ export function Sidebar({ onNewSession, drawerOpen = false, onCloseDrawer }: { o
           <span>New area</span>
         </button>
       </div>
+      )}
 
       <h2 className="section-title">
         <button type="button" className="section-toggle" aria-expanded={!sessionsFolded} onClick={() => flip(sessionsFolded, setSessionsFolded, SESSIONS_FOLDED_KEY)}>
@@ -187,12 +191,14 @@ export function Sidebar({ onNewSession, drawerOpen = false, onCloseDrawer }: { o
       </h2>
       {!sessionsFolded && <SidebarSessions onNewSession={onNewSession} onEditArea={(story) => setStoryDialog({ story })} />}
 
-      <h2 className="section-title">
-        <button type="button" className="section-toggle" aria-expanded={!launchersFolded} onClick={() => flip(launchersFolded, setLaunchersFolded, LAUNCHERS_FOLDED_KEY)}>
-          <span aria-hidden="true">{launchersFolded ? '▸' : '▾'}</span> Launchers
-        </button>
-      </h2>
-      {!launchersFolded && (
+      {control && (
+        <h2 className="section-title">
+          <button type="button" className="section-toggle" aria-expanded={!launchersFolded} onClick={() => flip(launchersFolded, setLaunchersFolded, LAUNCHERS_FOLDED_KEY)}>
+            <span aria-hidden="true">{launchersFolded ? '▸' : '▾'}</span> Launchers
+          </button>
+        </h2>
+      )}
+      {!launchersFolded && control && (
         <div className="launchers-section">
           {meta.profiles.length === 0 && <p className="hint">No launchers found.</p>}
           <ul className="profile-list">
@@ -213,7 +219,7 @@ export function Sidebar({ onNewSession, drawerOpen = false, onCloseDrawer }: { o
             <LocalIcon size={14} /> Local network
           </p>
           <p className="hint">
-            Phone access on · HTTPS on port {lan.port} for devices with the link · ShellYard sends nothing out
+            Phone access on · HTTPS on port {lan.port} for the devices allowed in on this computer · ShellYard sends nothing out
           </p>
         </div>
       ) : (

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { linesFor, SwipeTracker, swipeOwner, TAP_SLOP_PX } from '../../src/web/touch-scroll.js';
+import { linesFor, sideways, SwipeTracker, swipeOwner, TAP_SLOP_PX } from '../../src/web/touch-scroll.js';
 
 describe('SwipeTracker', () => {
   it('leaves a small movement to be a tap', () => {
@@ -73,5 +73,14 @@ describe('swipeOwner', () => {
     expect(swipeOwner(term('normal', 0, 0, 'vt200'), -10, true)).toBe('terminal');
     expect(swipeOwner(term('alternate', 0, 0), 10, false)).toBe('page');
     expect(swipeOwner(term('normal', 50, 100, 'vt200'), 10, false)).toBe('page');
+  });
+});
+
+describe('sideways', () => {
+  it('leaves a mostly sideways swipe to the browser, which pans a terminal wider than the screen', () => {
+    expect(sideways(40, 10)).toBe(true);
+    expect(sideways(-40, 10)).toBe(true);
+    expect(sideways(10, 40)).toBe(false);
+    expect(sideways(0, 0)).toBe(false);
   });
 });

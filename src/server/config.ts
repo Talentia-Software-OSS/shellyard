@@ -23,19 +23,26 @@ export interface Config {
   lan: LanConfig;
 }
 
+/**
+ * Phone access. Whether it is on is not kept: it is off at every start, and switched on from the
+ * page for as long as it is used.
+ */
 export interface LanConfig {
-  enabled: boolean;
-  /** The port tried first; the next free one is taken if it is busy. */
+  /** The port tried first; the next free one is taken if it is busy. Pairing uses the next one up. */
   port: number;
+  /** Minutes without anything done from a device after which phone access switches itself off. */
+  idleMinutes: number;
 }
 
 export const DEFAULT_LAN_PORT = 7718;
+export const DEFAULT_LAN_IDLE_MINUTES = 30;
 
 export function normalizeLan(v: unknown): LanConfig {
   const o = isRecord(v) ? v : {};
-  const port = typeof o.port === 'number' && Number.isInteger(o.port) && o.port >= 1024 && o.port <= 65535 ? o.port : DEFAULT_LAN_PORT;
-  // Only an explicit true turns it on: anything else leaves the computer reachable from itself alone.
-  return { enabled: o.enabled === true, port };
+  const port = typeof o.port === 'number' && Number.isInteger(o.port) && o.port >= 1024 && o.port <= 65534 ? o.port : DEFAULT_LAN_PORT;
+  const idleMinutes = typeof o.idleMinutes === 'number' && Number.isInteger(o.idleMinutes) && o.idleMinutes >= 1 && o.idleMinutes <= 24 * 60 ? o.idleMinutes : DEFAULT_LAN_IDLE_MINUTES;
+  // An "enabled" left by an earlier version is dropped: nothing turns phone access on at a start.
+  return { port, idleMinutes };
 }
 
 export interface ServerState {

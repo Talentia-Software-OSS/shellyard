@@ -14,6 +14,7 @@ import { clearServerState, dataDir, loadConfig, logPath, readServerState, writeS
 import { openInEditor } from './editor.js';
 import { createRequestHandler, type HttpDeps } from './http.js';
 import { LanAccess, lanGate } from './lan.js';
+import { createPairingHandler } from './lan-pairing.js';
 import { listenOnFirstFree } from './listen.js';
 import { realPtyFactory, type PtyFactory } from './pty-session.js';
 import { claudeProjectsDir, findConversation } from './conversations.js';
@@ -26,7 +27,8 @@ import { SoundStore } from './sounds.js';
 import { StoryStore } from './stories.js';
 import { UsageStore } from './usage.js';
 import type { Schedule } from '../shared/types.js';
-import { attachWebSocket } from './ws.js';
+import { attachWebSocket, Pages } from './ws.js';
+import { stopScreenLockWatch } from './screen-lock.js';
 import { ErrorReporter, errorsDir } from './errors.js';
 import { ChangeTracker, changesOf } from './changes.js';
 import { acquireInstanceLock, isInstanceHeld, type InstanceLock } from './instance-lock.js';
@@ -42,6 +44,8 @@ export function packageVersion(): string {
   return (JSON.parse(readFileSync(file, 'utf8')) as { version: string }).version;
 }
 const HOST = '127.0.0.1';
+/** How long phone access waits for a TLS handshake: an idle connection must not hold a stop up. */
+const LAN_HANDSHAKE_MS = 10_000;
 /** How much transcript is read in one go; small enough not to be felt while typing. */
 const SCAN_STEP_BYTES = 4 * 1024 * 1024;
 const SCAN_BUSY_MS = 100;
@@ -106,16 +110,24 @@ async function serve(
   const pageHost = newPageHost();
   const startedAt = Date.now();
   const here = dirname(fileURLToPath(import.meta.url));
-  // Phone access: an HTTPS listener of its own on the local network, started only while
-  // switched on; LanAccess gives it its certificate.
-  const lanServer = createHttpsServer();
-  const lan = new LanAccess({ server: lanServer, preferredPort: () => loadConfig().config.lan.port });
+  // Phone access: HTTPS listeners of its own on one local network, started only while switched
+  // on; LanAccess gives them their certificates. The app's listener is mutual TLS: a device
+  // without a certificate ShellYard issued it gets no handshake. The pairing listener opens for
+  // a few minutes when a device is added. Neither waits long on a handshake.
+  const lanServer = createHttpsServer({ requestCert: true, rejectUnauthorized: true, handshakeTimeout: LAN_HANDSHAKE_MS });
+  const pairServer = createHttpsServer({ handshakeTimeout: LAN_HANDSHAKE_MS });
+  const lan = new LanAccess({
+    server: lanServer,
+    pairServer,
+    preferredPort: () => loadConfig().config.lan.port,
+    idleMinutes: () => loadConfig().config.lan.idleMinutes,
+  });
   const errors = new ErrorReporter({
     dir: errorsDir(dataDir()),
     now: Date.now,
     version: packageVersion(),
     // The page's host name is a secret too: whoever knows it can serve a page there.
-    secrets: () => [token, hookToken, pageHost.split('.')[0]!, ...(lan.knownToken() ? [lan.knownToken()!] : [])],
+    secrets: () => [token, hookToken, pageHost.split('.')[0]!],
     logTail: () => readLogTail(40),
   });
   activeReporter = errors;
@@ -266,10 +278,12 @@ async function serve(
   const stopped = new Promise<void>((r) => (resolveStopped = r));
   let stopping: Promise<void> | null = null;
 
-  const wsDeps = { manager, stories, rules, closed, schedules, usage, activity, errors, changes, lan, port, pageHost, token };
+  // One registry of pages for both listeners: a terminal has one size, which this computer decides.
+  const wsDeps = { manager, stories, rules, closed, schedules, usage, activity, errors, changes, lan, port, pageHost, token, pages: new Pages() };
   const ws = attachWebSocket(server, wsDeps);
   const lanWs = attachWebSocket(lanServer, { ...wsDeps, gate: lanGate(lan), onClients: () => lan.changed() });
   lan.attachSockets(lanWs);
+  pairServer.on('request', createPairingHandler(lan));
   const ticker = setInterval(() => {
     manager.tick();
     schedules.tick();
@@ -303,6 +317,7 @@ async function serve(
       // An orderly stop, not the user switching it off: config.json keeps it as it was.
       await lan.stop().catch((e: unknown) => log(`phone access: could not stop: ${(e as Error).message}`));
       lanWs.close();
+    stopScreenLockWatch();
       // Everything is saved: the folder is free for the server that replaces this one, which
       // need not wait for the connections below to close.
       await lock.release();
@@ -362,16 +377,14 @@ async function serve(
   // the lock who holds the folder, and has the file written again.
   lock.serve({ port, restate: () => writeServerState(state) });
   log(`listening on http://${HOST}:${port}, page on http://${pageHost}:${port}`);
-  // Left on at the last stop: on again. Not being able to is said in the log, never fatal.
-  if (first.config.lan.enabled) {
-    try {
-      await lan.start();
-      log(`phone access on port ${lan.port()} (${lan.status().addresses.map((a) => a.ip).join(', ') || 'no local network address yet'})`);
-    } catch (e) {
-      log(`phone access: could not start: ${(e as Error).message}`);
-    }
-  }
-  lan.onChange((s) => log(s.enabled ? `phone access: on, port ${s.port}, ${s.clients} connected` : 'phone access: off'));
+  // Phone access is never on at a start: it is switched on from the page, for as long as it is used.
+  let lanWasOn = false;
+  lan.onChange((s) => {
+    if (s.enabled === lanWasOn) return;
+    lanWasOn = s.enabled;
+    log(s.enabled ? `phone access: on, https://${s.address?.ip ?? '?'}:${s.port}` : `phone access: off${s.stoppedBecause ? ` (${s.stoppedBecause})` : ''}`);
+  });
+  void lan.refreshPolicy().catch(() => undefined);
 
   return { port, pageHost, token, address: (server.address() as AddressInfo).address, errors, stop, stopped };
 }
