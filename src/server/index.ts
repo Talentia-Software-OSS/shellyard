@@ -29,8 +29,12 @@ import type { Schedule } from '../shared/types.js';
 import { attachWebSocket } from './ws.js';
 import { ErrorReporter, errorsDir } from './errors.js';
 import { ChangeTracker, changesOf } from './changes.js';
+import { acquireInstanceLock, isInstanceHeld, type InstanceLock } from './instance-lock.js';
 
 export const DEFAULT_PORT = 7717;
+
+/** How long a start waits for the folder to be let go by a server that is stopping. */
+const LOCK_WAIT_MS = 3000;
 
 /** The version of the package this file belongs to (from dist/server or src/server alike). */
 export function packageVersion(): string {
@@ -72,8 +76,30 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
   const first = loadConfig({ quarantineCorrupt: true });
   if (first.warning) log(`warning: ${first.warning}`);
 
+  // Before anything is restored: a second server on the same folder would resume every session
+  // again. A server being replaced lets go of the folder as it stops: it is given a moment.
+  const lock = await acquireInstanceLock(dataDir(), { waitMs: LOCK_WAIT_MS });
+
   const server = createServer();
-  const port = await listenOnFirstFree(server, opts.port ?? DEFAULT_PORT, HOST);
+  try {
+    const port = await listenOnFirstFree(server, opts.port ?? DEFAULT_PORT, HOST);
+    return await serve(opts, log, first, lock, server, port);
+  } catch (e) {
+    // A start that fails leaves the folder free for the next one.
+    if (server.listening) server.close();
+    await lock.release();
+    throw e;
+  }
+}
+
+async function serve(
+  opts: StartOptions,
+  log: (msg: string) => void,
+  first: ReturnType<typeof loadConfig>,
+  lock: InstanceLock,
+  server: Server,
+  port: number,
+): Promise<RunningServer> {
   const token = newToken();
   const hookToken = newToken();
   // A new host name for the page at every start: see newPageHost.
@@ -277,6 +303,9 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
       // An orderly stop, not the user switching it off: config.json keeps it as it was.
       await lan.stop().catch((e: unknown) => log(`phone access: could not stop: ${(e as Error).message}`));
       lanWs.close();
+      // Everything is saved: the folder is free for the server that replaces this one, which
+      // need not wait for the connections below to close.
+      await lock.release();
       ws.close();
       server.closeAllConnections();
       await new Promise<void>((r) => server.close(() => r()));
@@ -327,7 +356,11 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
   server.on('request', createRequestHandler(httpDeps));
   lanServer.on('request', createRequestHandler({ ...httpDeps, gate: lanGate(lan) }));
 
-  writeServerState({ pid: process.pid, port, pageHost, token, hookToken, startedAt });
+  const state = { pid: process.pid, port, pageHost, token, hookToken, startedAt };
+  writeServerState(state);
+  // A start that cannot find this server (its state file lost, or a health check missed) asks
+  // the lock who holds the folder, and has the file written again.
+  lock.serve({ port, restate: () => writeServerState(state) });
   log(`listening on http://${HOST}:${port}, page on http://${pageHost}:${port}`);
   // Left on at the last stop: on again. Not being able to is said in the log, never fatal.
   if (first.config.lan.enabled) {
@@ -412,6 +445,11 @@ if (isMainModule()) {
       void running.stopped.then(() => process.exit(0));
     })
     .catch((e: unknown) => {
+      // The expected loser of starts that race each other: not a failure worth a report.
+      if (isInstanceHeld(e)) {
+        console.error(`${new Date().toISOString()} not started: ${e.message}`);
+        process.exit(1);
+      }
       const file = reportUncaught('startup', e, 'starting the server');
       console.error(`${new Date().toISOString()} failed to start: ${(e as Error).stack ?? e}${file ? `\n  report: ${file}` : ''}`);
       process.exit(1);

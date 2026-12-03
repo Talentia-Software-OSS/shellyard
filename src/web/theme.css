@@ -181,6 +181,9 @@ code {
 .app {
   display: grid;
   grid-template-columns: 280px minmax(0, 1fr);
+  /* One row as tall as the window: without it the row grows to the content, the whole page
+     scrolls (topbar included) and the sidebar gets a second scrollbar inside the page's. */
+  grid-template-rows: minmax(0, 1fr);
   height: 100%;
 }
 
@@ -358,6 +361,33 @@ code {
   padding: 14px 16px;
 }
 
+/* Focusable only so the keys scroll it (see App.tsx): no ring on a click, one from the keyboard. */
+.content:focus {
+  outline: none;
+}
+
+.content:focus-visible {
+  outline: 2px solid var(--done);
+  outline-offset: -2px;
+}
+
+/* A printed view (or one saved as PDF) runs over as many pages as it needs, as before the
+   window-high row: the view is no longer cut to one window. */
+@media print {
+  .app {
+    grid-template-rows: auto;
+    height: auto;
+  }
+
+  .main {
+    height: auto;
+  }
+
+  .content {
+    overflow: visible;
+  }
+}
+
 .empty {
   color: var(--muted);
   padding: 40px 0;
@@ -398,6 +428,21 @@ code {
   margin-bottom: 10px;
 }
 
+.grid-view .view-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+
+.state-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+  font-size: 12px;
+}
+
 .heading-filter {
   color: var(--muted);
   font-weight: 400;
@@ -423,6 +468,37 @@ code {
   min-height: 0;
   display: flex;
   flex-direction: column;
+}
+
+/* On a touch screen, under the terminal: the keys a phone keyboard lacks. */
+.terminal-keys {
+  flex: none;
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  overflow-x: auto;
+  background: var(--panel-2);
+  border-top: 1px solid var(--border);
+}
+
+.terminal-keys button {
+  flex: 1 0 auto;
+  min-width: 40px;
+  min-height: 36px;
+  padding: 0 8px;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font: 600 14px/1 ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  touch-action: manipulation;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.terminal-keys button:active {
+  background: var(--accent);
+  color: #fff;
 }
 
 .terminal-search {
@@ -529,6 +605,101 @@ code {
 
 .tile.single {
   height: 100%;
+}
+
+/* A terminal's header is its handle: drag it to an area, or out of the window. */
+.tile-header.drag-handle {
+  cursor: grab;
+}
+
+.tile-header.drag-handle:active {
+  cursor: grabbing;
+}
+
+.tile-header.drag-handle :is(button, select, input, a) {
+  cursor: pointer;
+}
+
+.tile-header .pop-out {
+  white-space: nowrap;
+}
+
+/* The name keeps room to be read, and the buttons keep their row instead of stacking up. */
+.tile {
+  container-type: inline-size;
+}
+
+.tile-header .session-name {
+  min-width: 6em;
+}
+
+.tile-header .actions {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+}
+
+/* A narrow terminal (a tile of the grid) puts its controls on a second row under the name. */
+@container (max-width: 900px) {
+  .tile-header {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+
+  .tile-header .session-name {
+    flex: 1 1 0;
+    min-width: 40%;
+  }
+
+  .tile-header > .spacer {
+    display: none;
+  }
+}
+
+@container (max-width: 420px) {
+  .tile-header .pop-out .label {
+    display: none;
+  }
+}
+
+/* What stands in for the terminal of a session shown in a window of its own. */
+.detached-placeholder {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
+  min-height: 120px;
+  color: var(--muted);
+  text-align: center;
+}
+
+.detached-placeholder strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.detached-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+/* A session's own window: the terminal and its header, nothing else. */
+.detached-app {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding: 6px;
+  box-sizing: border-box;
+}
+
+.detached-app > .tile.single {
+  flex: 1;
+  min-height: 0;
 }
 
 .profile:hover {
@@ -2185,6 +2356,13 @@ button.new-story {
 
 .chip-finished.chip-lit {
   border-color: var(--glyph-finished);
+}
+
+/* The chip of the state the terminals are narrowed to. */
+.chip-pressed {
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px currentColor;
 }
 
 /* Answer queue: the waiting sessions on the left, the one selected on the right */

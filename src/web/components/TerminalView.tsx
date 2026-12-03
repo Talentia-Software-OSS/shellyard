@@ -1,5 +1,6 @@
 import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon, type ISearchOptions, type ISearchResultChangeEvent } from '@xterm/addon-search';
+import { UnicodeGraphemesAddon } from '@xterm/addon-unicode-graphemes';
 import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 import { useEffect, useRef, useState } from 'react';
@@ -8,6 +9,7 @@ import { backgroundUrl } from '../api.js';
 import { getSocket, getState, onThemeChange } from '../store.js';
 import { hostStyle, terminalFont, terminalLook } from '../terminal-look.js';
 import { HIGHLIGHT_LIMIT, isSearchKey, isValidPattern, searchCountText } from '../terminal-search.js';
+import { TOUCH_KEYS, touchKeySequence, useTouchScreen, type TouchKeyName } from '../touch-keys.js';
 import { attachTouchScroll } from '../touch-scroll.js';
 
 const RESIZE_DEBOUNCE_MS = 100;
@@ -68,6 +70,8 @@ export function TerminalView(props: {
   sizeRef.current = props.size;
   const searchAddon = useRef<SearchAddon | null>(null);
   const terminal = useRef<Terminal | null>(null);
+  /** True while the keyboard holds a word being typed (predictive text) that the terminal has not sent yet. */
+  const composing = useRef(false);
   const searchInput = useRef<HTMLInputElement>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -174,6 +178,11 @@ export function TerminalView(props: {
       term.options.minimumContrastRatio = next.minimumContrastRatio;
     };
     const offTheme = onThemeChange(() => applyLook.current());
+    // Emoji take two cells, as the programs writing them (Claude Code among them) count them,
+    // also when an emoji is a sequence such as U+FE0F after a symbol; with the default Unicode 6
+    // widths a status line of icons runs into itself.
+    term.loadAddon(new UnicodeGraphemesAddon());
+    term.unicode.activeVersion = '15-graphemes';
     const fit = new FitAddon();
     term.loadAddon(fit);
     const search = new SearchAddon({ highlightLimit: HIGHLIGHT_LIMIT });
@@ -336,6 +345,14 @@ export function TerminalView(props: {
     el.addEventListener('focusin', onFocusIn);
     el.addEventListener('focusout', onFocusOut);
     const offTouch = attachTouchScroll(el, term);
+    const onCompositionStart = (): void => {
+      composing.current = true;
+    };
+    const onCompositionEnd = (): void => {
+      composing.current = false;
+    };
+    el.addEventListener('compositionstart', onCompositionStart);
+    el.addEventListener('compositionend', onCompositionEnd);
     if (autoFocus) term.focus();
 
     return () => {
@@ -345,6 +362,9 @@ export function TerminalView(props: {
       el.removeEventListener('focusin', onFocusIn);
       el.removeEventListener('focusout', onFocusOut);
       offTouch();
+      el.removeEventListener('compositionstart', onCompositionStart);
+      el.removeEventListener('compositionend', onCompositionEnd);
+      composing.current = false;
       input.dispose();
       applyLook.current = () => undefined;
       applyFont.current = () => undefined;
@@ -359,10 +379,54 @@ export function TerminalView(props: {
     };
   }, [sessionId, autoFocus]);
 
+  const touch = useTouchScreen();
+  const pressKey = (name: TouchKeyName): void => {
+    const term = terminal.current;
+    if (!term) return;
+    // ^C with text selected copies it, as Ctrl+C on a keyboard does (see the key handler).
+    if (name === 'ctrl-c' && term.hasSelection()) {
+      void navigator.clipboard?.writeText(term.getSelection());
+      term.clearSelection();
+      return;
+    }
+    // As if typed: it reaches the session through onData, like any key.
+    const send = (): void => term.input(touchKeySequence(name, term.modes.applicationCursorKeysMode), true);
+    const textarea = term.textarea;
+    if (!textarea || !composing.current) {
+      send();
+      return;
+    }
+    // A phone keyboard with predictive text holds the word being typed in a composition, which
+    // the terminal sends only when it ends: `cd Doc` then Tab would send the Tab first. Leaving
+    // the field and coming back ends it; the terminal sends the word on a timer, which this one,
+    // set after it, follows.
+    textarea.blur();
+    textarea.focus();
+    setTimeout(send, 0);
+  };
+
   const style = background?.color ? { background: background.color } : hostStyle(background, imageUrl);
   return (
     <div className="terminal-frame">
       <div className="terminal-host" ref={host} style={style} data-background={background?.image ? 'image' : background?.color ? 'color' : 'theme'} />
+      {touch && (
+        <div className="terminal-keys" role="toolbar" aria-label="Keys a phone keyboard lacks">
+          {TOUCH_KEYS.map((k) => (
+            <button
+              key={k.name}
+              type="button"
+              title={k.title}
+              aria-label={k.title}
+              // Not taking the focus keeps the on-screen keyboard as it is, open or closed.
+              onPointerDown={(e) => e.preventDefault()}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => pressKey(k.name)}
+            >
+              {k.label}
+            </button>
+          ))}
+        </div>
+      )}
       {searchOpen && (
         <div className="terminal-search" role="search">
           <input
