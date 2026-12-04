@@ -260,7 +260,17 @@ export interface UsagePeriod {
 }
 
 export interface UsageSummary {
-  limits: { fiveHour: LimitReading | null; sevenDay: LimitReading | null; readAt: number | null };
+  limits: {
+    fiveHour: LimitReading | null;
+    sevenDay: LimitReading | null;
+    /**
+     * Fable's own weekly limit, which Claude plans keep apart from the all-models one. Present
+     * only once a status payload has carried it: Claude Code's status line does not send it
+     * today (its /usage screen and SDK usage reply do), so this is ready for when it does.
+     */
+    fable?: LimitReading;
+    readAt: number | null;
+  };
   /** Today, the last 7 days and the last 30 days, each including today. */
   today: UsagePeriod;
   week: UsagePeriod;

@@ -61,6 +61,31 @@ describe('parseStatusPayload', () => {
     expect(parseStatusPayload({ rate_limits: { five_hour: { used_percentage: 1, resets_at: 1794921600000 } } })!.fiveHour!.resetsAt).toBe(1794921600000);
   });
 
+  it('has no Fable limit when the payload carries none, as Claude Code sends it today', () => {
+    expect(parseStatusPayload({ rate_limits: { seven_day: { used_percentage: 31, resets_at: 1795075200 } } })).not.toHaveProperty('fable');
+  });
+
+  it('reads a Fable weekly limit from per-model rows, in the status line units', () => {
+    const p = parseStatusPayload({
+      rate_limits: {
+        model_scoped: [
+          { display_name: 'Sonnet', used_percentage: 9, resets_at: 1795075200 },
+          { display_name: 'Fable', used_percentage: 47, resets_at: 1795075200 },
+        ],
+      },
+    })!;
+    expect(p.fable).toEqual({ usedPercentage: 47, resetsAt: 1795075200 * 1000 });
+  });
+
+  it('leaves out Fable rows it cannot read without guessing', () => {
+    const rows = (row: unknown): unknown => parseStatusPayload({ rate_limits: { model_scoped: [row] } })!.fable;
+    // The SDK usage reply's shape (utilization, ISO reset time) is not taken for percent and seconds.
+    expect(rows({ display_name: 'Fable', utilization: 47, resets_at: '2026-12-07T10:00:00Z' })).toBeUndefined();
+    expect(rows({ display_name: 'Fable', used_percentage: -1, resets_at: 1795075200 })).toBeUndefined();
+    expect(rows('Fable')).toBeUndefined();
+    expect(parseStatusPayload({ rate_limits: { model_scoped: { display_name: 'Fable' } } })).not.toHaveProperty('fable');
+  });
+
   it('rejects what is not an object', () => {
     expect(parseStatusPayload('x')).toBeNull();
     expect(parseStatusPayload(null)).toBeNull();
@@ -222,6 +247,22 @@ describe('UsageStore', () => {
     now += 60_000;
     store.record('s2', payload({ fiveHour: { usedPercentage: 60, resetsAt: r5 }, sevenDay: { usedPercentage: 31, resetsAt: r7 } }), noStory);
     expect(store.summary().limits).toEqual({ fiveHour: { usedPercentage: 60, resetsAt: r5 }, sevenDay: { usedPercentage: 31, resetsAt: r7 }, readAt: now });
+  });
+
+  it('keeps a Fable limit reading apart, through payloads without it and a restart', () => {
+    const fable = { usedPercentage: 47, resetsAt: now + 3 * 86_400_000 };
+    store.record('s1', payload({ fable }), noStory);
+    now += 5000;
+    store.record('s1', payload({ costUsd: 1, fiveHour: { usedPercentage: 10, resetsAt: now + 3_600_000 } }), noStory);
+    expect(store.summary().limits.fable).toEqual(fable);
+    expect(store.summary().limits.readAt).toBe(now);
+    store.flush();
+    expect(make().summary().limits.fable).toEqual(fable);
+  });
+
+  it('a summary without a Fable reading has no Fable limit at all', () => {
+    store.record('s1', payload({ fiveHour: { usedPercentage: 10, resetsAt: now + 3_600_000 } }), noStory);
+    expect(store.summary().limits).not.toHaveProperty('fable');
   });
 
   it('a payload without limits does not erase the reading it had', () => {
