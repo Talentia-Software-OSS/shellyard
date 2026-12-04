@@ -46,6 +46,8 @@ const dict = <T>(): Dict<T> => Object.create(null) as Dict<T>;
 interface Day {
   models: Dict<Amounts>;
   stories: Dict<Amounts>;
+  /** The part of the two above that sessions inside WSL account for; absent when there is none. */
+  wsl?: { models: Dict<Amounts>; stories: Dict<Amounts> };
 }
 
 export interface ModelTotals {
@@ -267,6 +269,7 @@ export class UsageStore {
       for (const [key, d] of Object.entries(raw.days)) {
         if (!/^\d{4}-\d{2}-\d{2}$/.test(key) || !isRecord(d)) continue;
         this.days[key] = { models: readAmounts(d.models), stories: readAmounts(d.stories) };
+        if (isRecord(d.wsl)) this.days[key].wsl = { models: readAmounts(d.wsl.models), stories: readAmounts(d.wsl.stories) };
       }
     }
     if (isRecord(raw.limits)) {
@@ -304,7 +307,7 @@ export class UsageStore {
   record(
     sessionId: string,
     p: StatusPayload,
-    ctx: { storyId: string | null; storyName: string | null; resumed?: boolean; conversationId?: string | null },
+    ctx: { storyId: string | null; storyName: string | null; resumed?: boolean; conversationId?: string | null; wsl?: boolean },
   ): void {
     const now = this.deps.now();
     let changed = false;
@@ -341,7 +344,14 @@ export class UsageStore {
       };
       add(day.models, p.modelId ?? 'unknown', p.modelName ?? p.modelId ?? 'Unknown model');
       const storyId = ctx.storyId ? ctx.storyId.slice(0, MAX_NAME) : '';
-      add(day.stories, storyId, storyId ? (ctx.storyName ?? storyId).slice(0, MAX_NAME) : NO_STORY_LABEL);
+      const storyLabel = storyId ? (ctx.storyName ?? storyId).slice(0, MAX_NAME) : NO_STORY_LABEL;
+      add(day.stories, storyId, storyLabel);
+      if (ctx.wsl) {
+        // Counted a second time apart, so that the view can tell WSL from the machine itself.
+        const inWsl = (day.wsl ??= { models: dict<Amounts>(), stories: dict<Amounts>() });
+        add(inWsl.models, p.modelId ?? 'unknown', p.modelName ?? p.modelId ?? 'Unknown model');
+        add(inWsl.stories, storyId, storyLabel);
+      }
       if (ctx.conversationId && cost.delta > 0) {
         // The stretch of the running total just counted: from where this report started.
         const range = this.live[ctx.conversationId];
@@ -448,6 +458,8 @@ export class UsageStore {
     const now = this.deps.now();
     const models = dict<Amounts>();
     const stories = dict<Amounts>();
+    const wslModels = dict<Amounts>();
+    const wslStories = dict<Amounts>();
     const merge = (into: Dict<Amounts>, from: Dict<Amounts>): void => {
       for (const [key, a] of Object.entries(from)) {
         // Days are visited newest first, so the first label seen is the current name.
@@ -462,13 +474,25 @@ export class UsageStore {
       if (!day) continue;
       merge(models, day.models);
       merge(stories, day.stories);
+      if (day.wsl) {
+        merge(wslModels, day.wsl.models);
+        merge(wslStories, day.wsl.stories);
+      }
     }
     const lines = (bucket: Dict<Amounts>): UsageLine[] =>
       Object.entries(bucket)
         .map(([key, a]) => ({ key, label: a.label, tokensIn: a.tokensIn, tokensOut: a.tokensOut, costUsd: a.costUsd }))
         .sort((a, b) => b.costUsd - a.costUsd || a.label.localeCompare(b.label));
-    const byModel = lines(models).map((l) => ({ ...l, label: this.names[l.key] ?? l.label }));
-    return { costUsd: byModel.reduce((sum, l) => sum + l.costUsd, 0), byModel, byStory: lines(stories) };
+    const named = (bucket: Dict<Amounts>): UsageLine[] => lines(bucket).map((l) => ({ ...l, label: this.names[l.key] ?? l.label }));
+    const total = (ls: UsageLine[]): number => ls.reduce((sum, l) => sum + l.costUsd, 0);
+    const byModel = named(models);
+    const inWsl = named(wslModels);
+    return {
+      costUsd: total(byModel),
+      byModel,
+      byStory: lines(stories),
+      ...(inWsl.length > 0 && { wsl: { costUsd: total(inWsl), byModel: inWsl, byStory: lines(wslStories) } }),
+    };
   }
 
   summary(): UsageSummary {

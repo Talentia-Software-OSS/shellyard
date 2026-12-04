@@ -1269,6 +1269,27 @@ code {
   font-weight: 600;
 }
 
+/* Which place the tables below are about: shown only when there are two to choose between. */
+.usage-places {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 14px 0 10px;
+}
+
+.usage-places-label {
+  color: var(--muted);
+  font-size: 0.9em;
+}
+
+.segmented-amount {
+  margin-left: 6px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+  opacity: 0.7;
+}
+
 .usage-tables {
   display: grid;
   grid-template-columns: 3fr 2fr;

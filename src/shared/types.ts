@@ -294,6 +294,11 @@ export interface UsagePeriod {
   costUsd: number;
   byModel: UsageLine[];
   byStory: UsageLine[];
+  /**
+   * The part of the above that Claude Code running inside WSL accounts for; absent when there
+   * is none in the period. The rest is Claude Code on the machine itself.
+   */
+  wsl?: { costUsd: number; byModel: UsageLine[]; byStory: UsageLine[] };
 }
 
 export interface UsageSummary {

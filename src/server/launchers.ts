@@ -5,7 +5,9 @@ import { applyOrder } from './order.js';
 
 // The launchers the user saved, written to one file and read back on another machine. Only the
 // saved launchers go in it (the built-in ones are found again by the other machine itself), with
-// the background images they use, since an image name alone means nothing elsewhere. A file to
+// the background images they use, since an image name alone means nothing elsewhere. The
+// environment of a launcher stays on its machine: it is where keys and tokens are kept, and a
+// file passed around must not carry them; an import takes none from a file either. A file to
 // import comes from anywhere, so it is read with the same rules as config.json and nothing in it
 // is taken as it is: the images are stored under new names, as an upload would be.
 
@@ -22,7 +24,7 @@ export class LaunchersFileError extends Error {}
 
 /** The saved launchers as a file. `shownOrder` is the order of all launchers on the page. */
 export function exportLaunchers(config: Config, shownOrder: string[], now = new Date()): LaunchersDocument {
-  const launchers = config.profiles;
+  const launchers = config.profiles.map((p) => ({ ...p, env: {} }));
   const saved = new Set(launchers.map((p) => p.id));
   const images: Record<string, EmbeddedImage> = {};
   let total = 0;
@@ -63,7 +65,8 @@ function readDocument(doc: unknown): { launchers: Profile[]; order: string[]; im
       invalid++;
       continue;
     }
-    launchers.push({ ...p, name: p.name.trim().slice(0, 80) });
+    // No environment is taken from a file, whoever wrote one into it.
+    launchers.push({ ...p, name: p.name.trim().slice(0, 80), env: {} });
   }
   const order = Array.isArray(doc.order) ? doc.order.filter((x): x is string => typeof x === 'string') : [];
   return { launchers, order, images: isRecord(doc.images) ? doc.images : {}, invalid };
@@ -112,8 +115,8 @@ export function importLaunchers(config: Config, doc: unknown, mode: LaunchersImp
       continue;
     }
     if (at >= 0) {
-      // A replaced launcher keeps its place.
-      config.profiles[at] = withImage(p);
+      // A replaced launcher keeps its place, and the environment it has on this machine.
+      config.profiles[at] = { ...withImage(p), env: config.profiles[at]!.env };
       result.replaced++;
     } else {
       config.profiles.push(withImage(p));

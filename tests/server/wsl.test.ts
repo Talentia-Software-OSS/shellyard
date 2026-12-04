@@ -62,10 +62,12 @@ describe('wslClaudeArgs', () => {
       'echo exec claude',
       'exec -a name claude',
       'exec env claude',
-      'command /opt/claude',
+      'command -v claude',
+      'env -i claude',
+      'env FOO=1 node x.js',
       // Quoted, or holding what is not read here.
-      '"$HOME/bin/claude"',
-      "echo 'a; /x/claude'; \"/y/claude\"",
+      '"$HOME/bin/claude"x',
+      "echo 'a; /x/claude'; echo \"/y/claude\"",
       'cd $(pwd) && /x/claude',
       'echo "$(pwd)"; /x/claude',
       'x=`pwd`; /x/claude',
@@ -82,6 +84,13 @@ describe('wslClaudeArgs', () => {
     ]) {
       expect(claudeByPath(line), line).toBe(line);
     }
+    // The ways that run no function, and a path in quotes.
+    expect(claudeByPath('command claude -c')).toBe('shellyard_at run claude -c');
+    expect(claudeByPath('cd x && command /opt/c/claude')).toBe('cd x && shellyard_at run /opt/c/claude');
+    expect(claudeByPath('env claude')).toBe('shellyard_at run claude');
+    expect(claudeByPath('env FOO=1 BAR=b claude --x')).toBe('FOO=1 BAR=b shellyard_at run claude --x');
+    expect(claudeByPath('"$HOME/my tools/claude" --x')).toBe('shellyard_at run "$HOME/my tools/claude" --x');
+    expect(claudeByPath("exec '/opt/a b/claude'")).toBe("shellyard_at exec '/opt/a b/claude'");
     // A quoted word before it does not hide the command that follows.
     expect(claudeByPath("cd 'a b' && /x/claude")).toBe("cd 'a b' && shellyard_at run /x/claude");
   });
@@ -170,6 +179,8 @@ describe.skipIf(!sh)('the shim, run in sh', () => {
     }
   };
   const ID = '0f8fad5b-d9cb-469f-a165-70867728950e';
+  /** A stand-in that says it is not the one on PATH, and what FOO it was given. */
+  const OWN = '#!/bin/sh\nprintf "own:%s" "${FOO:-}"\nprintf "[%s]" "$@"\necho\n';
 
   it('adds the settings, the conversation and the model to the first claude only', () => {
     const shim = wslShimScript({ conversationId: ID, resume: 'never', model: "opus[1m]" });
@@ -247,6 +258,31 @@ describe.skipIf(!sh)('the shim, run in sh', () => {
       writeFileSync(join(dir, 'rc.sh'), "alias claude='echo other'\n");
     };
     expect(run(shim, './opt/claude x', aliased, { options: ['-i'], env: { ENV: './rc.sh' } })).toBe(`${first}[x]`);
+  });
+
+  it('follows a claude started through command or env, or by a path in quotes', () => {
+    const shim = wslShimScript({ conversationId: ID, resume: 'never', model: null });
+    const first = `[--settings][/s.json][--session-id][${ID}]`;
+    expect(run(shim, 'command claude x')).toBe(`${first}[x]`);
+    expect(run(shim, 'env claude x')).toBe(`${first}[x]`);
+    const says = (dir: string): void => {
+      mkdirSync(join(dir, 'my tools'));
+      writeFileSync(join(dir, 'my tools', 'claude'), OWN);
+      chmodSync(join(dir, 'my tools', 'claude'), 0o755);
+    };
+    expect(run(shim, 'env FOO=1 "$HOME/my tools/claude" x', says)).toBe(`own:1${first}[x]`);
+  });
+
+  it('keeps the variables an alias sets in front of the program it names', () => {
+    const shim = wslShimScript({ conversationId: ID, resume: 'never', model: null });
+    const setup = (dir: string): void => {
+      mkdirSync(join(dir, 'opt'));
+      writeFileSync(join(dir, 'opt', 'claude'), OWN);
+      chmodSync(join(dir, 'opt', 'claude'), 0o755);
+      writeFileSync(join(dir, 'rc.sh'), "alias claude='FOO=1 BAR=2 ./opt/claude --mine'\n");
+    };
+    const out = run(shim, 'claude x; echo "[${FOO:-}]"', setup, { options: ['-i'], env: { ENV: './rc.sh' } });
+    expect(out).toBe(`own:1[--settings][/s.json][--session-id][${ID}][--mine][x]\n[]`);
   });
 
   it('follows a claude started through exec, which replaces the shell as asked', () => {

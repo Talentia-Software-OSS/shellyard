@@ -368,8 +368,9 @@ gear in the header): it saves the launchers you made or changed, their order and
 images (embedded in the file) to `shellyard-launchers-<date>.json`. **Import launchers…** on the other computer reads that file. It
 adds the launchers that are not there yet and keeps those that are, unless you tick the box to
 replace them. Imported launchers come after yours. Launchers run the commands written in them, so
-import only files you trust. The file holds the environment values of your launchers as they are
-written: keep it as you would keep a key or a token one of them holds.
+import only files you trust. The environment variables of a launcher are not
+exported, since keys and tokens are kept there: set them again on the other computer. A launcher
+replaced by an import keeps the ones it has.
 
 ### WSL
 
@@ -389,10 +390,10 @@ settings; the hooks then run the Windows Node through WSL interop, so they reach
 - The command run inside must be `claude` itself, a POSIX shell given a `-c` string (`bash`, `sh`,
   `zsh`), or nothing, in which case Claude Code is started in the distribution. Anything else is
   refused with a message.
-- In that `-c` string Claude Code may be started as `claude`, by its path (`~/.local/bin/claude`)
-  or through `exec`, and a `claude` alias of your shell profile keeps working. Started in a way
-  ShellYard cannot see in the string (`command claude`, `env X=1 claude`, a quoted path, a script
-  of yours that runs it), Claude Code runs but is not followed.
+- In that `-c` string Claude Code may be started as `claude`, by its path (`~/.local/bin/claude`,
+  quoted or not), or through `exec`, `command` or `env X=1`, and a `claude` alias of your shell
+  profile keeps working. Started from a script of yours that the string runs, Claude Code runs
+  but is not followed: Claude Code takes ShellYard's settings from its command line only.
 - Your own Linux Claude Code status line is not shown in these sessions.
 - Claude's question about trusting the folder appears as usual.
 - Conversations held in WSL are listed in **Conversations**, and resumed in their distribution,
@@ -511,8 +512,12 @@ History is kept for 90 days in `usage.json`.
 
 When a Fable model was used in the last 30 days, the Usage view also has a **Fable** panel: Fable's
 estimated cost for the chosen period, its share of the cost and of the tokens, and the Fable models
-used. On Claude plans Fable has a weekly limit of its own; a dial for it appears only if Claude Code
-reports that limit to ShellYard, which its status line does not do today. The header is unchanged.
+used. A dial for a Fable limit appears only while Claude Code reports one to ShellYard, which its
+status line does not do today; without one, the panel says nothing of a limit. The header is unchanged.
+
+When Claude Code ran both on Windows and inside WSL in the last 30 days, the tables get a switch,
+**All / Windows / WSL**, each with its cost for the period; with only one of the two there is
+nothing to choose and the switch is not shown.
 
 The Usage view also shows **Your flow today**: how long Claude Code sessions were blocked on you,
 how fast you answered (the median), how many sessions worked at once, and how many requests the

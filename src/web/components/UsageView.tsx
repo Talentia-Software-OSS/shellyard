@@ -4,6 +4,7 @@ import { fableShare, isFable, shareLabel } from '../fable.js';
 import { formatTokens, formatUsd, limitDisplay, zoneOf, type LimitDisplay } from '../gauges.js';
 import { modelLabel } from '../session-text.js';
 import { useStore } from '../store.js';
+import { breakdownFor, hasBothPlaces, type Where } from '../usage-where.js';
 import { useNow } from './Cluster.js';
 import { Dial } from './Dial.js';
 import { FlowCards } from './FlowCards.js';
@@ -14,6 +15,12 @@ const PERIODS: Array<{ key: PeriodKey; label: string }> = [
   { key: 'today', label: 'Today' },
   { key: 'week', label: '7 days' },
   { key: 'month', label: '30 days' },
+];
+/** Where Claude Code ran. WSL exists on Windows only, so the machine itself is Windows there. */
+const PLACES: Array<{ key: Where; label: string }> = [
+  { key: 'all', label: 'All' },
+  { key: 'host', label: 'Windows' },
+  { key: 'wsl', label: 'WSL' },
 ];
 
 function limitNote(d: LimitDisplay): string {
@@ -77,8 +84,11 @@ function ShareMeter({ label, share }: { label: string; share: number }): React.J
  * can run out of it while the all-models limit still looks comfortable. Only here, never in the
  * top bar, which keeps to the two limits every session is held to.
  */
-function FablePanel({ period, periodLabel, any, limit }: { period: UsagePeriod; periodLabel: string; any: boolean; limit: LimitDisplay | null }): React.JSX.Element | null {
-  // Nothing to say: no Fable use in the last 30 days and no limit reading. Say nothing.
+function FablePanel({ period, periodLabel, any, limit: reading }: { period: UsagePeriod; periodLabel: string; any: boolean; limit: LimitDisplay | null }): React.JSX.Element | null {
+  // A limit is shown, and spoken of, only while Claude Code reports one: without a reading in
+  // force there is no Fable limit to show, not an empty dial.
+  const limit = reading?.state === 'ok' ? reading : null;
+  // Nothing to say: no Fable use in the last 30 days and no limit. Say nothing.
   if (!any && !limit) return null;
   const share = fableShare(period);
   return (
@@ -87,12 +97,12 @@ function FablePanel({ period, periodLabel, any, limit }: { period: UsagePeriod; 
         <h2 id="fable-title" className="section-name">
           Fable
         </h2>
-        <span className="hint">a weekly limit of its own on Claude plans · {periodLabel.toLowerCase()}</span>
+        <span className="hint">{limit ? `a weekly limit of its own · ${periodLabel.toLowerCase()}` : periodLabel.toLowerCase()}</span>
       </header>
       <div className={limit ? 'fable-body with-limit' : 'fable-body'}>
         {limit && (
           <figure className="fable-limit">
-            <Dial size={150} pct={limit.pct} dead={limit.state !== 'ok'} zone={zoneOf(limit.pct)} label="Fable weekly" valueText={limit.state === 'ok' ? `${limit.pct}%` : 'no data'} />
+            <Dial size={150} pct={limit.pct} zone={zoneOf(limit.pct)} label="Fable weekly" valueText={`${limit.pct}%`} />
             <figcaption>{limitNote(limit)}</figcaption>
           </figure>
         )}
@@ -139,6 +149,13 @@ export function UsageView(): React.JSX.Element {
   const seven = limitDisplay(u.limits.sevenDay, u.limits.readAt, now);
   const p: UsagePeriod = u[period];
   const periodLabel = PERIODS.find((x) => x.key === period)?.label ?? '';
+  // Offered only when both Windows and WSL have something in the last 30 days; with one alone
+  // there is nothing to choose between, and the tables show everything.
+  const [chosen, setWhere] = useState<Where>('all');
+  const places = hasBothPlaces(u.month);
+  const where: Where = places ? chosen : 'all';
+  const shown = breakdownFor(p, where);
+  const placeLabel = PLACES.find((x) => x.key === where)?.label ?? '';
 
   return (
     <div className="usage">
@@ -177,15 +194,31 @@ export function UsageView(): React.JSX.Element {
 
         <FablePanel period={p} periodLabel={periodLabel} any={u.month.byModel.some(isFable)} limit={u.limits.fable ? limitDisplay(u.limits.fable, u.limits.readAt, now) : null} />
 
-        {p.byModel.length === 0 ? (
+        {places && (
+          <div className="usage-places">
+            <span className="usage-places-label" id="usage-places-label">
+              Claude Code running in
+            </span>
+            <div className="segmented with-amounts" role="group" aria-labelledby="usage-places-label">
+              {PLACES.map((x) => (
+                <button key={x.key} type="button" className={x.key === where ? 'active' : undefined} aria-pressed={x.key === where} onClick={() => setWhere(x.key)}>
+                  {x.label} <span className="segmented-amount">{formatUsd(breakdownFor(p, x.key).costUsd)}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {shown.byModel.length === 0 ? (
           <p className="empty">
-            Nothing recorded for this period. Costs are read from the conversations Claude Code saves on this machine; on the first start
-            that reading takes a moment.
+            {where === 'all'
+              ? 'Nothing recorded for this period. Costs are read from the conversations Claude Code saves on this machine; on the first start that reading takes a moment.'
+              : `Nothing recorded for ${placeLabel} in this period.`}
           </p>
         ) : (
           <div className="usage-tables">
-            <Table caption="By model (cost goes to the model in use when it was reported)" lines={p.byModel} tokens />
-            <Table caption="By area" lines={p.byStory} tokens={false} />
+            <Table caption="By model (cost goes to the model in use when it was reported)" lines={shown.byModel} tokens />
+            <Table caption="By area" lines={shown.byStory} tokens={false} />
           </div>
         )}
       </section>

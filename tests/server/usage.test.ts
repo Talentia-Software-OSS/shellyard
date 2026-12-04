@@ -115,6 +115,29 @@ describe('UsageStore', () => {
     });
   });
 
+  it('keeps apart what Claude Code inside WSL spent, as a part of the whole, across a restart', () => {
+    store.record('win', payload({ costUsd: 2, tokensIn: 200, tokensOut: 20 }), noStory);
+    store.record('lin', payload({ costUsd: 0.5, tokensIn: 50, tokensOut: 5 }), { storyId: 'st', storyName: 'Payroll', wsl: true });
+    store.record('lin', payload({ costUsd: 0.75, tokensIn: 80, tokensOut: 8, modelId: 'claude-haiku', modelName: 'Haiku' }), { storyId: 'st', storyName: 'Payroll', wsl: true });
+    const check = (u: ReturnType<UsageStore['summary']>): void => {
+      expect(u.today.costUsd).toBeCloseTo(2.75);
+      expect(u.today.wsl!.costUsd).toBeCloseTo(0.75);
+      expect(u.today.wsl!.byModel).toEqual([
+        { key: 'claude-opus', label: 'Opus', tokensIn: 50, tokensOut: 5, costUsd: 0.5 },
+        { key: 'claude-haiku', label: 'Haiku', tokensIn: 30, tokensOut: 3, costUsd: 0.25 },
+      ]);
+      expect(u.today.wsl!.byStory).toEqual([{ key: 'st', label: 'Payroll', tokensIn: 80, tokensOut: 8, costUsd: 0.75 }]);
+    };
+    check(store.summary());
+    store.flush();
+    check(make().summary());
+  });
+
+  it('says nothing of WSL when nothing ran there', () => {
+    store.record('win', payload({ costUsd: 2 }), noStory);
+    expect(store.summary().today).not.toHaveProperty('wsl');
+  });
+
   it('turns a session’s running totals into amounts, counting each increase once', () => {
     store.record('s1', payload({ costUsd: 1, tokensIn: 100, tokensOut: 10 }), noStory);
     store.record('s1', payload({ costUsd: 1, tokensIn: 100, tokensOut: 10 }), noStory);

@@ -54,6 +54,16 @@ describe('exportLaunchers', () => {
     });
   });
 
+  it('leaves the environment of every launcher out: keys and tokens are kept there', () => {
+    const a = launcher('a', { env: { API_KEY: 'secret', REGION: 'eu' } });
+    const config = configWith([a]);
+    const out = exportLaunchers(config, ['a']);
+    expect(out.launchers).toEqual([{ ...a, env: {} }]);
+    expect(JSON.stringify(out)).not.toContain('secret');
+    // The launcher itself keeps its own.
+    expect(config.profiles[0]!.env).toEqual({ API_KEY: 'secret', REGION: 'eu' });
+  });
+
   it('leaves out an image that is no longer there', () => {
     const a = launcher('a', { background: { color: null, image: 'deadbeef.png', veil: 0.4 } });
     expect(exportLaunchers(configWith([a]), ['a']).images).toEqual({});
@@ -79,6 +89,15 @@ describe('importLaunchers', () => {
       ['a', 'There'],
       ['z', 'Z'],
       ['b', 'B'],
+    ]);
+  });
+
+  it('takes no environment from a file, and keeps the one a replaced launcher has here', () => {
+    const config = configWith([launcher('a', { env: { TOKEN: 'mine' } })]);
+    importLaunchers(config, doc([launcher('a', { name: 'There', env: { TOKEN: 'theirs', EXTRA: 'x' } }), launcher('b', { env: { TOKEN: 'theirs' } })]), 'replace');
+    expect(config.profiles.map((p) => [p.id, p.name, p.env])).toEqual([
+      ['a', 'There', { TOKEN: 'mine' }],
+      ['b', 'B', {}],
     ]);
   });
 
@@ -149,7 +168,7 @@ describe('importLaunchers', () => {
     expect(result).toEqual({ added: 1, replaced: 0, skipped: 0, invalid: 4 });
     const [a] = config.profiles;
     expect(a).not.toHaveProperty('secret');
-    expect(a).toMatchObject({ id: 'a', name: 'A', kind: 'shell', args: [], env: { OK: '1' }, background: null });
+    expect(a).toMatchObject({ id: 'a', name: 'A', kind: 'shell', args: [], env: {}, background: null });
   });
 
   it('stores the embedded images under new names and points the launchers at them', () => {

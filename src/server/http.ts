@@ -461,6 +461,7 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
         storyName: story?.name ?? null,
         resumed: session.resumed,
         conversationId: manager.conversationOf(id),
+        wsl: isWslCommand(session.command),
       });
       deps.usage.learnModelName(payload.modelId, payload.modelName);
       // A session a schedule opened is new, never resumed: its running total is the run's cost.

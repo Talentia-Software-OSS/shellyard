@@ -70,6 +70,8 @@ const programName = (word: string): string => basename(word.replace(/\\/g, '/'))
 
 /** A program named by its path whose name is claude, written without quoting. */
 const CLAUDE_PATH = /^[A-Za-z0-9_.~${}/-]*\/claude$/;
+/** The same in quotes, as one word: "$HOME/my tools/claude". */
+const QUOTED_CLAUDE_PATH = /^("[^"\\]*\/claude"|'[^']*\/claude')$/;
 const PLAIN_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_.~${}/:,@%+-]*$/;
 /** Words after which a command still follows. */
 const LEADING_WORDS = new Set(['{', '!', 'if', 'then', 'elif', 'else', 'while', 'until', 'do']);
@@ -79,14 +81,19 @@ const LEADING_WORDS = new Set(['{', '!', 'if', 'then', 'elif', 'else', 'while', 
  * function led back to it: the program named by its path (`~/.local/bin/claude`,
  * `cd x && ./bin/claude`), which becomes `shellyard_at run <path>` in place, so the path
  * is read where and as it was; and `exec claude`, since exec runs no function, which becomes
- * `shellyard_at exec claude` (the shim does the exec). Only words in the place of a command
+ * `shellyard_at exec claude` (the shim does the exec). `command claude` and `env X=1 claude` run
+ * no function either, and are led there the same way, the variables kept in front. Only words in the place of a command
  * are touched, and a string holding what this does not read (a command substitution, a here
  * document, a comment, an open quote, a case) is returned as it is.
  */
 export function claudeByPath(line: string): string {
   let out = '';
   let command = true;
-  let execAt = -1;
+  // exec, command or env met where a command starts: where it stands, in case claude follows.
+  let leadAt = -1;
+  let how: 'exec' | 'run' = 'run';
+  let viaEnv = false;
+  let envWords = '';
   let i = 0;
   while (i < line.length) {
     const c = line[i]!;
@@ -100,7 +107,8 @@ export function claudeByPath(line: string): string {
       i++;
       // After ")" comes the rest of a command, and after ">&" the place the output goes to.
       command = c !== ')' && !(c === '&' && /[<>]$/.test(out.slice(0, -1)));
-      execAt = -1;
+      leadAt = -1;
+      viaEnv = false;
       continue;
     }
     if (c === '#') return line;
@@ -127,25 +135,34 @@ export function claudeByPath(line: string): string {
     i = Math.min(j, line.length);
     // The patterns of a case stand where commands do: not read here.
     if (command && word === 'case') return line;
-    if (!command || !plain) {
-      out += word;
+    const quotedPath = QUOTED_CLAUDE_PATH.test(word);
+    const over = (): void => {
       command = false;
-      execAt = -1;
-    } else if (execAt < 0 && word === 'exec') {
-      execAt = out.length;
+      leadAt = -1;
+      viaEnv = false;
+    };
+    if (!command) out += word;
+    else if (!plain && !quotedPath) {
       out += word;
-    } else if (execAt < 0 && (LEADING_WORDS.has(word) || PLAIN_ASSIGNMENT.test(word))) {
+      over();
+    } else if (plain && leadAt < 0 && (word === 'exec' || word === 'command' || word === 'env')) {
+      // Kept as written unless claude is what it starts.
+      leadAt = out.length;
+      how = word === 'exec' ? 'exec' : 'run';
+      viaEnv = word === 'env';
+      envWords = '';
       out += word;
-    } else if (CLAUDE_PATH.test(word) || (word === 'claude' && execAt >= 0)) {
-      const how = execAt >= 0 ? 'exec' : 'run';
-      if (execAt >= 0) out = out.slice(0, execAt);
-      out += `shellyard_at ${how} ${word}`;
-      command = false;
-      execAt = -1;
+    } else if (plain && (leadAt < 0 || viaEnv) && PLAIN_ASSIGNMENT.test(word)) {
+      if (viaEnv) envWords += `${word} `;
+      out += word;
+    } else if (plain && leadAt < 0 && LEADING_WORDS.has(word)) out += word;
+    else if (quotedPath || CLAUDE_PATH.test(word) || (word === 'claude' && leadAt >= 0)) {
+      if (leadAt >= 0) out = out.slice(0, leadAt) + (viaEnv ? envWords : '');
+      out += `shellyard_at ${leadAt >= 0 ? how : 'run'} ${word}`;
+      over();
     } else {
       out += word;
-      command = false;
-      execAt = -1;
+      over();
     }
   }
   return out;
@@ -276,10 +293,22 @@ export function wslShimScript(i: WslShimInput): string {
     // to the function too. A path that is no program leaves the alias as it was.
     'if [ -n "$shellyard_alias" ]; then',
     `  eval "shellyard_alias=\${shellyard_alias#*=}"`,
-    `  shellyard_word=\${shellyard_alias%%[[:space:]]*}`,
+    // Variables set in front of the program (FOO=1 /opt/claude/bin/claude) stay in front.
+    '  shellyard_lead=',
+    '  shellyard_rest=$shellyard_alias',
+    '  while :; do',
+    `    shellyard_word=\${shellyard_rest%%[[:space:]]*}`,
+    '    case "$shellyard_word" in',
+    '      [A-Za-z_]*=*)',
+    '        [ "$shellyard_word" != "$shellyard_rest" ] || break',
+    '        shellyard_lead="$shellyard_lead$shellyard_word "',
+    `        shellyard_rest=\${shellyard_rest#"$shellyard_word"}`,
+    `        shellyard_rest=\${shellyard_rest#"\${shellyard_rest%%[![:space:]]*}"} ;;`,
+    '      *) break ;;',
+    '    esac',
+    '  done',
     '  shellyard_bin=',
     '  case "$shellyard_word" in',
-    '    *=*) ;;',
     '    */*) shellyard_bin=$(eval "printf %s $shellyard_word" 2>/dev/null) || shellyard_bin= ;;',
     '  esac',
     '  if [ -n "$shellyard_bin" ] && [ -x "$shellyard_bin" ] && [ ! -d "$shellyard_bin" ]; then',
@@ -288,11 +317,11 @@ export function wslShimScript(i: WslShimInput): string {
     '      *[!A-Za-z0-9_./-]*) ;;',
     `      *) if (eval "$shellyard_bin() { :; }") 2>/dev/null; then eval "$shellyard_bin() { shellyard_claude \\"\\$@\\"; }"; fi ;;`,
     '    esac',
-    `    shellyard_alias="claude\${shellyard_alias#"$shellyard_word"}"`,
+    `    shellyard_alias="\${shellyard_lead}claude\${shellyard_rest#"$shellyard_word"}"`,
     '  fi',
     `  [ "$shellyard_alias" = claude ] || alias claude="$shellyard_alias"`,
     'fi',
-    'unset shellyard_alias shellyard_word shellyard_bin',
+    'unset shellyard_alias shellyard_word shellyard_bin shellyard_lead shellyard_rest',
     '',
   ].join('\n');
 }
