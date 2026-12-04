@@ -42,13 +42,13 @@ describe('wslClaudeArgs', () => {
   });
 
   it('leads a claude started by its path, or through exec, back to the shim', () => {
-    const to = (path: string): string => `SHELLYARD_CLAUDE_BIN=${path} shellyard_claude`;
+    const to = (path: string): string => `shellyard_at run ${path}`;
     expect(claudeByPath('~/.local/bin/claude')).toBe(to('~/.local/bin/claude'));
     expect(claudeByPath('cd x && /opt/c/claude --foo')).toBe(`cd x && ${to('/opt/c/claude')} --foo`);
     expect(claudeByPath('D=/opt; FOO=1 $D/claude; ${D}/claude|cat')).toBe(`D=/opt; FOO=1 ${to('$D/claude')}; ${to('${D}/claude')}|cat`);
     expect(claudeByPath('if true; then ./claude; fi\n(./bin/claude)')).toBe(`if true; then ${to('./claude')}; fi\n(${to('./bin/claude')})`);
-    expect(claudeByPath('exec claude -c')).toBe(`SHELLYARD_EXEC=1 ${to('claude')} -c`);
-    expect(claudeByPath('cd x && exec  ~/bin/claude')).toBe(`cd x && SHELLYARD_EXEC=1 ${to('~/bin/claude')}`);
+    expect(claudeByPath('exec claude -c')).toBe('shellyard_at exec claude -c');
+    expect(claudeByPath('cd x && exec  ~/bin/claude')).toBe('cd x && shellyard_at exec ~/bin/claude');
     expect(wslClaudeArgs(['--', 'bash', '-lic', '~/.local/bin/claude'])).toEqual({ args: ['--', 'bash', '-lic', `${SOURCE}${to('~/.local/bin/claude')}`] });
   });
 
@@ -83,7 +83,7 @@ describe('wslClaudeArgs', () => {
       expect(claudeByPath(line), line).toBe(line);
     }
     // A quoted word before it does not hide the command that follows.
-    expect(claudeByPath("cd 'a b' && /x/claude")).toBe("cd 'a b' && SHELLYARD_CLAUDE_BIN=/x/claude shellyard_claude");
+    expect(claudeByPath("cd 'a b' && /x/claude")).toBe("cd 'a b' && shellyard_at run /x/claude");
   });
 
   it('starts Claude Code in the distribution when the launcher names no command', () => {

@@ -77,9 +77,9 @@ const LEADING_WORDS = new Set(['{', '!', 'if', 'then', 'elif', 'else', 'while', 
 /**
  * The `-c` string of a shell with the two ways of starting Claude Code that pass by the shim's
  * function led back to it: the program named by its path (`~/.local/bin/claude`,
- * `cd x && ./bin/claude`), which becomes `SHELLYARD_CLAUDE_BIN=<path> shellyard_claude` in place,
- * so the path is read where and as it was; and `exec claude`, since exec runs no function, which
- * gets `SHELLYARD_EXEC=1` in front the same way (the function does the exec). Only words in the place of a command
+ * `cd x && ./bin/claude`), which becomes `shellyard_at run <path>` in place, so the path
+ * is read where and as it was; and `exec claude`, since exec runs no function, which becomes
+ * `shellyard_at exec claude` (the shim does the exec). Only words in the place of a command
  * are touched, and a string holding what this does not read (a command substitution, a here
  * document, a comment, an open quote, a case) is returned as it is.
  */
@@ -137,8 +137,9 @@ export function claudeByPath(line: string): string {
     } else if (execAt < 0 && (LEADING_WORDS.has(word) || PLAIN_ASSIGNMENT.test(word))) {
       out += word;
     } else if (CLAUDE_PATH.test(word) || (word === 'claude' && execAt >= 0)) {
-      if (execAt >= 0) out = `${out.slice(0, execAt)}SHELLYARD_EXEC=1 `;
-      out += `SHELLYARD_CLAUDE_BIN=${word} shellyard_claude`;
+      const how = execAt >= 0 ? 'exec' : 'run';
+      if (execAt >= 0) out = out.slice(0, execAt);
+      out += `shellyard_at ${how} ${word}`;
       command = false;
       execAt = -1;
     } else {
@@ -231,7 +232,7 @@ export function wslShimScript(i: WslShimInput): string {
     'shellyard_alias=$(alias claude 2>/dev/null) || shellyard_alias=',
     'unalias claude 2>/dev/null || :',
     // The one place Claude Code is started from. "exec claude" in the launcher's line reaches it
-    // with SHELLYARD_EXEC set (see claudeByPath): exec runs no function, so it is done here.
+    // with SHELLYARD_EXEC set (see shellyard_at): exec runs no function, so it is done here.
     'shellyard_run() {',
     '  if [ -n "${SHELLYARD_EXEC:-}" ]; then unset -f claude "${SHELLYARD_CLAUDE_BIN:-claude}" 2>/dev/null || :; exec "${SHELLYARD_CLAUDE_BIN:-claude}" --settings "$SHELLYARD_CLAUDE_SETTINGS" "$@"; fi',
     '  command "${SHELLYARD_CLAUDE_BIN:-claude}" --settings "$SHELLYARD_CLAUDE_SETTINGS" "$@"',
@@ -250,6 +251,20 @@ export function wslShimScript(i: WslShimInput): string {
     // The name the user types. The launcher's line is led to the name above where it starts the
     // program by its path or through exec: no alias of the user's applies to those.
     'claude() { shellyard_claude "$@"; }',
+    // Where the launcher's line led a claude started by its path, or through exec (see
+    // claudeByPath). The program counts for that one start, set and put back by hand: a shell
+    // may keep what is assigned in front of a function (bash as sh does).
+    'shellyard_at() {',
+    '  shellyard_was=${SHELLYARD_CLAUDE_BIN:-}',
+    '  if [ "$1" = exec ]; then SHELLYARD_EXEC=1; fi',
+    '  SHELLYARD_CLAUDE_BIN=$2',
+    '  shift 2',
+    '  shellyard_claude "$@"',
+    '  set -- "$?"',
+    '  SHELLYARD_CLAUDE_BIN=$shellyard_was',
+    '  unset SHELLYARD_EXEC shellyard_was',
+    '  return "$1"',
+    '}',
     // The launcher's own line stands on a line after the one reading this file, so a shell that
     // reads a `-c` string line by line (bash, dash) reads it with the aliases as left here; one
     // that reads the string whole has put the alias in place already. Either way the alias is
