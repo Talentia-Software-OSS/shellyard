@@ -6,6 +6,7 @@ import '@xterm/xterm/css/xterm.css';
 import { useEffect, useRef, useState } from 'react';
 import type { TerminalBackground, TerminalFont } from '../../shared/types.js';
 import { backgroundUrl } from '../api.js';
+import { browserPlatform, clearAfterCopy, copyText, imagePasteKeys, inDesktopApp } from '../clipboard-keys.js';
 import { getSocket, getState, onThemeChange } from '../store.js';
 import { hostStyle, terminalFont, terminalLook } from '../terminal-look.js';
 import { HIGHLIGHT_LIMIT, isSearchKey, isValidPattern, searchCountText } from '../terminal-search.js';
@@ -294,8 +295,31 @@ export function TerminalView(props: {
 
     const input = term.onData((data) => socket.send({ t: 'input', id: sessionId, data }));
 
+    // An image alone on the clipboard pastes as nothing. Claude Code pastes it itself on its
+    // image-paste key, from the clipboard of the machine it runs on, so on that machine the key
+    // is sent instead, as if typed. Taken before the terminal's own paste listeners see it.
+    const onPaste = (e: ClipboardEvent): void => {
+      const keys = imagePasteKeys({
+        kind: getState().sessions.find((s) => s.id === sessionId)?.kind,
+        // A picture comes as a file: its type is on the items, `types` only says "Files".
+        types: [...Array.from(e.clipboardData?.types ?? []), ...Array.from(e.clipboardData?.items ?? [], (i) => i.type)],
+        hostname: location.hostname,
+        isElectron: inDesktopApp(),
+        platform: browserPlatform(),
+      });
+      if (keys === null) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      term.input(keys, true);
+    };
+    el.addEventListener('paste', onPaste, true);
+
     // Ctrl+C copies when there is a selection (otherwise it interrupts, as in any terminal),
     // and Ctrl+V is left to the browser so that its paste event reaches the terminal.
+    // The copy is the browser's own: returning false without preventing the key lets it fire its
+    // copy event, which the terminal answers with the selected text. That works on any page,
+    // where navigator.clipboard is absent over plain http on a LAN address; writing it there
+    // too would only copy the same text twice. The selection is cleared once the copy is done.
     // Ctrl+Shift+F (Cmd+F on a Mac) opens the search instead of reaching the program.
     term.attachCustomKeyEventHandler((e) => {
       if (e.type === 'keydown' && isSearchKey(e)) {
@@ -306,8 +330,7 @@ export function TerminalView(props: {
       if (e.type !== 'keydown' || !e.ctrlKey || e.altKey) return true;
       const key = e.key.toLowerCase();
       if (key === 'c' && term.hasSelection()) {
-        void navigator.clipboard?.writeText(term.getSelection());
-        term.clearSelection();
+        clearAfterCopy(term.textarea, () => term.clearSelection());
         return false;
       }
       if (key === 'v') return false;
@@ -361,6 +384,7 @@ export function TerminalView(props: {
       document.removeEventListener('visibilitychange', onVisible);
       el.removeEventListener('focusin', onFocusIn);
       el.removeEventListener('focusout', onFocusOut);
+      el.removeEventListener('paste', onPaste, true);
       offTouch();
       el.removeEventListener('compositionstart', onCompositionStart);
       el.removeEventListener('compositionend', onCompositionEnd);
@@ -384,8 +408,20 @@ export function TerminalView(props: {
     const term = terminal.current;
     if (!term) return;
     // ^C with text selected copies it, as Ctrl+C on a keyboard does (see the key handler).
+    // There is no key press here for the browser's copy to ride on: the clipboard API is used,
+    // or, on a page without it, the copy command with the terminal focused, which fires the copy
+    // event the terminal fills from its selection. The selection goes after either.
     if (name === 'ctrl-c' && term.hasSelection()) {
-      void navigator.clipboard?.writeText(term.getSelection());
+      copyText(term.getSelection(), () => {
+        const textarea = term.textarea;
+        if (!textarea) return false;
+        textarea.focus();
+        try {
+          return document.execCommand('copy');
+        } catch {
+          return false;
+        }
+      });
       term.clearSelection();
       return;
     }

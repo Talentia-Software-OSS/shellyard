@@ -1,0 +1,82 @@
+import type { SessionKind } from '../shared/types.js';
+
+/** Claude Code's image-paste key on Windows (native and WSL alike): Alt+V. */
+export const ALT_V = '\x1bv';
+/** Claude Code's image-paste key on macOS and Linux: Ctrl+V. */
+export const CTRL_V = '\x16';
+
+/**
+ * Whether the page runs on the machine the server runs on. Claude Code pastes an image from
+ * the clipboard of its own machine, never from the browser's, so the key only helps when the
+ * two are the same machine: the desktop app, or a browser on a loopback address.
+ */
+export function onServerMachine(hostname: string, isElectron: boolean): boolean {
+  if (isElectron) return true;
+  const host = hostname.toLowerCase();
+  return host === 'localhost' || host.endsWith('.localhost') || host === '127.0.0.1' || host === '[::1]' || host === '::1';
+}
+
+/**
+ * What to send in place of a paste, or null to leave the paste as it is.
+ *
+ * With only an image on the clipboard the browser's paste carries no text, and the terminal
+ * sends an empty paste that does nothing. A Claude session can paste the image itself when it
+ * receives its image-paste key, which differs by platform. Text on the clipboard (even next to
+ * an image, as some apps copy both) is pasted as text. A copy of files in Explorer shows as a
+ * bare 'Files' type with no image type, and is left alone.
+ */
+export function imagePasteKeys(o: { kind: SessionKind | undefined; types: readonly string[]; hostname: string; isElectron: boolean; platform: string }): string | null {
+  if (o.kind !== 'claude') return null;
+  if (o.types.includes('text/plain')) return null;
+  if (!o.types.some((t) => t.toLowerCase().startsWith('image/'))) return null;
+  if (!onServerMachine(o.hostname, o.isElectron)) return null;
+  return /^Win/i.test(o.platform) ? ALT_V : CTRL_V;
+}
+
+/** The browser's platform name ("Windows", "Win32", "macOS", "MacIntel", "Linux x86_64"...). */
+export function browserPlatform(nav: Navigator = navigator): string {
+  const data = (nav as Navigator & { userAgentData?: { platform?: string } }).userAgentData;
+  return data?.platform || nav.platform || '';
+}
+
+/** Whether the page is inside the desktop app, which exposes its bridge (see desktop/preload.cjs). */
+export function inDesktopApp(w: Window & { shellyardDesktop?: unknown } = window): boolean {
+  return !!w.shellyardDesktop || w.navigator.userAgent.includes('Electron');
+}
+
+/**
+ * Runs `clear` once the browser's own copy has happened. Clearing the selection right away,
+ * in the key handler, loses the copy: the copy event comes after the keydown, and the terminal
+ * fills the clipboard from its selection then. The copy event is dispatched as part of the
+ * key press, before a timer set in the key handler runs, so the timer clears after it; it also
+ * clears when no copy event comes at all. The listener is only a second guarantee, in case a
+ * browser dispatches the copy later.
+ */
+export function clearAfterCopy(target: EventTarget | undefined, clear: () => void, schedule: (fn: () => void) => void = (fn) => setTimeout(fn, 0)): void {
+  let done = false;
+  const once = (): void => {
+    if (done) return;
+    done = true;
+    target?.removeEventListener('copy', onCopy);
+    clear();
+  };
+  // Later than the terminal's own copy listener, which needs the selection still there.
+  const onCopy = (): void => schedule(once);
+  target?.addEventListener('copy', onCopy);
+  schedule(once);
+}
+
+/**
+ * Copies text without a key press to ride on (the ^C button of a touch screen). The clipboard
+ * API needs a secure page (https or localhost); over plain http on a LAN address it is absent,
+ * and the old copy command is used instead: with the terminal focused it fires a copy event,
+ * which the terminal answers with its selection. Returns whether a copy was attempted.
+ */
+export function copyText(text: string, fallback: () => boolean, clipboard: Clipboard | null | undefined = navigator.clipboard): boolean {
+  if (clipboard?.writeText) {
+    // A refusal comes too late for the copy command, which only works during the click itself.
+    clipboard.writeText(text).catch(() => undefined);
+    return true;
+  }
+  return fallback();
+}
