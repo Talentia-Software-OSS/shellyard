@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import type { Conversation } from '../shared/types.js';
-import { listConversations } from './conversations.js';
+import { findConversation, listConversations } from './conversations.js';
 import { parseWslList, systemProgram } from './shells.js';
 
 // The conversations of Claude Code run inside WSL. Their transcripts are in Linux, in the home of
@@ -53,6 +53,7 @@ export class WslConversations {
       now: () => number;
       running?: () => Promise<string[]>;
       list?: (dir: string) => Conversation[];
+      find?: (id: string, dir: string) => Conversation | null;
     },
   ) {
     try {
@@ -104,8 +105,18 @@ export class WslConversations {
     return out;
   }
 
-  /** A conversation the list showed, to be continued in its distribution. */
+  /**
+   * A conversation to continue in its distribution: one the list showed, else looked for in the
+   * folders learned (a page left open across a restart of the server). Asked only when the user
+   * continues a conversation that is not on Windows, so starting a stopped distribution is fine.
+   */
   find(id: string): Conversation | null {
-    return this.seen.get(id.toLowerCase()) ?? null;
+    const shown = this.seen.get(id.toLowerCase());
+    if (shown) return shown;
+    for (const k of this.known) {
+      const found = (this.deps.find ?? findConversation)(id, uncPath(k.distro, k.dir));
+      if (found) return { ...found, wsl: k.distro };
+    }
+    return null;
   }
 }

@@ -1,0 +1,167 @@
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { projectsDirOf, uncPath, WslConversations } from '../../src/server/wsl-conversations.js';
+import type { Conversation } from '../../src/shared/types.js';
+import { FakeClock, useTempHome } from '../helpers.js';
+
+const ID_A = '11111111-2222-3333-4444-555555555555';
+const ID_B = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+
+const conversation = (id: string, cwd: string, updatedAt = 1): Conversation => ({ id, title: `about ${id.slice(0, 4)}`, cwd, updatedAt });
+
+describe('projectsDirOf', () => {
+  it('finds the projects folder above a transcript Claude Code named in Linux', () => {
+    expect(projectsDirOf(`/home/u/.claude/projects/-home-u-app/${ID_A}.jsonl`)).toBe('/home/u/.claude/projects');
+    // A subagent's transcript sits deeper, in the same projects folder.
+    expect(projectsDirOf(`/home/u/.claude/projects/-home-u-app/${ID_A}/subagents/agent-1.jsonl`)).toBe('/home/u/.claude/projects');
+    // A config folder of its own (CLAUDE_CONFIG_DIR) inside a folder also called projects.
+    expect(projectsDirOf(`/home/u/projects/.cfg/projects/p/${ID_A}.jsonl`)).toBe('/home/u/projects/.cfg/projects');
+  });
+
+  it('refuses what is not a Linux transcript path', () => {
+    expect(projectsDirOf(`C:\\Users\\u\\.claude\\projects\\p\\${ID_A}.jsonl`)).toBeNull();
+    expect(projectsDirOf('home/u/.claude/projects/p/x.jsonl')).toBeNull();
+    expect(projectsDirOf('/home/u/.claude/p/x.jsonl')).toBeNull();
+    expect(projectsDirOf('/projects/p/x.jsonl')).toBeNull();
+    expect(projectsDirOf('/home/u/.claude/projects/p/x\0.jsonl')).toBeNull();
+  });
+});
+
+describe('uncPath', () => {
+  it('turns a Linux folder of a distribution into the path Windows reaches it by', () => {
+    expect(uncPath('Ubuntu-22.04', '/home/u/.claude/projects')).toBe('\\\\wsl.localhost\\Ubuntu-22.04\\home\\u\\.claude\\projects');
+  });
+});
+
+describe('WslConversations', () => {
+  const home = useTempHome();
+  const file = (): string => join(home.dir(), 'wsl-claude.json');
+
+  /** A store whose distributions and folders are the test's: nothing asks wsl.exe or reads Linux. */
+  const store = (o: { running?: string[]; folders?: Record<string, Conversation[]> } = {}) => {
+    const asked: string[] = [];
+    let runningCalls = 0;
+    const clock = new FakeClock();
+    const s = new WslConversations({
+      file: file(),
+      now: clock.now,
+      running: async () => {
+        runningCalls++;
+        return o.running ?? [];
+      },
+      list: (dir) => {
+        asked.push(dir);
+        return o.folders?.[dir] ?? [];
+      },
+      find: (id, dir) => o.folders?.[dir]?.find((c) => c.id.toLowerCase() === id.toLowerCase()) ?? null,
+    });
+    return { s, asked, clock, runningCalls: () => runningCalls };
+  };
+
+  const known = (): unknown => (JSON.parse(readFileSync(file(), 'utf8')) as { known: unknown }).known;
+
+  describe('learn', () => {
+    it('remembers a projects folder once per distribution, and keeps it in the file', () => {
+      const { s } = store();
+      s.learn('Ubuntu', `/home/u/.claude/projects/a/${ID_A}.jsonl`);
+      s.learn('Ubuntu', `/home/u/.claude/projects/b/${ID_B}.jsonl`);
+      // The same distribution named in another case is the same one.
+      s.learn('ubuntu', `/home/u/.claude/projects/a/${ID_A}.jsonl`);
+      s.learn('Debian', `/home/u/.claude/projects/a/${ID_A}.jsonl`);
+      expect(known()).toEqual([
+        { distro: 'Ubuntu', dir: '/home/u/.claude/projects' },
+        { distro: 'Debian', dir: '/home/u/.claude/projects' },
+      ]);
+    });
+
+    it('ignores a bad distribution name or a transcript path that is not a Linux one', () => {
+      const { s } = store();
+      s.learn('../evil', `/home/u/.claude/projects/a/${ID_A}.jsonl`);
+      s.learn('bad name', `/home/u/.claude/projects/a/${ID_A}.jsonl`);
+      s.learn('', `/home/u/.claude/projects/a/${ID_A}.jsonl`);
+      s.learn('x'.repeat(65), `/home/u/.claude/projects/a/${ID_A}.jsonl`);
+      s.learn('Ubuntu', `C:\\Users\\u\\.claude\\projects\\a\\${ID_A}.jsonl`);
+      s.learn('Ubuntu', 'relative/projects/a/x.jsonl');
+      expect(existsSync(file())).toBe(false);
+    });
+
+    it('is read back by the next instance, which leaves out entries that do not hold up', async () => {
+      store().s.learn('Ubuntu', `/home/u/.claude/projects/a/${ID_A}.jsonl`);
+      const linux = uncPath('Ubuntu', '/home/u/.claude/projects');
+      const next = store({ running: ['Ubuntu'], folders: { [linux]: [conversation(ID_A, '/home/u/a')] } });
+      expect((await next.s.list()).map((c) => c.id)).toEqual([ID_A]);
+
+      writeFileSync(
+        file(),
+        JSON.stringify({
+          known: [
+            { distro: 'Ubuntu', dir: '/home/u/.claude/projects' },
+            { distro: '..\\x', dir: '/home/u/.claude/projects' },
+            { distro: 'Ubuntu', dir: 'C:\\x\\projects' },
+            { distro: 'Ubuntu', dir: '/home/u/.claude' },
+            { distro: 7, dir: '/home/u/.claude/projects' },
+            null,
+          ],
+        }),
+      );
+      const filtered = store({ running: ['Ubuntu'] });
+      await filtered.s.list();
+      expect(filtered.asked).toEqual([linux]);
+    });
+
+    it('starts empty from a missing or broken file', async () => {
+      writeFileSync(file(), '{not json');
+      const { s, runningCalls } = store({ running: ['Ubuntu'] });
+      expect(await s.list()).toEqual([]);
+      // With nothing learned, WSL is not even asked what runs.
+      expect(runningCalls()).toBe(0);
+    });
+  });
+
+  describe('list and find', () => {
+    it('reads only the running distributions, tagging each conversation with its own', async () => {
+      const ubuntu = uncPath('Ubuntu', '/home/u/.claude/projects');
+      const debian = uncPath('Debian', '/home/d/.claude/projects');
+      const t = store({
+        running: ['ubuntu'],
+        folders: { [ubuntu]: [conversation(ID_A, '/home/u/app', 5)], [debian]: [conversation(ID_B, '/home/d/x', 9)] },
+      });
+      t.s.learn('Ubuntu', `/home/u/.claude/projects/p/${ID_A}.jsonl`);
+      t.s.learn('Debian', `/home/d/.claude/projects/p/${ID_B}.jsonl`);
+
+      const listed = await t.s.list();
+      expect(listed).toEqual([{ ...conversation(ID_A, '/home/u/app', 5), wsl: 'Ubuntu' }]);
+      // A stopped distribution is not touched: reading it would start it.
+      expect(t.asked).toEqual([ubuntu]);
+    });
+
+    it('asks which distributions run at most every ten seconds', async () => {
+      const t = store({ running: ['Ubuntu'] });
+      t.s.learn('Ubuntu', `/home/u/.claude/projects/p/${ID_A}.jsonl`);
+      await t.s.list();
+      await t.s.list();
+      expect(t.runningCalls()).toBe(1);
+      t.clock.advance(10_001);
+      await t.s.list();
+      expect(t.runningCalls()).toBe(2);
+    });
+
+    it('finds a conversation the list showed, whatever the case of its id, and nothing else', async () => {
+      const ubuntu = uncPath('Ubuntu', '/home/u/.claude/projects');
+      const t = store({ running: ['Ubuntu'], folders: { [ubuntu]: [conversation(ID_B, '/home/u/app')] } });
+      t.s.learn('Ubuntu', `/home/u/.claude/projects/p/${ID_B}.jsonl`);
+      await t.s.list();
+      expect(t.s.find(ID_B.toUpperCase())).toMatchObject({ id: ID_B, cwd: '/home/u/app', wsl: 'Ubuntu' });
+      expect(t.s.find(ID_A)).toBeNull();
+    });
+
+    it('looks in the folders learned for one no list showed: a page left open across a restart', () => {
+      const ubuntu = uncPath('Ubuntu', '/home/u/.claude/projects');
+      const t = store({ running: [], folders: { [ubuntu]: [conversation(ID_B, '/home/u/app')] } });
+      t.s.learn('Ubuntu', `/home/u/.claude/projects/p/${ID_B}.jsonl`);
+      expect(t.s.find(ID_B)).toMatchObject({ id: ID_B, cwd: '/home/u/app', wsl: 'Ubuntu' });
+      expect(t.s.find(ID_A)).toBeNull();
+    });
+  });
+});

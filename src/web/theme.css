@@ -5084,3 +5084,15 @@ button.worktree-chip[aria-expanded='true'] {
     transition: none;
   }
 }
+
+/* A conversation held in WSL: a chip naming the distribution, then its Linux folder. */
+.conversation-where {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.conversation-where .model {
+  flex: none;
+}
