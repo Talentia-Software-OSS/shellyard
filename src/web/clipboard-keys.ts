@@ -87,7 +87,24 @@ export function copyText(text: string, fallback: () => boolean, clipboard: Clipb
  * nothing is selected, with no menu; Shift opens the menu anyway. On macOS and Linux a menu
  * offers Copy and Paste (Terminal, GNOME Terminal...): the browser's own, or the app's.
  */
-export function rightClickAction(o: { platform: string; hasSelection: boolean; shiftKey: boolean }): 'copy' | 'paste' | 'menu' {
-  if (!/^Win/i.test(o.platform) || o.shiftKey) return 'menu';
-  return o.hasSelection ? 'copy' : 'paste';
+export function rightClickAction(o: {
+  platform: string;
+  hasSelection: boolean;
+  shiftKey: boolean;
+  /** The program in the terminal takes mouse clicks (vim, tmux...): the click is its own. */
+  programHasMouse?: boolean;
+  /** Whether the page has a way to paste; without one the menu is the only way left. */
+  canPaste?: boolean;
+}): 'copy' | 'paste' | 'menu' {
+  if (!/^Win/i.test(o.platform) || o.shiftKey || o.programHasMouse) return 'menu';
+  if (o.hasSelection) return 'copy';
+  return o.canPaste === false ? 'menu' : 'paste';
+}
+
+/**
+ * Whether Ctrl+C is the browser's own copy key, so that a copy event follows the key press.
+ * Not on Apple systems, where the copy key is Cmd+C and Ctrl+C is only a key.
+ */
+export function ctrlCCopies(platform: string): boolean {
+  return !/^(Mac|iP)/i.test(platform);
 }

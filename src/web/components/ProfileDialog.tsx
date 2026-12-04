@@ -43,7 +43,8 @@ function ProfileForm({
   }));
   const profile = given ?? blank;
   const [name, setName] = useState(profile.name);
-  const [commandLine, setCommandLine] = useState(template ? joinCommandLine([template.command, ...template.args]) : '');
+  const [templateLine] = useState(() => (template ? joinCommandLine([template.command, ...template.args]) : ''));
+  const [commandLine, setCommandLine] = useState(templateLine);
   const [kind, setKind] = useState<SessionKind>(profile.kind);
   const [color, setColor] = useState(profile.color || NEW_COLOR);
   const [cwd, setCwd] = useState(profile.cwd);
@@ -57,7 +58,10 @@ function ProfileForm({
   useEscape(onClose);
 
   const others = (): Profile[] => meta.profiles.filter((p) => meta.saved.includes(p.id) && p.id !== profile.id);
-  const [command = '', ...args] = creating ? splitCommandLine(commandLine) : [profile.command, ...profile.args];
+  // A copy whose command line was left as it is keeps the parts of the original: as text, an
+  // argument holding a double quote (`sh -c 'cd "a b" && claude'`) would not be read back whole.
+  const asCopied = template !== undefined && commandLine === templateLine;
+  const [command = '', ...args] = !creating || asCopied ? [profile.command, ...profile.args] : splitCommandLine(commandLine);
   // A launcher running Claude Code in WSL, kept as a shell: nothing of its Claude is followed.
   const wslClaudeAsShell = kind === 'shell' && looksLikeWslClaude(command, args);
 

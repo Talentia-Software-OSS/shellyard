@@ -6,7 +6,7 @@ import '@xterm/xterm/css/xterm.css';
 import { useEffect, useRef, useState } from 'react';
 import type { TerminalBackground, TerminalFont } from '../../shared/types.js';
 import { backgroundUrl } from '../api.js';
-import { browserPlatform, clearAfterCopy, copyText, imagePasteKeys, inDesktopApp, rightClickAction } from '../clipboard-keys.js';
+import { browserPlatform, clearAfterCopy, copyText, ctrlCCopies, imagePasteKeys, inDesktopApp, rightClickAction } from '../clipboard-keys.js';
 import type { DesktopBridge } from '../notify.js';
 import { getSocket, getState, onThemeChange } from '../store.js';
 import { hostStyle, terminalFont, terminalLook } from '../terminal-look.js';
@@ -27,6 +27,26 @@ const SEARCH_DECORATIONS: NonNullable<ISearchOptions['decorations']> = {
 
 function cssVar(name: string, fallback: string): string {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
+}
+
+/**
+ * Copies the terminal's selection without a browser copy to ride on (a right-click, the ^C
+ * button, Ctrl+C on a Mac), then clears it. The clipboard API is used, or, on a page without it,
+ * the copy command with the terminal focused, which fires the copy event the terminal fills
+ * from its selection.
+ */
+function copySelection(term: Terminal): void {
+  copyText(term.getSelection(), () => {
+    const textarea = term.textarea;
+    if (!textarea) return false;
+    textarea.focus();
+    try {
+      return document.execCommand('copy');
+    } catch {
+      return false;
+    }
+  });
+  term.clearSelection();
 }
 
 /**
@@ -318,26 +338,21 @@ export function TerminalView(props: {
     // A right-click does what it does in the terminals of the system (see rightClickAction): on
     // Windows it copies the selection, or pastes, with no menu; elsewhere the menu shows.
     const onContextMenu = (e: MouseEvent): void => {
-      const action = rightClickAction({ platform: browserPlatform(), hasSelection: term.hasSelection(), shiftKey: e.shiftKey });
+      const desktop = (window as Window & { shellyardDesktop?: DesktopBridge }).shellyardDesktop;
+      const action = rightClickAction({
+        platform: browserPlatform(),
+        hasSelection: term.hasSelection(),
+        shiftKey: e.shiftKey,
+        // The click went to the program (vim, tmux...): pasting into it as well is not what it asked for.
+        programHasMouse: term.modes.mouseTrackingMode !== 'none',
+        // Over plain http on a LAN address the page cannot read the clipboard: the menu can paste.
+        canPaste: !!desktop?.paste || typeof navigator.clipboard?.readText === 'function',
+      });
       if (action === 'menu') return;
       e.preventDefault();
       e.stopImmediatePropagation();
-      if (action === 'copy') {
-        copyText(term.getSelection(), () => {
-          const textarea = term.textarea;
-          if (!textarea) return false;
-          textarea.focus();
-          try {
-            return document.execCommand('copy');
-          } catch {
-            return false;
-          }
-        });
-        term.clearSelection();
-        return;
-      }
+      if (action === 'copy') return copySelection(term);
       term.focus();
-      const desktop = (window as Window & { shellyardDesktop?: DesktopBridge }).shellyardDesktop;
       // The app pastes for the page: the paste event follows, as with Ctrl+V (a picture included).
       if (desktop?.paste) return desktop.paste();
       void pasteFromClipboard();
@@ -345,7 +360,7 @@ export function TerminalView(props: {
     // In a browser the page reads the clipboard itself (the browser may ask once whether it may).
     const pasteFromClipboard = async (): Promise<void> => {
       const clipboard = navigator.clipboard;
-      if (!clipboard) return;
+      if (typeof clipboard?.readText !== 'function') return;
       const text = await clipboard.readText().catch(() => '');
       if (text) return term.paste(text);
       // A picture alone: a Claude session takes it on its image-paste key, as with Ctrl+V.
@@ -367,6 +382,8 @@ export function TerminalView(props: {
     // copy event, which the terminal answers with the selected text. That works on any page,
     // where navigator.clipboard is absent over plain http on a LAN address; writing it there
     // too would only copy the same text twice. The selection is cleared once the copy is done.
+    // On a Mac Ctrl+C is not the browser's copy (Cmd+C is) and no copy event follows: the text
+    // is copied here.
     // Ctrl+Shift+F (Cmd+F on a Mac) opens the search instead of reaching the program.
     term.attachCustomKeyEventHandler((e) => {
       if (e.type === 'keydown' && isSearchKey(e)) {
@@ -377,7 +394,8 @@ export function TerminalView(props: {
       if (e.type !== 'keydown' || !e.ctrlKey || e.altKey) return true;
       const key = e.key.toLowerCase();
       if (key === 'c' && term.hasSelection()) {
-        clearAfterCopy(term.textarea, () => term.clearSelection());
+        if (ctrlCCopies(browserPlatform())) clearAfterCopy(term.textarea, () => term.clearSelection());
+        else copySelection(term);
         return false;
       }
       if (key === 'v') return false;
@@ -456,21 +474,9 @@ export function TerminalView(props: {
     const term = terminal.current;
     if (!term) return;
     // ^C with text selected copies it, as Ctrl+C on a keyboard does (see the key handler).
-    // There is no key press here for the browser's copy to ride on: the clipboard API is used,
-    // or, on a page without it, the copy command with the terminal focused, which fires the copy
-    // event the terminal fills from its selection. The selection goes after either.
+    // There is no key press here for the browser's copy to ride on (see copySelection).
     if (name === 'ctrl-c' && term.hasSelection()) {
-      copyText(term.getSelection(), () => {
-        const textarea = term.textarea;
-        if (!textarea) return false;
-        textarea.focus();
-        try {
-          return document.execCommand('copy');
-        } catch {
-          return false;
-        }
-      });
-      term.clearSelection();
+      copySelection(term);
       return;
     }
     // As if typed: it reaches the session through onData, like any key.

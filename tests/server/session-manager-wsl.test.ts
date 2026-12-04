@@ -91,4 +91,19 @@ describe('SessionManager: a conversation held in WSL', () => {
     expect(s.error).toMatch(/not found/i);
     expect(ptys.ptys).toHaveLength(0);
   });
+
+  it('counts a session that Linux may continue as resumed, so its earlier spending is not counted again', () => {
+    const s = mgr.create({ kind: 'claude', command: 'wsl', args: ['-d', 'Ubuntu-22.04', '--', 'bash', '-lic', 'claude'] }, { continueConversation: ID });
+    expect(s).toMatchObject({ status: 'idle', error: null, resumed: true });
+    expect(mgr.conversationOf(s.id)).toBe(ID);
+  });
+
+  it('does not continue by its id a conversation another session holds', () => {
+    const first = mgr.create({ resume: ID });
+    const again = mgr.create({ kind: 'claude', command: 'wsl', args: ['-d', 'Ubuntu-22.04'] }, { continueConversation: ID });
+    expect(again.status).toBe('exited');
+    expect(again.error).toMatch(/already open/i);
+    expect(mgr.openConversations().get(ID)).toBe(first.id);
+    expect(ptys.ptys).toHaveLength(1);
+  });
 });

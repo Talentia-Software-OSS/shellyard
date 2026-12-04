@@ -129,6 +129,8 @@ describe('importLaunchers', () => {
       expect(config.profiles.map((p) => p.id)).toEqual(['keep']);
     }
     expect(() => importLaunchers(configWith([]), doc([launcher('a')], { version: 2 }), 'merge')).toThrow(/newer ShellYard/);
+    // A version that is not a number says nothing about a newer ShellYard.
+    expect(() => importLaunchers(configWith([]), { ...doc([launcher('a')]), version: '1' }, 'merge')).toThrow(/not a ShellYard launchers file/);
   });
 
   it('reads launchers with the rules of the config and drops what it does not know', () => {

@@ -226,10 +226,11 @@ export class SessionManager {
       conversation = (this.deps.findConversation ?? findConversation)(req.resume) ?? this.deps.findWslConversation?.(req.resume) ?? null;
       if (!conversation) problem = 'Conversation not found. It may have been deleted, or nothing was ever asked in it.';
       else {
-        const openIn = this.openConversations().get(conversation.id);
-        const holder = openIn ? this.entries.get(openIn) : undefined;
-        if (holder) problem = `This conversation is already open here, in "${holder.info.name}".`;
+        problem = this.alreadyOpen(conversation.id);
       }
+    } else if (opts.continueConversation !== undefined) {
+      // Continued by its id alone (Claude Code in WSL): it must not be open in another session either.
+      problem = this.alreadyOpen(opts.continueConversation);
     }
 
     // A conversation held in WSL is continued there, in its folder; the session's own folder
@@ -298,11 +299,20 @@ export class SessionManager {
     this.entries.set(id, entry);
 
     problem ??= this.start(entry, cwd, conversation?.id ?? null);
-    if (!problem) info.resumed = conversation !== null;
+    // A session that may continue its conversation in WSL counts as resumed: Claude Code then
+    // reports the totals of its earlier runs, which were counted already (see UsageStore.record).
+    if (!problem) info.resumed = conversation !== null || entry.resumeIfPresent;
     else this.failStart(entry, problem);
     this.emitChange();
     if (!problem) this.refreshGit(id).catch(() => undefined);
     return { ...info };
+  }
+
+  /** Why a conversation cannot be continued in another session: one still running holds it. Else null. */
+  private alreadyOpen(conversationId: string): string | null {
+    const openIn = this.openConversations().get(conversationId);
+    const holder = openIn ? this.entries.get(openIn) : undefined;
+    return holder ? `This conversation is already open here, in "${holder.info.name}".` : null;
   }
 
   /**

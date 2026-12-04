@@ -191,10 +191,9 @@ function toConversation(t: Found): Conversation | null {
   }
 }
 
-/** The most recently used conversations, newest first. */
-export function listConversations(opts: { dir?: string; limit?: number } = {}): Conversation[] {
-  const limit = opts.limit ?? DEFAULT_LIMIT;
-  const all = transcripts(opts.dir ?? claudeProjectsDir()).sort((a, b) => b.mtimeMs - a.mtimeMs);
+/** The newest of some transcripts as conversations, newest first; only those are opened. */
+function newest(all: Found[], limit: number = DEFAULT_LIMIT): Conversation[] {
+  all.sort((a, b) => b.mtimeMs - a.mtimeMs);
   const out: Conversation[] = [];
   for (const t of all) {
     if (out.length >= limit) break;
@@ -204,21 +203,18 @@ export function listConversations(opts: { dir?: string; limit?: number } = {}): 
   return out;
 }
 
+/** The most recently used conversations, newest first. */
+export function listConversations(opts: { dir?: string; limit?: number } = {}): Conversation[] {
+  return newest(transcripts(opts.dir ?? claudeProjectsDir()), opts.limit);
+}
+
 /**
  * The same as listConversations, with the folder walked without blocking: for folders that may be
  * slow to read, as those of WSL (over its network share). Only the newest transcripts are opened,
  * and what they say is kept until they change.
  */
 export async function listConversationsAsync(opts: { dir: string; limit?: number }): Promise<Conversation[]> {
-  const limit = opts.limit ?? DEFAULT_LIMIT;
-  const all = (await listTranscriptFilesAsync(opts.dir)).sort((a, b) => b.mtimeMs - a.mtimeMs);
-  const out: Conversation[] = [];
-  for (const t of all) {
-    if (out.length >= limit) break;
-    const c = toConversation(t);
-    if (c) out.push(c);
-  }
-  return out;
+  return newest(await listTranscriptFilesAsync(opts.dir), opts.limit);
 }
 
 /** How many conversations a list holds at most. */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ALT_V, CTRL_V, clearAfterCopy, copyText, imagePasteKeys, onServerMachine, rightClickAction } from '../../src/web/clipboard-keys.js';
+import { ALT_V, CTRL_V, clearAfterCopy, copyText, ctrlCCopies, imagePasteKeys, onServerMachine, rightClickAction } from '../../src/web/clipboard-keys.js';
 
 const IMAGE = ['image/png'];
 const base = { kind: 'claude' as const, types: IMAGE, hostname: 'localhost', isElectron: false, platform: 'Windows' };
@@ -138,5 +138,21 @@ describe('rightClickAction', () => {
       expect(rightClickAction({ platform, hasSelection: true, shiftKey: false })).toBe('menu');
       expect(rightClickAction({ platform, hasSelection: false, shiftKey: false })).toBe('menu');
     }
+  });
+  it('leaves the menu where the page cannot paste (plain http on a LAN address), but still copies', () => {
+    expect(rightClickAction({ platform: 'Windows', hasSelection: false, shiftKey: false, canPaste: false })).toBe('menu');
+    expect(rightClickAction({ platform: 'Windows', hasSelection: true, shiftKey: false, canPaste: false })).toBe('copy');
+    expect(rightClickAction({ platform: 'Windows', hasSelection: false, shiftKey: false, canPaste: true })).toBe('paste');
+  });
+  it('neither copies nor pastes when the click belongs to the program in the terminal', () => {
+    expect(rightClickAction({ platform: 'Windows', hasSelection: false, shiftKey: false, programHasMouse: true })).toBe('menu');
+    expect(rightClickAction({ platform: 'Windows', hasSelection: true, shiftKey: false, programHasMouse: true })).toBe('menu');
+  });
+});
+
+describe('ctrlCCopies', () => {
+  it('is the browser\'s copy key everywhere but on Apple systems, where it is Cmd+C', () => {
+    for (const platform of ['Windows', 'Win32', 'Linux', 'Linux x86_64', '']) expect(ctrlCCopies(platform)).toBe(true);
+    for (const platform of ['macOS', 'MacIntel', 'iPad', 'iPhone']) expect(ctrlCCopies(platform)).toBe(false);
   });
 });

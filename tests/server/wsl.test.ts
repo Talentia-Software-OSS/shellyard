@@ -104,7 +104,7 @@ function findSh(): string | null {
 const sh = findSh();
 
 describe.skipIf(!sh)('the shim, run in sh', () => {
-  const run = (shim: string, command: string, setup: (home: string) => void = () => undefined): string => {
+  const run = (shim: string, command: string, setup: (home: string) => void = () => undefined, shell: { options?: string[]; env?: Record<string, string> } = {}): string => {
     const dir = mkdtempSync(join(tmpdir(), 'sy-shim-'));
     try {
       const bin = join(dir, 'bin');
@@ -113,10 +113,10 @@ describe.skipIf(!sh)('the shim, run in sh', () => {
       chmodSync(join(bin, 'claude'), 0o755);
       writeFileSync(join(dir, 'shim.sh'), shim);
       setup(dir);
-      const res = spawnSync(sh!, ['-c', `. ./shim.sh; ${command}`], {
+      const res = spawnSync(sh!, [...(shell.options ?? []), '-c', `. ./shim.sh; ${command}`], {
         cwd: dir,
         encoding: 'utf8',
-        env: { ...process.env, PATH: `${bin}${process.platform === 'win32' ? ';' : ':'}${process.env.PATH}`, HOME: dir, CLAUDE_CONFIG_DIR: '', SHELLYARD_CLAUDE_SETTINGS: '/s.json' },
+        env: { ...process.env, PATH: `${bin}${process.platform === 'win32' ? ';' : ':'}${process.env.PATH}`, HOME: dir, CLAUDE_CONFIG_DIR: '', SHELLYARD_CLAUDE_SETTINGS: '/s.json', ...shell.env },
       });
       return res.stdout.trim();
     } finally {
@@ -144,6 +144,25 @@ describe.skipIf(!sh)('the shim, run in sh', () => {
       writeFileSync(join(dir, '.claude', 'projects', '-home-u-x', `${ID}.jsonl`), '{}\n');
     };
     expect(run(shim, 'claude', withTranscript)).toBe(`[--settings][/s.json][--resume][${ID}]`);
+  });
+
+  it('defines the function in an interactive shell whose profile makes claude an alias', () => {
+    const shim = wslShimScript({ conversationId: ID, resume: 'never', model: null });
+    // The alias is read before the shim (sh reads $ENV as bash reads ~/.bashrc); what it adds is kept.
+    const out = run(shim, 'claude x', (dir) => writeFileSync(join(dir, 'rc.sh'), "alias claude='claude --mine'\n"), { options: ['-i'], env: { ENV: './rc.sh' } });
+    expect(out).toBe(`[--settings][/s.json][--session-id][${ID}][--mine][x]`);
+  });
+
+  it('runs the program an alias names by its path, with the settings', () => {
+    const shim = wslShimScript({ conversationId: ID, resume: 'never', model: null });
+    const setup = (dir: string): void => {
+      writeFileSync(join(dir, 'own-claude'), '#!/bin/sh\nprintf "own"\nprintf "[%s]" "$@"\necho\n');
+      chmodSync(join(dir, 'own-claude'), 0o755);
+      writeFileSync(join(dir, 'rc.sh'), "alias claude='./own-claude --mine'\n");
+    };
+    // On a line of its own, read after the shim: the function runs, and starts that program.
+    const out = run(shim, ':\nclaude x', setup, { options: ['-i'], env: { ENV: './rc.sh' } });
+    expect(out).toBe(`own[--settings][/s.json][--session-id][${ID}][x]`);
   });
 
   it('runs the claude the launcher named by its path', () => {

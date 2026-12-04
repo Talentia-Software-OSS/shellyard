@@ -130,12 +130,17 @@ export function wslShimScript(i: WslShimInput): string {
       ? `set -- --resume ${id} "$@"`
       : i.resume === 'if-present'
         ? // Brought back after a restart: the transcript is in Linux, so Linux decides.
-          `if ls ${transcript} >/dev/null 2>&1; then set -- --resume ${id} "$@"; else set -- --session-id ${id} "$@"; fi`
+          // In a subshell: zsh ends the whole function on a pattern that matches nothing.
+          `if (ls ${transcript}) >/dev/null 2>&1; then set -- --resume ${id} "$@"; else set -- --session-id ${id} "$@"; fi`
         : `set -- --session-id ${id} "$@"`;
   const model = i.model ? ` --model ${shellQuote(i.model)}` : '';
   return [
     '# Written by ShellYard for one session, and removed with it: Claude Code started here',
     '# reports its state to ShellYard. Read by the shell before the launcher\'s own command.',
+    '# An alias of that name (an interactive shell reads them from its profile) would be put in',
+    '# place of the name below, and the function would not be defined at all.',
+    'shellyard_alias=$(alias claude 2>/dev/null) || shellyard_alias=',
+    'unalias claude 2>/dev/null || :',
     'claude() {',
     '  if [ -n "${SHELLYARD_CLAUDE_STARTED:-}" ]; then command "${SHELLYARD_CLAUDE_BIN:-claude}" --settings "$SHELLYARD_CLAUDE_SETTINGS" "$@"; return; fi',
     '  SHELLYARD_CLAUDE_STARTED=1',
@@ -147,6 +152,22 @@ export function wslShimScript(i: WslShimInput): string {
     `  ${conversation}`,
     `  command "\${SHELLYARD_CLAUDE_BIN:-claude}" --settings "$SHELLYARD_CLAUDE_SETTINGS"${model} "$@"`,
     '}',
+    // The launcher's own line was read before this file: there the alias is in place already.
+    // One adding options (claude --x) still reaches the function, options included. One naming
+    // the program by its path (alias claude=/opt/claude/bin/claude) would run it directly, so
+    // that program is the one the function runs, and, where the shell allows a function of that
+    // name (bash, zsh), the path leads to the function too.
+    'if [ -n "$shellyard_alias" ]; then',
+    `  eval "shellyard_alias=\${shellyard_alias#*=}"`,
+    `  shellyard_alias=\${shellyard_alias%%[[:space:]]*}`,
+    '  case "$shellyard_alias" in',
+    '    *=*) ;;',
+    '    */*)',
+    `      : "\${SHELLYARD_CLAUDE_BIN:=$shellyard_alias}"`,
+    `      if (eval "$shellyard_alias() { :; }") 2>/dev/null; then eval "$shellyard_alias() { claude \\"\\$@\\"; }"; fi ;;`,
+    '  esac',
+    'fi',
+    'unset shellyard_alias',
     '',
   ].join('\n');
 }

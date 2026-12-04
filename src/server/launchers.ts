@@ -50,7 +50,7 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'obj
 /** The launchers of a file to import, checked as config.json is; a launcher needs an id and a name. */
 function readDocument(doc: unknown): { launchers: Profile[]; order: string[]; images: Record<string, unknown>; invalid: number } {
   if (!isRecord(doc) || doc.app !== 'shellyard' || doc.kind !== 'launchers') throw new LaunchersFileError('This is not a ShellYard launchers file.');
-  if (typeof doc.version !== 'number' || doc.version > 1) throw new LaunchersFileError('This launchers file was made by a newer ShellYard. Update ShellYard, then import it again.');
+  if (typeof doc.version === 'number' && doc.version > 1) throw new LaunchersFileError('This launchers file was made by a newer ShellYard. Update ShellYard, then import it again.');
   if (doc.version !== 1) throw new LaunchersFileError('This is not a ShellYard launchers file.');
   if (!Array.isArray(doc.launchers)) throw new LaunchersFileError('The file has no list of launchers.');
   if (doc.launchers.length > MAX_LAUNCHERS) throw new LaunchersFileError(`A launchers file holds at most ${MAX_LAUNCHERS} launchers.`);
