@@ -281,8 +281,10 @@ describe.skipIf(!sh)('the shim, run in sh', () => {
       chmodSync(join(dir, 'opt', 'claude'), 0o755);
       writeFileSync(join(dir, 'rc.sh'), "alias claude='FOO=1 BAR=2 ./opt/claude --mine'\n");
     };
-    const out = run(shim, 'claude x; echo "[${FOO:-}]"', setup, { options: ['-i'], env: { ENV: './rc.sh' } });
-    expect(out).toBe(`own:1[--settings][/s.json][--session-id][${ID}][--mine][x]\n[]`);
+    // Whether FOO is still set afterwards is the shell's own way with a function (an old bash
+    // as sh keeps it), so only the start itself is looked at.
+    const out = run(shim, 'claude x', setup, { options: ['-i'], env: { ENV: './rc.sh' } });
+    expect(out).toBe(`own:1[--settings][/s.json][--session-id][${ID}][--mine][x]`);
   });
 
   it('follows a claude started through exec, which replaces the shell as asked', () => {
