@@ -1,16 +1,45 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { api } from '../api.js';
 import type { EffectsLevel } from '../effects.js';
+import { downloadJson, launchersFileName } from '../launchers-file.js';
 import { setEffects, setSound, setTheme, useStore } from '../store.js';
 import type { ThemeChoice } from '../theme.js';
 import { SettingsIcon } from './icons.js';
+import { LaunchersImportDialog } from './LaunchersImportDialog.js';
 import { Popover } from './Popover.js';
 import { SoundsDialog } from './SoundsDialog.js';
 
-/** Theme, effects and sound, the same choices as before, behind one button in the header. */
+/** Theme, effects and sound, the same choices as before, behind one button in the header; also the launchers to and from a file. */
 export function SettingsMenu({ onRecentErrors }: { onRecentErrors: () => void }): React.JSX.Element {
   const { effects, sound, themeChoice } = useStore();
   // Outside the panel, so that the dialog stays open when the panel closes.
   const [sounds, setSounds] = useState(false);
+  const [importing, setImporting] = useState<{ fileName: string; doc: unknown } | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+
+  const exportLaunchers = (): void => {
+    api
+      .exportLaunchers()
+      .then((doc) => downloadJson(doc, launchersFileName()))
+      .catch((e: unknown) => window.alert((e as Error).message));
+  };
+
+  const pickedFile = (file: File | undefined): void => {
+    if (!file) return;
+    file
+      .text()
+      .then((text) => {
+        let doc: unknown = null;
+        try {
+          doc = JSON.parse(text);
+        } catch {
+          // Not JSON: the dialog says it is not a launchers file.
+        }
+        setImporting({ fileName: file.name, doc });
+      })
+      .catch((e: unknown) => window.alert((e as Error).message));
+  };
+
   return (
     <>
       <Popover label="Theme, effects and sound" button={<SettingsIcon size={20} />}>
@@ -55,10 +84,43 @@ export function SettingsMenu({ onRecentErrors }: { onRecentErrors: () => void })
             >
               Recent errors…
             </button>
+            <button
+              type="button"
+              title="Save your launchers, with their background images, to a file to import on another computer"
+              onClick={() => {
+                close();
+                exportLaunchers();
+              }}
+            >
+              Export launchers…
+            </button>
+            <button
+              type="button"
+              title="Add launchers from a file exported by ShellYard"
+              onClick={() => {
+                close();
+                fileInput.current?.click();
+              }}
+            >
+              Import launchers…
+            </button>
           </div>
         )}
       </Popover>
+      {/* Outside the panel too: the panel is gone by the time a file is chosen. */}
+      <input
+        ref={fileInput}
+        type="file"
+        accept="application/json,.json"
+        hidden
+        onChange={(e) => {
+          pickedFile(e.target.files?.[0]);
+          // Cleared, so that choosing the same file again is a change too.
+          e.target.value = '';
+        }}
+      />
       {sounds && <SoundsDialog onClose={() => setSounds(false)} />}
+      {importing && <LaunchersImportDialog fileName={importing.fileName} doc={importing.doc} onClose={() => setImporting(null)} />}
     </>
   );
 }

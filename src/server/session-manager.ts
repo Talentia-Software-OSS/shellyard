@@ -7,7 +7,8 @@ import { normalizeBackground } from './backgrounds.js';
 import { normalizeFont } from './fonts.js';
 import { findConversation } from './conversations.js';
 import type { RestoreEntry } from './restore.js';
-import { cleanupClaudeLaunch, prepareClaudeLaunch, withoutClaudeSessionMarkers, type HookRequest } from './claude-launch.js';
+import { ClaudeLaunchError, cleanupClaudeLaunch, prepareClaudeLaunch, withoutClaudeSessionMarkers, type HookRequest } from './claude-launch.js';
+import { isWslCommand } from './wsl.js';
 import type { Config } from './config.js';
 import { headOf, isInside, samePath, worktreesOf } from './git.js';
 import { isTerminalReport } from './input.js';
@@ -35,6 +36,8 @@ export interface ManagerDeps {
   stories?: () => Story[];
   /** Looks up a saved Claude Code conversation. Defaults to reading Claude Code's own files. */
   findConversation?: (id: string) => Conversation | null;
+  /** A conversation held in WSL that is known already, without reading anything (see wsl-conversations.ts). */
+  findWslConversation?: (id: string) => Conversation | null;
   /** Reads the git worktrees around a folder. Defaults to running git. */
   gitOf?: (folder: string) => Promise<WorktreeListing | null>;
   /** Reads the branch and commit of a worktree. Defaults to reading its HEAD file. */
@@ -83,6 +86,11 @@ interface Entry {
   pendingCommand: { requestId: string; command: string | null } | null;
   /** Claude Code has drawn its main screen (its first status line came): typing now reaches it. */
   ready: boolean;
+  /**
+   * Claude Code in WSL, brought back after a restart: it continues its conversation if Linux
+   * holds the transcript, else starts it (the server cannot look there; see wsl.ts).
+   */
+  resumeIfPresent: boolean;
 }
 
 /**
@@ -202,11 +210,16 @@ export class SessionManager {
     return applyOrder(all, this.deps.config().profileOrder ?? [], (p) => p.id);
   }
 
+  /** A conversation saved on this machine (not one held in WSL), or null. */
+  savedConversation(id: string): Conversation | null {
+    return (this.deps.findConversation ?? findConversation)(id);
+  }
+
   /**
    * Creates a session. A bad folder, an unknown command or a failed start does not throw:
    * the session is created already exited, carrying the reason, so the UI can show it.
    */
-  create(req: CreateSessionRequest): SessionInfo {
+  create(req: CreateSessionRequest, opts: { continueConversation?: string; conversation?: Conversation | null } = {}): SessionInfo {
     const now = this.deps.now();
     const id = randomUUID();
     let profile: Profile | undefined;
@@ -215,16 +228,21 @@ export class SessionManager {
     // Continuing a saved conversation: it decides the folder, and Claude Code runs it.
     let conversation: Conversation | null = null;
     if (req.resume !== undefined) {
-      conversation = (this.deps.findConversation ?? findConversation)(req.resume);
+      // Looked up already by a caller that could wait for it (a conversation held in WSL), or here.
+      conversation = opts.conversation !== undefined ? opts.conversation : (this.savedConversation(req.resume) ?? this.deps.findWslConversation?.(req.resume) ?? null);
       if (!conversation) problem = 'Conversation not found. It may have been deleted, or nothing was ever asked in it.';
       else {
-        const openIn = this.openConversations().get(conversation.id);
-        const holder = openIn ? this.entries.get(openIn) : undefined;
-        if (holder) problem = `This conversation is already open here, in "${holder.info.name}".`;
+        problem = this.alreadyOpen(conversation.id);
       }
+    } else if (opts.continueConversation !== undefined) {
+      // Continued by its id alone (Claude Code in WSL): it must not be open in another session either.
+      problem = this.alreadyOpen(opts.continueConversation);
     }
 
-    const profileId = req.profileId ?? (req.resume !== undefined ? CLAUDE_PROFILE : undefined);
+    // A conversation held in WSL is continued there, in its folder; the session's own folder
+    // stays a Windows one (the Linux one would not exist for the terminal).
+    const inWsl = conversation?.wsl ?? null;
+    const profileId = req.profileId ?? (req.resume !== undefined && !inWsl ? CLAUDE_PROFILE : undefined);
     if (profileId) {
       profile = this.profiles().find((p) => p.id === profileId);
       // A resumed session may name its command itself (when it is brought back after a restart).
@@ -232,11 +250,11 @@ export class SessionManager {
     }
 
     const kind: SessionKind = req.resume !== undefined ? 'claude' : (req.kind ?? profile?.kind ?? 'shell');
-    const command = (req.command ?? profile?.command ?? '').trim();
-    const args = req.args ?? profile?.args ?? [];
+    const command = (req.command ?? (inWsl ? 'wsl' : profile?.command) ?? '').trim();
+    const args = req.args ?? (inWsl && conversation ? ['-d', inWsl, '--cd', conversation.cwd] : (profile?.args ?? []));
     const story = req.storyId ? this.story(req.storyId) : undefined;
     // A session started inside a story works in the story's folder unless told otherwise.
-    const cwd = conversation?.cwd || (req.cwd ?? '').trim() || story?.cwd || profile?.cwd || homedir();
+    const cwd = (inWsl ? '' : conversation?.cwd) || (req.cwd ?? '').trim() || story?.cwd || profile?.cwd || homedir();
     const model = kind === 'claude' ? (req.model !== undefined ? req.model : (profile?.model ?? null)) || null : null;
     const name = (req.name ?? '').trim() || conversation?.title.slice(0, 48) || profile?.name || basename(command) || 'session';
     const color = (req.color ?? '').trim() || story?.color || profile?.color || DEFAULT_COLOR;
@@ -274,7 +292,7 @@ export class SessionManager {
       profileId: profile?.id ?? null,
       launchModel: model,
       // A new Claude session is started under its own id, which is then its conversation's id.
-      conversationId: kind === 'claude' ? (conversation?.id ?? id) : null,
+      conversationId: kind === 'claude' ? (conversation?.id ?? opts.continueConversation ?? id) : null,
       gitSeq: 0,
       generation: 0,
       retired: new Set(),
@@ -282,15 +300,25 @@ export class SessionManager {
       asked: null,
       pendingCommand: null,
       ready: false,
+      resumeIfPresent: kind === 'claude' && opts.continueConversation !== undefined && !conversation,
     };
     this.entries.set(id, entry);
 
     problem ??= this.start(entry, cwd, conversation?.id ?? null);
-    if (!problem) info.resumed = conversation !== null;
+    // A session that may continue its conversation in WSL counts as resumed: Claude Code then
+    // reports the totals of its earlier runs, which were counted already (see UsageStore.record).
+    if (!problem) info.resumed = conversation !== null || entry.resumeIfPresent;
     else this.failStart(entry, problem);
     this.emitChange();
     if (!problem) this.refreshGit(id).catch(() => undefined);
     return { ...info };
+  }
+
+  /** Why a conversation cannot be continued in another session: one still running holds it. Else null. */
+  private alreadyOpen(conversationId: string): string | null {
+    const openIn = this.openConversations().get(conversationId);
+    const holder = openIn ? this.entries.get(openIn) : undefined;
+    return holder ? `This conversation is already open here, in "${holder.info.name}".` : null;
   }
 
   /**
@@ -318,6 +346,8 @@ export class SessionManager {
           extraArgs: args,
           resumeId,
           conversationId: entry.conversationId ?? undefined,
+          // Claude Code inside WSL: ShellYard's arguments go in through the shell in Linux.
+          wsl: isWslCommand(command) ? { wslenv: env.WSLENV, resumeIfPresent: entry.resumeIfPresent } : undefined,
         });
         launchArgs = launch.args;
         Object.assign(env, launch.env);
@@ -331,6 +361,7 @@ export class SessionManager {
       this.wire(entry);
       return null;
     } catch (e) {
+      if (e instanceof ClaudeLaunchError) return e.message;
       return `Could not start ${command}: ${(e as Error).message}`;
     }
   }
@@ -374,6 +405,7 @@ export class SessionManager {
     if (info.kind === 'claude') {
       if (entry.conversationId) entry.retired.add(entry.conversationId);
       entry.conversationId = randomUUID();
+      entry.resumeIfPresent = false;
       info.model = entry.launchModel;
     }
     entry.lastOutputAt = now;
@@ -561,6 +593,29 @@ export class SessionManager {
     return this.entries.get(id)?.conversationId ?? null;
   }
 
+  /**
+   * A session brought back in WSL found no conversation to continue (the shim says so through
+   * the status line): it is a new one, whose figures count from the first report.
+   */
+  startedFresh(id: string): void {
+    const entry = this.entries.get(id);
+    if (!entry?.resumeIfPresent || !entry.info.resumed) return;
+    entry.info.resumed = false;
+    this.emitChange();
+  }
+
+  /**
+   * The launcher of a session in WSL told Claude Code itself to continue a conversation
+   * (`claude --continue`; the shim says so through the status line): the totals it first reports
+   * are those of earlier runs, counted already (see UsageStore.record).
+   */
+  startedContinued(id: string): void {
+    const entry = this.entries.get(id);
+    if (!entry || entry.info.kind !== 'claude' || entry.info.resumed || !isWslCommand(entry.info.command)) return;
+    entry.info.resumed = true;
+    this.emitChange();
+  }
+
   /** Whether a report naming this conversation comes from a process restartIn has replaced. */
   isRetiredConversation(id: string, conversationId: unknown): boolean {
     if (typeof conversationId !== 'string') return false;
@@ -662,7 +717,9 @@ export class SessionManager {
     const e = this.entries.get(id);
     if (!e || e.info.status === 'exited') return false;
     if (name === 'PreToolUse' && request) e.asked = request;
-    else if (name === 'PostToolUse' || name === 'UserPromptSubmit' || name === 'Stop') e.asked = null;
+    else if (name === 'PostToolUse' || name === 'UserPromptSubmit' || name === 'Stop' || name === 'SessionEnd') e.asked = null;
+    // Claude Code is gone: until another one draws its screen, nothing typed would reach it.
+    if (name === 'SessionEnd') e.ready = false;
     this.dispatch(e, { type: 'hook', name, idleReminder });
     // A request that never blocked the session was settled without the user (another hook,
     // the permission mode): the session has moved on, and the request with it. While blocked,

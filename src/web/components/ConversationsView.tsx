@@ -87,7 +87,17 @@ export function ConversationsView(): React.JSX.Element {
             <li key={c.id}>
               <div className="conversation-text">
                 <strong>{c.title}</strong>
-                <span className="command">{c.cwd}</span>
+                {c.wsl ? (
+                  // Held in WSL: the folder is a Linux one, and the conversation continues in that distribution.
+                  <span className="conversation-where">
+                    <span className="model" title={`Held in the WSL distribution ${c.wsl}; resuming it starts Claude Code there`}>
+                      WSL · {c.wsl}
+                    </span>
+                    <span className="command">{c.cwd}</span>
+                  </span>
+                ) : (
+                  <span className="command">{c.cwd}</span>
+                )}
               </div>
               <span className="elapsed">{now - c.updatedAt < 60_000 ? 'just now' : `${durationLabel(now - c.updatedAt)} ago`}</span>
               {c.openIn ? (

@@ -1,5 +1,7 @@
+import { execFileSync } from 'node:child_process';
 import { statSync } from 'node:fs';
-import { delimiter, join } from 'node:path';
+import { homedir } from 'node:os';
+import { basename, delimiter, isAbsolute, join } from 'node:path';
 
 function isFile(p) {
   try {
@@ -19,4 +21,35 @@ export function findNode(env = process.env, platform = process.platform) {
   const names = platform === 'win32' ? ['node.exe'] : ['node'];
   for (const dir of dirs) for (const n of names) if (isFile(join(dir, n))) return join(dir, n);
   return null;
+}
+
+/**
+ * The node.exe that actually runs when `node` is started, on Windows. Version managers (nvm for
+ * Windows 2, Volta, Scoop, Chocolatey) put a small node.exe on PATH that only starts the real one.
+ * The server is started detached, without a console, so the real node the shim starts gets a
+ * console of its own, and Windows Terminal shows it as a window behind the app for as long as the
+ * server runs. Asked once here, with the console hidden, the real node is started directly and
+ * no window ever opens. Anything unexpected keeps the program found: it worked before, with the
+ * window.
+ */
+export function realNode(node, platform = process.platform, run = execFileSync) {
+  if (platform !== 'win32' || !node) return node;
+  try {
+    const out = run(node, ['-p', 'process.execPath'], {
+      encoding: 'utf8',
+      windowsHide: true,
+      // Asked before any window shows: a shim that hangs must not keep the app from starting.
+      timeout: 4000,
+      // Every stream redirected, none inherited: only then is the shim's console created hidden.
+      stdio: ['ignore', 'pipe', 'ignore'],
+      // Some managers (Volta) pick the version from the folder; the server starts in the user's.
+      cwd: homedir(),
+      // Options of the user's own that could print something else or refuse -p.
+      env: { ...process.env, NODE_OPTIONS: '' },
+    });
+    const real = String(out).trim();
+    return isAbsolute(real) && basename(real).toLowerCase() === 'node.exe' && isFile(real) ? real : node;
+  } catch {
+    return node;
+  }
 }

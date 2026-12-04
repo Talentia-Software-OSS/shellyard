@@ -24,9 +24,16 @@ async function forward(body: Buffer): Promise<void> {
   const sessionId = process.env.SHELLYARD_SESSION_ID;
   const token = process.env.SHELLYARD_HOOK_TOKEN;
   if (!port || !sessionId || !token) return;
+  const fresh = process.env.SHELLYARD_WSL_FRESH;
   await fetch(`http://127.0.0.1:${port}/api/status/${encodeURIComponent(sessionId)}`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-shellyard-hook-token': token },
+    headers: {
+      'content-type': 'application/json',
+      'x-shellyard-hook-token': token,
+      // Claude Code in WSL, as its shell in Linux found: 1, brought back after a restart with no
+      // conversation to continue; 0, told by its launcher to continue one.
+      ...(fresh === '1' || fresh === '0' ? { 'x-shellyard-fresh': fresh } : {}),
+    },
     body: body.toString('utf8'),
     signal: AbortSignal.timeout(2000),
   });
@@ -111,7 +118,9 @@ async function main(): Promise<void> {
   // Reached through the command this script itself ran: do nothing, or it would never end.
   if (process.env[NESTED]) return;
   const body = await readStdin();
-  const command = userCommand();
+  // Claude Code in WSL runs this through interop: the status line of the user's Windows
+  // settings would run here, in Windows, about a session in Linux. ShellYard only listens then.
+  const command = process.env.SHELLYARD_STATUS_FORWARD_ONLY ? null : userCommand();
   const forwarding = forward(body).catch(() => undefined);
   // The user's line is printed as soon as it is ready; a slow server must not hold it back.
   if (command) {

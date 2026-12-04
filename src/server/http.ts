@@ -5,6 +5,7 @@ import { extname, isAbsolute, resolve, sep } from 'node:path';
 import type { ConversationItem, CreateSessionRequest, HookName, Meta } from '../shared/types.js';
 import { classifyHost, healthProof, isChallenge, originAllowed, requestAuthorized, safeEqual } from './auth.js';
 import { MAX_IMAGE_BYTES, readImage, saveImage } from './backgrounds.js';
+import { exportLaunchers, importLaunchers, LaunchersFileError, MAX_IMPORT_BYTES } from './launchers.js';
 import { MAX_SOUND_BYTES, SoundStore } from './sounds.js';
 import { parseHookBody, parseHookRequest, permissionCommand } from './claude-launch.js';
 import { RuleError, type RuleStore } from './area-rules.js';
@@ -26,7 +27,10 @@ import { FolderError, listFolders } from './folders.js';
 import { branches, createWorktree, GitError, removeWorktree, retryWhileBusy, samePath, switchBranch, worktreesOf, worktreeStatus } from './git.js';
 import { assertConfigWritable, ConfigInvalidError, loadConfig, normalizeProfiles, saveConfig } from './config.js';
 import { parseTrim, TRIM_RULE } from '../shared/trim.js';
-import { listConversations } from './conversations.js';
+import { CONVERSATIONS_SHOWN, listConversations } from './conversations.js';
+import { wslOf } from './editor.js';
+import { isWslCommand } from './wsl.js';
+import type { WslConversations } from './wsl-conversations.js';
 import { ScheduleError, type ScheduleStore } from './schedules.js';
 import type { SessionManager } from './session-manager.js';
 import type { StoryInput, StoryStore } from './stories.js';
@@ -61,6 +65,8 @@ export interface HttpDeps {
   onHook?: (sessionId: string, name: HookName) => void;
   /** The figures of the worktrees' uncommitted changes, kept current by what the page reads. */
   changes?: ChangeTracker;
+  /** The conversations of Claude Code run in WSL (Windows only). */
+  wslConversations?: WslConversations;
   port: number;
   /** The host name the page is served on in this start (see newPageHost). */
   pageHost: string;
@@ -111,10 +117,10 @@ function send(res: ServerResponse, status: number, body?: unknown, headers: Reco
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', ...base }).end(JSON.stringify(body));
 }
 
-function readBody(req: IncomingMessage): Promise<string> {
+function readBody(req: IncomingMessage, max = MAX_BODY_BYTES): Promise<string> {
   return new Promise((resolveBody, reject) => {
     const declared = Number(req.headers['content-length'] ?? 0);
-    if (declared > MAX_BODY_BYTES) {
+    if (declared > max) {
       req.resume();
       reject(new HttpError(413, 'Request body too large'));
       return;
@@ -125,7 +131,7 @@ function readBody(req: IncomingMessage): Promise<string> {
     req.on('data', (chunk: Buffer) => {
       if (failed) return;
       size += chunk.length;
-      if (size > MAX_BODY_BYTES) {
+      if (size > max) {
         failed = true;
         reject(new HttpError(413, 'Request body too large'));
         return;
@@ -167,8 +173,9 @@ function readBytes(req: IncomingMessage, max: number): Promise<Buffer> {
   });
 }
 
-async function readJson(req: IncomingMessage): Promise<unknown> {
-  const text = await readBody(req);
+/** `max` is raised only for the few bodies that carry files, such as an import of launchers. */
+async function readJson(req: IncomingMessage, max = MAX_BODY_BYTES): Promise<unknown> {
+  const text = await readBody(req, max);
   try {
     return JSON.parse(text);
   } catch {
@@ -353,6 +360,17 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
     if (typeof reported === 'string') manager.setConversation(sessionId, reported);
   }
 
+  /** A Claude session in WSL named its transcript: where its distribution keeps conversations. */
+  function noteWslTranscript(sessionId: string, body: unknown, header: string | string[] | undefined): void {
+    if (!deps.wslConversations) return;
+    const transcript = (body as { transcript_path?: unknown } | null)?.transcript_path;
+    const session = manager.get(sessionId);
+    const wsl = session ? wslOf(session.command, session.args) : null;
+    if (typeof transcript !== 'string' || !wsl) return;
+    const distro = wsl.distro ?? (typeof header === 'string' ? header : null);
+    if (distro) deps.wslConversations.learn(distro, transcript);
+  }
+
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const hostKind = classifyHost(req.headers.host, deps.port, deps.pageHost);
     if (hostKind === 'foreign') {
@@ -381,6 +399,10 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
       const raw = await readJson(req);
       const parsed = parseHookBody(raw);
       if (!parsed) throw new HttpError(400, 'Unknown hook event');
+      if (parsed.ignore) {
+        send(res, 204);
+        return;
+      }
       const hookedId = decodeId(hookMatch[1]!);
       // A late report from the process a restart replaced: acknowledged, and nothing more.
       if (manager.isRetiredConversation(hookedId, reportedConversation(raw))) {
@@ -403,6 +425,7 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
       }
       if (!manager.hook(hookedId, parsed.name, parsed.idleReminder, parseHookRequest(raw), command)) throw new HttpError(404, 'No such live session');
       noteConversation(hookedId, raw);
+      noteWslTranscript(hookedId, raw, req.headers['x-shellyard-wsl-distro']);
       manager.setLiveCwd(hookedId, (raw as { cwd?: unknown }).cwd);
       if (parsed.name === 'UserPromptSubmit') deps.onPromptSubmitted?.(hookedId);
       deps.onHook?.(hookedId, parsed.name);
@@ -422,13 +445,18 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
       if (!payload) throw new HttpError(400, 'Not a status payload');
       const id = decodeId(statusMatch[1]!);
       // An exited session may still deliver its last figures; an unknown one is refused.
-      const session = manager.get(id);
-      if (!session) throw new HttpError(404, 'No such session');
-      // A late report from the process a restart replaced: its figures and folder are not this one's.
+      if (!manager.get(id)) throw new HttpError(404, 'No such session');
+      // A late report from the process a restart replaced: its figures and folder are not this
+      // one's, nor is what its shim found out.
       if (manager.isRetiredConversation(id, reportedConversation(rawStatus))) {
         send(res, 204);
         return;
       }
+      // What the shim of a session in WSL found out about its conversation (see wslShimScript).
+      const fresh = req.headers['x-shellyard-fresh'];
+      if (fresh === '1') manager.startedFresh(id);
+      else if (fresh === '0') manager.startedContinued(id);
+      const session = manager.get(id)!;
       const story = session.storyId ? deps.stories.list().find((s) => s.id === session.storyId) : undefined;
       // The conversation is named first, so that what is counted here is set against it:
       // the same spending turns up again in the transcript when the session ends.
@@ -438,6 +466,7 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
         storyName: story?.name ?? null,
         resumed: session.resumed,
         conversationId: manager.conversationOf(id),
+        wsl: isWslCommand(session.command),
       });
       deps.usage.learnModelName(payload.modelId, payload.modelName);
       // A session a schedule opened is new, never resumed: its running total is the run's cost.
@@ -482,7 +511,14 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
 
     if (path === '/api/sessions') {
       if (method === 'GET') return send(res, 200, manager.list());
-      if (method === 'POST') return send(res, 201, manager.create(toCreateRequest(await readObject(req))));
+      if (method === 'POST') {
+        const create = toCreateRequest(await readObject(req));
+        // A conversation that is not on Windows is looked for in WSL here, where it can be waited
+        // for: its share may take seconds to answer, and the manager creates without waiting.
+        if (create.resume === undefined || !deps.wslConversations) return send(res, 201, manager.create(create));
+        const conversation = manager.savedConversation(create.resume) ?? (await deps.wslConversations.locate(create.resume));
+        return send(res, 201, manager.create(create, { conversation }));
+      }
       throw new HttpError(405, 'Method not allowed');
     }
 
@@ -556,6 +592,9 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
         if (worktree.prunable) throw new HttpError(422, 'The folder of that worktree is missing');
         const restarted = manager.restartIn(id, worktree.path);
         if (!restarted) throw new HttpError(404, 'No such session');
+        // The new process counts from its own first report: one that continues a conversation
+        // (a WSL launcher's `claude --continue`) is not set against the totals of the old one.
+        deps.usage.forgetSession(id);
         return send(res, 200, restarted);
       }
       if (sessionMatch[2] === '/editor') {
@@ -812,7 +851,10 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
     if (path === '/api/conversations') {
       if (method !== 'GET') throw new HttpError(405, 'Method not allowed');
       const open = manager.openConversations();
-      const items: ConversationItem[] = listConversations().map((c) => ({ ...c, openIn: open.get(c.id) ?? null }));
+      // Those held in WSL come with the others, newest first, each saying where it was held.
+      const inWsl = (await deps.wslConversations?.list()) ?? [];
+      const all = inWsl.length ? [...listConversations(), ...inWsl].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, CONVERSATIONS_SHOWN) : listConversations();
+      const items: ConversationItem[] = all.map((c) => ({ ...c, openIn: open.get(c.id) ?? null }));
       return send(res, 200, items);
     }
 
@@ -1017,6 +1059,32 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
       config.profiles = normalizeProfiles(body);
       saveConfig(config);
       return send(res, 200, config.profiles);
+    }
+
+    if (path === '/api/launchers/export') {
+      if (method !== 'GET') throw new HttpError(405, 'Method not allowed');
+      const { config } = loadConfig();
+      return send(res, 200, exportLaunchers(config, manager.profiles().map((p) => p.id)));
+    }
+
+    if (path === '/api/launchers/import') {
+      if (method !== 'POST') throw new HttpError(405, 'Method not allowed');
+      const body = await readJson(req, MAX_IMPORT_BYTES);
+      if (typeof body !== 'object' || body === null || Array.isArray(body)) throw new HttpError(400, 'Body must be a JSON object');
+      const { document, mode = 'merge' } = body as Record<string, unknown>;
+      if (mode !== 'merge' && mode !== 'replace') throw new HttpError(400, "mode must be 'merge' or 'replace'");
+      assertConfigWritable();
+      const { config } = loadConfig();
+      let result;
+      try {
+        result = importLaunchers(config, document, mode);
+      } catch (e) {
+        if (e instanceof LaunchersFileError) throw new HttpError(400, e.message);
+        throw e;
+      }
+      saveConfig(config);
+      // Saving launchers tells no one by itself: the page reads the launchers again when this answers.
+      return send(res, 200, result);
     }
 
     if (path === '/api/shutdown') {

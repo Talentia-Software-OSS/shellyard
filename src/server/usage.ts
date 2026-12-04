@@ -17,6 +17,8 @@ export interface StatusPayload {
   tokensOut: number | null;
   fiveHour: LimitReading | null;
   sevenDay: LimitReading | null;
+  /** Fable's separate weekly limit; absent unless the payload carried it. */
+  fable?: LimitReading;
 }
 
 /** Version 2: costs come from Claude Code's transcripts (version 1 counted status reports). */
@@ -44,6 +46,8 @@ const dict = <T>(): Dict<T> => Object.create(null) as Dict<T>;
 interface Day {
   models: Dict<Amounts>;
   stories: Dict<Amounts>;
+  /** The part of the two above that sessions inside WSL account for; absent when there is none. */
+  wsl?: { models: Dict<Amounts>; stories: Dict<Amounts> };
 }
 
 export interface ModelTotals {
@@ -106,6 +110,26 @@ function storedReading(v: unknown): LimitReading | null {
   return pct === null || resets === null ? null : { usedPercentage: Math.min(100, pct), resetsAt: resets };
 }
 
+/** At most this many per-model rows are looked at: the list comes from a hosted session. */
+const MAX_MODEL_ROWS = 20;
+
+/**
+ * Fable's weekly limit, if the payload carries one. Claude Code names its per-model weekly
+ * windows `rate_limits.model_scoped`, rows labelled by the server (for instance "Fable"), in
+ * its SDK usage reply; its status line sends only five_hour and seven_day today. Should the
+ * status line gain those rows, they are read here, in the status line's own units
+ * (used_percentage, resets_at in seconds), and anything else is left alone rather than guessed.
+ */
+function fableReading(rows: unknown): LimitReading | null {
+  if (!Array.isArray(rows)) return null;
+  for (const row of rows.slice(0, MAX_MODEL_ROWS)) {
+    if (!isRecord(row) || typeof row.display_name !== 'string' || !/\bfable\b/i.test(row.display_name.slice(0, MAX_NAME))) continue;
+    const r = reading(row);
+    if (r) return r;
+  }
+  return null;
+}
+
 /** Picks out, and checks, the parts of Claude Code's status payload that are used here. */
 export function parseStatusPayload(body: unknown): StatusPayload | null {
   if (!isRecord(body)) return null;
@@ -113,6 +137,7 @@ export function parseStatusPayload(body: unknown): StatusPayload | null {
   const cost = isRecord(body.cost) ? body.cost : {};
   const context = isRecord(body.context_window) ? body.context_window : {};
   const limits = isRecord(body.rate_limits) ? body.rate_limits : {};
+  const fable = fableReading(limits.model_scoped);
   return {
     modelId: text(model.id),
     modelName: text(model.display_name),
@@ -121,6 +146,7 @@ export function parseStatusPayload(body: unknown): StatusPayload | null {
     tokensOut: amount(context.total_output_tokens),
     fiveHour: reading(limits.five_hour),
     sevenDay: reading(limits.seven_day),
+    ...(fable && { fable }),
   };
 }
 
@@ -243,10 +269,17 @@ export class UsageStore {
       for (const [key, d] of Object.entries(raw.days)) {
         if (!/^\d{4}-\d{2}-\d{2}$/.test(key) || !isRecord(d)) continue;
         this.days[key] = { models: readAmounts(d.models), stories: readAmounts(d.stories) };
+        if (isRecord(d.wsl)) this.days[key].wsl = { models: readAmounts(d.wsl.models), stories: readAmounts(d.wsl.stories) };
       }
     }
     if (isRecord(raw.limits)) {
-      this.limits = { fiveHour: storedReading(raw.limits.fiveHour), sevenDay: storedReading(raw.limits.sevenDay), readAt: amount(raw.limits.readAt) };
+      const fable = storedReading(raw.limits.fable);
+      this.limits = {
+        fiveHour: storedReading(raw.limits.fiveHour),
+        sevenDay: storedReading(raw.limits.sevenDay),
+        ...(fable && { fable }),
+        readAt: amount(raw.limits.readAt),
+      };
     }
   }
 
@@ -274,7 +307,7 @@ export class UsageStore {
   record(
     sessionId: string,
     p: StatusPayload,
-    ctx: { storyId: string | null; storyName: string | null; resumed?: boolean; conversationId?: string | null },
+    ctx: { storyId: string | null; storyName: string | null; resumed?: boolean; conversationId?: string | null; wsl?: boolean },
   ): void {
     const now = this.deps.now();
     let changed = false;
@@ -311,7 +344,14 @@ export class UsageStore {
       };
       add(day.models, p.modelId ?? 'unknown', p.modelName ?? p.modelId ?? 'Unknown model');
       const storyId = ctx.storyId ? ctx.storyId.slice(0, MAX_NAME) : '';
-      add(day.stories, storyId, storyId ? (ctx.storyName ?? storyId).slice(0, MAX_NAME) : NO_STORY_LABEL);
+      const storyLabel = storyId ? (ctx.storyName ?? storyId).slice(0, MAX_NAME) : NO_STORY_LABEL;
+      add(day.stories, storyId, storyLabel);
+      if (ctx.wsl) {
+        // Counted a second time apart, so that the view can tell WSL from the machine itself.
+        const inWsl = (day.wsl ??= { models: dict<Amounts>(), stories: dict<Amounts>() });
+        add(inWsl.models, p.modelId ?? 'unknown', p.modelName ?? p.modelId ?? 'Unknown model');
+        add(inWsl.stories, storyId, storyLabel);
+      }
       if (ctx.conversationId && cost.delta > 0) {
         // The stretch of the running total just counted: from where this report started.
         const range = this.live[ctx.conversationId];
@@ -327,10 +367,14 @@ export class UsageStore {
 
     const five = this.accept(p.fiveHour, this.limits.fiveHour, now) ? p.fiveHour : this.limits.fiveHour;
     const seven = this.accept(p.sevenDay, this.limits.sevenDay, now) ? p.sevenDay : this.limits.sevenDay;
-    const accepted = (five === p.fiveHour && p.fiveHour !== null) || (seven === p.sevenDay && p.sevenDay !== null);
+    const storedFable = this.limits.fable ?? null;
+    const fable = this.accept(p.fable ?? null, storedFable, now) ? p.fable! : storedFable;
+    const accepted =
+      (five === p.fiveHour && p.fiveHour !== null) || (seven === p.sevenDay && p.sevenDay !== null) || (p.fable !== undefined && fable === p.fable);
     if (accepted) {
-      if (!sameReading(five, this.limits.fiveHour) || !sameReading(seven, this.limits.sevenDay)) changed = true;
-      this.limits = { fiveHour: five, sevenDay: seven, readAt: now };
+      if (!sameReading(five, this.limits.fiveHour) || !sameReading(seven, this.limits.sevenDay) || !sameReading(fable, storedFable)) changed = true;
+      // Fable's reading is kept only while there is one, so summaries without it stay as they were.
+      this.limits = { fiveHour: five, sevenDay: seven, ...(fable && { fable }), readAt: now };
     }
 
     if (changed) {
@@ -414,6 +458,8 @@ export class UsageStore {
     const now = this.deps.now();
     const models = dict<Amounts>();
     const stories = dict<Amounts>();
+    const wslModels = dict<Amounts>();
+    const wslStories = dict<Amounts>();
     const merge = (into: Dict<Amounts>, from: Dict<Amounts>): void => {
       for (const [key, a] of Object.entries(from)) {
         // Days are visited newest first, so the first label seen is the current name.
@@ -428,13 +474,25 @@ export class UsageStore {
       if (!day) continue;
       merge(models, day.models);
       merge(stories, day.stories);
+      if (day.wsl) {
+        merge(wslModels, day.wsl.models);
+        merge(wslStories, day.wsl.stories);
+      }
     }
     const lines = (bucket: Dict<Amounts>): UsageLine[] =>
       Object.entries(bucket)
         .map(([key, a]) => ({ key, label: a.label, tokensIn: a.tokensIn, tokensOut: a.tokensOut, costUsd: a.costUsd }))
         .sort((a, b) => b.costUsd - a.costUsd || a.label.localeCompare(b.label));
-    const byModel = lines(models).map((l) => ({ ...l, label: this.names[l.key] ?? l.label }));
-    return { costUsd: byModel.reduce((sum, l) => sum + l.costUsd, 0), byModel, byStory: lines(stories) };
+    const named = (bucket: Dict<Amounts>): UsageLine[] => lines(bucket).map((l) => ({ ...l, label: this.names[l.key] ?? l.label }));
+    const total = (ls: UsageLine[]): number => ls.reduce((sum, l) => sum + l.costUsd, 0);
+    const byModel = named(models);
+    const inWsl = named(wslModels);
+    return {
+      costUsd: total(byModel),
+      byModel,
+      byStory: lines(stories),
+      ...(inWsl.length > 0 && { wsl: { costUsd: total(inWsl), byModel: inWsl, byStory: lines(wslStories) } }),
+    };
   }
 
   summary(): UsageSummary {
