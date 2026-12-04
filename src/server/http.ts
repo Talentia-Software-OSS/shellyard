@@ -27,7 +27,7 @@ import { FolderError, listFolders } from './folders.js';
 import { branches, createWorktree, GitError, removeWorktree, retryWhileBusy, samePath, switchBranch, worktreesOf, worktreeStatus } from './git.js';
 import { assertConfigWritable, ConfigInvalidError, loadConfig, normalizeProfiles, saveConfig } from './config.js';
 import { parseTrim, TRIM_RULE } from '../shared/trim.js';
-import { listConversations } from './conversations.js';
+import { CONVERSATIONS_SHOWN, listConversations } from './conversations.js';
 import { wslOf } from './editor.js';
 import { isWslCommand } from './wsl.js';
 import type { WslConversations } from './wsl-conversations.js';
@@ -836,7 +836,7 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
       const open = manager.openConversations();
       // Those held in WSL come with the others, newest first, each saying where it was held.
       const inWsl = (await deps.wslConversations?.list()) ?? [];
-      const all = inWsl.length ? [...listConversations(), ...inWsl].sort((a, b) => b.updatedAt - a.updatedAt) : listConversations();
+      const all = inWsl.length ? [...listConversations(), ...inWsl].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, CONVERSATIONS_SHOWN) : listConversations();
       const items: ConversationItem[] = all.map((c) => ({ ...c, openIn: open.get(c.id) ?? null }));
       return send(res, 200, items);
     }

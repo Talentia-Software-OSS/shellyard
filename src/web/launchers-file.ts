@@ -20,7 +20,8 @@ export function previewLaunchers(doc: unknown, saved: string[]): { total: number
     const id = typeof l === 'object' && l !== null ? (l as { id?: unknown }).id : undefined;
     if (typeof id === 'string' && id) ids.add(id);
   }
-  return { total: ids.size, existing: [...ids].filter((id) => saved.includes(id)).length };
+  // Built-in launchers are here on every machine, changed or not (see importLaunchers).
+  return { total: ids.size, existing: [...ids].filter((id) => saved.includes(id) || id.startsWith('builtin-')).length };
 }
 
 /**

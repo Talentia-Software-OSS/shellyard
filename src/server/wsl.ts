@@ -74,8 +74,9 @@ export function wslClaudeArgs(args: string[]): { args: string[] } | { error: str
   const program = programName(inner[0]!);
   if (program === 'claude') {
     // Run directly, with the arguments exactly as given: the shell in Linux that `--` would go
-    // through reads the same PATH as this one, which reads no profile either.
-    return { args: [...opts, '--exec', 'sh', '-c', `${SOURCE_SHIM}claude "$@"`, 'sh', ...inner.slice(1)] };
+    // through reads the same PATH as this one, which reads no profile either. The program goes
+    // in as $0, so that one named by its path (/opt/claude/bin/claude) is the one that runs.
+    return { args: [...opts, '--exec', 'sh', '-c', `SHELLYARD_CLAUDE_BIN="$0"; ${SOURCE_SHIM}claude "$@"`, inner[0]!, ...inner.slice(1)] };
   }
   if (POSIX_SHELLS.has(program)) {
     const at = inner.findIndex((w, i) => i > 0 && /^-[A-Za-z]*c[A-Za-z]*$/.test(w));
@@ -136,15 +137,15 @@ export function wslShimScript(i: WslShimInput): string {
     '# Written by ShellYard for one session, and removed with it: Claude Code started here',
     '# reports its state to ShellYard. Read by the shell before the launcher\'s own command.',
     'claude() {',
-    '  if [ -n "${SHELLYARD_CLAUDE_STARTED:-}" ]; then command claude --settings "$SHELLYARD_CLAUDE_SETTINGS" "$@"; return; fi',
+    '  if [ -n "${SHELLYARD_CLAUDE_STARTED:-}" ]; then command "${SHELLYARD_CLAUDE_BIN:-claude}" --settings "$SHELLYARD_CLAUDE_SETTINGS" "$@"; return; fi',
     '  SHELLYARD_CLAUDE_STARTED=1',
     '  for shellyard_arg in "$@"; do',
     '    case "$shellyard_arg" in',
-    '      -c|--continue|-r|--resume|--resume=*|--session-id|--session-id=*|--fork-session) command claude --settings "$SHELLYARD_CLAUDE_SETTINGS" "$@"; return ;;',
+    '      -c|--continue|-r|--resume|--resume=*|--session-id|--session-id=*|--fork-session) command "${SHELLYARD_CLAUDE_BIN:-claude}" --settings "$SHELLYARD_CLAUDE_SETTINGS" "$@"; return ;;',
     '    esac',
     '  done',
     `  ${conversation}`,
-    `  command claude --settings "$SHELLYARD_CLAUDE_SETTINGS"${model} "$@"`,
+    `  command "\${SHELLYARD_CLAUDE_BIN:-claude}" --settings "$SHELLYARD_CLAUDE_SETTINGS"${model} "$@"`,
     '}',
     '',
   ].join('\n');

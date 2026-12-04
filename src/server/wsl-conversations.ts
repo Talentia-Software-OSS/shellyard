@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import type { Conversation } from '../shared/types.js';
-import { findConversation, listConversations } from './conversations.js';
+import { findConversation, listConversationsAsync } from './conversations.js';
 import { parseWslList, systemProgram } from './shells.js';
 
 // The conversations of Claude Code run inside WSL. Their transcripts are in Linux, in the home of
@@ -52,7 +52,7 @@ export class WslConversations {
       file: string;
       now: () => number;
       running?: () => Promise<string[]>;
-      list?: (dir: string) => Conversation[];
+      list?: (dir: string) => Conversation[] | Promise<Conversation[]>;
       find?: (id: string, dir: string) => Conversation | null;
     },
   ) {
@@ -96,7 +96,8 @@ export class WslConversations {
     const out: Conversation[] = [];
     for (const k of this.known) {
       if (!running.has(k.distro.toLowerCase())) continue;
-      for (const c of (this.deps.list ?? ((dir) => listConversations({ dir, limit })))(uncPath(k.distro, k.dir))) {
+      const dir = uncPath(k.distro, k.dir);
+      for (const c of await (this.deps.list ?? ((d) => listConversationsAsync({ dir: d, limit })))(dir)) {
         const tagged = { ...c, wsl: k.distro };
         this.seen.set(c.id.toLowerCase(), tagged);
         out.push(tagged);

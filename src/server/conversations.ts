@@ -204,6 +204,26 @@ export function listConversations(opts: { dir?: string; limit?: number } = {}): 
   return out;
 }
 
+/**
+ * The same as listConversations, with the folder walked without blocking: for folders that may be
+ * slow to read, as those of WSL (over its network share). Only the newest transcripts are opened,
+ * and what they say is kept until they change.
+ */
+export async function listConversationsAsync(opts: { dir: string; limit?: number }): Promise<Conversation[]> {
+  const limit = opts.limit ?? DEFAULT_LIMIT;
+  const all = (await listTranscriptFilesAsync(opts.dir)).sort((a, b) => b.mtimeMs - a.mtimeMs);
+  const out: Conversation[] = [];
+  for (const t of all) {
+    if (out.length >= limit) break;
+    const c = toConversation(t);
+    if (c) out.push(c);
+  }
+  return out;
+}
+
+/** How many conversations a list holds at most. */
+export const CONVERSATIONS_SHOWN = DEFAULT_LIMIT;
+
 /** One conversation by its id, or null if there is no such transcript to resume. */
 export function findConversation(id: string, dir: string = claudeProjectsDir()): Conversation | null {
   if (!ID_PATTERN.test(id)) return null;

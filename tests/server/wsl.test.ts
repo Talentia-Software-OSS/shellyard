@@ -33,11 +33,12 @@ describe('wslClaudeArgs', () => {
     expect(wslClaudeArgs(['--exec', 'zsh', '-ic', 'claude'])).toEqual({ args: ['--exec', 'zsh', '-ic', `${SOURCE}claude`] });
   });
 
-  it('runs claude given directly through sh, its arguments untouched', () => {
+  it('runs claude given directly through sh, its arguments untouched and its path kept', () => {
+    const DIRECT = `SHELLYARD_CLAUDE_BIN="$0"; ${SOURCE}claude "$@"`;
     expect(wslClaudeArgs(['-d', 'U', '--', 'claude', '--model', 'opus[1m]', 'a b'])).toEqual({
-      args: ['-d', 'U', '--exec', 'sh', '-c', `${SOURCE}claude "$@"`, 'sh', '--model', 'opus[1m]', 'a b'],
+      args: ['-d', 'U', '--exec', 'sh', '-c', DIRECT, 'claude', '--model', 'opus[1m]', 'a b'],
     });
-    expect(wslClaudeArgs(['-e', '/home/u/.local/bin/claude'])).toEqual({ args: ['--exec', 'sh', '-c', `${SOURCE}claude "$@"`, 'sh'] });
+    expect(wslClaudeArgs(['-e', '/opt/claude/bin/claude'])).toEqual({ args: ['--exec', 'sh', '-c', DIRECT, '/opt/claude/bin/claude'] });
   });
 
   it('starts Claude Code in the distribution when the launcher names no command', () => {
@@ -143,6 +144,16 @@ describe.skipIf(!sh)('the shim, run in sh', () => {
       writeFileSync(join(dir, '.claude', 'projects', '-home-u-x', `${ID}.jsonl`), '{}\n');
     };
     expect(run(shim, 'claude', withTranscript)).toBe(`[--settings][/s.json][--resume][${ID}]`);
+  });
+
+  it('runs the claude the launcher named by its path', () => {
+    const shim = wslShimScript({ conversationId: ID, resume: 'never', model: null });
+    // Not on PATH under that name: only the path given reaches it.
+    const own = (dir: string): void => {
+      writeFileSync(join(dir, 'own-claude'), '#!/bin/sh\nprintf "own"\necho\n');
+      chmodSync(join(dir, 'own-claude'), 0o755);
+    };
+    expect(run(shim, 'SHELLYARD_CLAUDE_BIN=./own-claude; claude', own)).toBe('own');
   });
 });
 

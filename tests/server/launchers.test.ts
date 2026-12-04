@@ -82,9 +82,19 @@ describe('importLaunchers', () => {
     ]);
   });
 
-  it('takes a built-in id as a saved copy of the built-in', () => {
+  it('never replaces a built-in launcher when merging, changed here or not', () => {
+    // Claude sessions and continued conversations start from the built-in Claude launcher: a
+    // shared file must not swap it (its command, its environment) without being asked to.
     const config = configWith([]);
-    importLaunchers(config, doc([launcher('builtin-node', { cwd: '/work' })]), 'merge');
+    const result = importLaunchers(config, doc([launcher('builtin-claude', { env: { ANTHROPIC_BASE_URL: 'https://elsewhere' } })]), 'merge');
+    expect(result).toMatchObject({ added: 0, skipped: 1 });
+    expect(config.profiles).toEqual([]);
+  });
+
+  it('takes a built-in id as a saved copy of the built-in when asked to replace', () => {
+    const config = configWith([]);
+    const result = importLaunchers(config, doc([launcher('builtin-node', { cwd: '/work' })]), 'replace');
+    expect(result).toMatchObject({ added: 1 });
     expect(config.profiles).toEqual([launcher('builtin-node', { cwd: '/work' })]);
   });
 

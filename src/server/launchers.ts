@@ -103,7 +103,11 @@ export function importLaunchers(config: Config, doc: unknown, mode: LaunchersImp
   const added: string[] = [];
   for (const p of applyOrder(launchers, order, (l) => l.id)) {
     const at = config.profiles.findIndex((l) => l.id === p.id);
-    if (at >= 0 && mode !== 'replace') {
+    // A built-in launcher (Claude Code, the shells found here) exists on every machine even when
+    // never changed: a file must not replace it unless asked to, since Claude sessions and
+    // continued conversations start from it.
+    const exists = at >= 0 || p.id.startsWith('builtin-');
+    if (exists && mode !== 'replace') {
       result.skipped++;
       continue;
     }
