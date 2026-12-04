@@ -444,18 +444,19 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
       const payload = parseStatusPayload(rawStatus);
       if (!payload) throw new HttpError(400, 'Not a status payload');
       const id = decodeId(statusMatch[1]!);
-      // What the shim of a session in WSL found out about its conversation (see wslShimScript).
-      const fresh = req.headers['x-shellyard-fresh'];
-      if (fresh === '1') manager.startedFresh(id);
-      else if (fresh === '0') manager.startedContinued(id);
       // An exited session may still deliver its last figures; an unknown one is refused.
-      const session = manager.get(id);
-      if (!session) throw new HttpError(404, 'No such session');
-      // A late report from the process a restart replaced: its figures and folder are not this one's.
+      if (!manager.get(id)) throw new HttpError(404, 'No such session');
+      // A late report from the process a restart replaced: its figures and folder are not this
+      // one's, nor is what its shim found out.
       if (manager.isRetiredConversation(id, reportedConversation(rawStatus))) {
         send(res, 204);
         return;
       }
+      // What the shim of a session in WSL found out about its conversation (see wslShimScript).
+      const fresh = req.headers['x-shellyard-fresh'];
+      if (fresh === '1') manager.startedFresh(id);
+      else if (fresh === '0') manager.startedContinued(id);
+      const session = manager.get(id)!;
       const story = session.storyId ? deps.stories.list().find((s) => s.id === session.storyId) : undefined;
       // The conversation is named first, so that what is counted here is set against it:
       // the same spending turns up again in the transcript when the session ends.
@@ -510,7 +511,14 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
 
     if (path === '/api/sessions') {
       if (method === 'GET') return send(res, 200, manager.list());
-      if (method === 'POST') return send(res, 201, manager.create(toCreateRequest(await readObject(req))));
+      if (method === 'POST') {
+        const create = toCreateRequest(await readObject(req));
+        // A conversation that is not on Windows is looked for in WSL here, where it can be waited
+        // for: its share may take seconds to answer, and the manager creates without waiting.
+        if (create.resume === undefined || !deps.wslConversations) return send(res, 201, manager.create(create));
+        const conversation = manager.savedConversation(create.resume) ?? (await deps.wslConversations.locate(create.resume));
+        return send(res, 201, manager.create(create, { conversation }));
+      }
       throw new HttpError(405, 'Method not allowed');
     }
 
@@ -584,6 +592,9 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
         if (worktree.prunable) throw new HttpError(422, 'The folder of that worktree is missing');
         const restarted = manager.restartIn(id, worktree.path);
         if (!restarted) throw new HttpError(404, 'No such session');
+        // The new process counts from its own first report: one that continues a conversation
+        // (a WSL launcher's `claude --continue`) is not set against the totals of the old one.
+        deps.usage.forgetSession(id);
         return send(res, 200, restarted);
       }
       if (sessionMatch[2] === '/editor') {

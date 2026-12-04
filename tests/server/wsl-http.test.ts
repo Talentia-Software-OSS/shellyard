@@ -70,7 +70,14 @@ describe('http api: Claude Code in WSL', () => {
       gitOf: async () => null,
       headOf: () => null,
     });
-    wsl = new WslConversations({ file: file(), now: Date.now, running: async () => ['Ubuntu'], list: (dir) => folders[dir] ?? [] });
+    wsl = new WslConversations({
+      file: file(),
+      now: Date.now,
+      running: async () => ['Ubuntu'],
+      list: (dir) => folders[dir] ?? [],
+      // Answers later, as the share of a distribution does.
+      find: async (id, dir) => folders[dir]?.find((c) => c.id === id) ?? null,
+    });
     server.on(
       'request',
       createRequestHandler({
@@ -127,6 +134,21 @@ describe('http api: Claude Code in WSL', () => {
     const r = await call('GET', '/api/conversations');
     expect(r.status).toBe(200);
     expect(r.json()).toEqual([{ id: ID, title: 'In Linux', cwd: '/home/u/p', updatedAt: 5, wsl: 'Ubuntu', openIn: null }]);
+  });
+
+  it('continues a conversation held in WSL that no list showed: a page left open across a restart', async () => {
+    folders[uncPath('Ubuntu', '/home/u/.claude/projects')] = [{ id: ID, title: 'In Linux', cwd: '/home/u/p', updatedAt: 5 }];
+    wsl.learn('Ubuntu', `/home/u/.claude/projects/p/${ID}.jsonl`);
+    const r = await call('POST', '/api/sessions', { body: JSON.stringify({ resume: ID }) });
+    expect(r.status).toBe(201);
+    expect(r.json()).toMatchObject({ kind: 'claude', command: 'wsl', resumed: true, error: null });
+    expect(r.json().args.slice(0, 4)).toEqual(['-d', 'Ubuntu', '--cd', '/home/u/p']);
+
+    // One that is nowhere is refused as before, and the same one is not opened twice.
+    const missing = await call('POST', '/api/sessions', { body: JSON.stringify({ resume: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' }) });
+    expect(missing.json().error).toMatch(/Conversation not found/);
+    const again = await call('POST', '/api/sessions', { body: JSON.stringify({ resume: ID }) });
+    expect(again.json().error).toBeTruthy();
   });
 
   describe('a session brought back after a restart', () => {

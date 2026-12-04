@@ -399,7 +399,11 @@ export function TerminalView(props: {
       const key = e.key.toLowerCase();
       if (key === 'c' && term.hasSelection()) {
         if (ctrlCCopies(browserPlatform(), e.shiftKey)) clearAfterCopy(term.textarea, () => term.clearSelection());
-        else copySelection(term);
+        else {
+          // With Shift the key is also the browser's own (it opens the developer tools): it is taken here.
+          if (e.shiftKey) e.preventDefault();
+          copySelection(term);
+        }
         return false;
       }
       if (key === 'v') return false;

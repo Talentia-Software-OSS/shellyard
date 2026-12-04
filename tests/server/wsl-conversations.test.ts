@@ -30,7 +30,7 @@ describe('projectsDirOf', () => {
 
 describe('uncPath', () => {
   it('turns a Linux folder of a distribution into the path Windows reaches it by', () => {
-    expect(uncPath('Ubuntu-22.04', '/home/u/.claude/projects')).toBe('\\\\wsl.localhost\\Ubuntu-22.04\\home\\u\\.claude\\projects');
+    expect(uncPath('Ubuntu-22.04', '/home/u/.claude/projects')).toBe('\\\\wsl$\\Ubuntu-22.04\\home\\u\\.claude\\projects');
   });
 });
 
@@ -156,12 +156,63 @@ describe('WslConversations', () => {
       expect(t.s.find(ID_A)).toBeNull();
     });
 
-    it('looks in the folders learned for one no list showed: a page left open across a restart', () => {
+    it('looks in the folders learned for one no list showed: a page left open across a restart', async () => {
       const ubuntu = uncPath('Ubuntu', '/home/u/.claude/projects');
       const t = store({ running: [], folders: { [ubuntu]: [conversation(ID_B, '/home/u/app')] } });
       t.s.learn('Ubuntu', `/home/u/.claude/projects/p/${ID_B}.jsonl`);
-      expect(t.s.find(ID_B)).toMatchObject({ id: ID_B, cwd: '/home/u/app', wsl: 'Ubuntu' });
-      expect(t.s.find(ID_A)).toBeNull();
+      // Reading nothing, find does not know it; locate reads the folders, and find knows it after.
+      expect(t.s.find(ID_B)).toBeNull();
+      expect(await t.s.locate(ID_B.toUpperCase())).toMatchObject({ id: ID_B, cwd: '/home/u/app', wsl: 'Ubuntu' });
+      expect(t.s.find(ID_B)).toMatchObject({ id: ID_B, wsl: 'Ubuntu' });
+      expect(await t.s.locate(ID_A)).toBeNull();
+    });
+
+    it('locates in the running distributions first, and starts a stopped one only when they do not hold it', async () => {
+      const ubuntu = uncPath('Ubuntu', '/home/u/.claude/projects');
+      const debian = uncPath('Debian', '/home/d/.claude/projects');
+      const looked: string[] = [];
+      const s = new WslConversations({
+        file: file(),
+        now: new FakeClock().now,
+        running: async () => ['debian'],
+        find: (id, dir) => {
+          looked.push(dir);
+          return dir === debian && id === ID_B ? conversation(ID_B, '/home/d/x') : dir === ubuntu && id === ID_A ? conversation(ID_A, '/home/u/app') : null;
+        },
+      });
+      s.learn('Ubuntu', `/home/u/.claude/projects/p/${ID_A}.jsonl`);
+      s.learn('Debian', `/home/d/.claude/projects/p/${ID_B}.jsonl`);
+      expect(await s.locate(ID_B)).toMatchObject({ wsl: 'Debian' });
+      expect(looked).toEqual([debian]);
+      // Found once, it is not looked for again.
+      await s.locate(ID_B);
+      expect(looked).toEqual([debian]);
+      expect(await s.locate(ID_A)).toMatchObject({ wsl: 'Ubuntu' });
+      expect(looked).toEqual([debian, debian, ubuntu]);
+    });
+
+    it('reads the folders once for one conversation asked after twice at a time, and not at all for what is no id', async () => {
+      const ubuntu = uncPath('Ubuntu', '/home/u/.claude/projects');
+      let looked = 0;
+      const s = new WslConversations({
+        file: file(),
+        now: new FakeClock().now,
+        running: async () => ['Ubuntu'],
+        find: async (id, dir) => {
+          looked++;
+          return dir === ubuntu && id === ID_B ? conversation(ID_B, '/home/u/app') : null;
+        },
+      });
+      s.learn('Ubuntu', `/home/u/.claude/projects/p/${ID_B}.jsonl`);
+      const both = await Promise.all([s.locate(ID_B), s.locate(ID_B.toUpperCase())]);
+      expect(both.map((c) => c?.id)).toEqual([ID_B, ID_B]);
+      expect(looked).toBe(1);
+      expect(await s.locate('../../etc/passwd')).toBeNull();
+      expect(looked).toBe(1);
+      // One that is nowhere is looked for again when asked again.
+      await s.locate(ID_A);
+      await s.locate(ID_A);
+      expect(looked).toBe(3);
     });
   });
 });

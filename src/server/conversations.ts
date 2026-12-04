@@ -217,6 +217,39 @@ export async function listConversationsAsync(opts: { dir: string; limit?: number
   return newest(await listTranscriptFilesAsync(opts.dir), opts.limit);
 }
 
+/** Whether a text has the form of a conversation's id. */
+export function isConversationId(id: string): boolean {
+  return ID_PATTERN.test(id);
+}
+
+/**
+ * The same as findConversation, without blocking, for a folder that may be slow to read (see
+ * listConversationsAsync). Only the names are read, and the one transcript found: asking after
+ * every file costs about a millisecond each over the share of WSL.
+ */
+export async function findConversationAsync(id: string, dir: string): Promise<Conversation | null> {
+  if (!ID_PATTERN.test(id)) return null;
+  const wanted = `${id}.jsonl`.toLowerCase();
+  let projects: string[];
+  try {
+    projects = await readdir(dir);
+  } catch {
+    return null;
+  }
+  for (const project of projects) {
+    try {
+      const name = (await readdir(join(dir, project))).find((n) => n.toLowerCase() === wanted);
+      if (!name) continue;
+      const file = join(dir, project, name);
+      const s = await stat(file);
+      if (s.isFile()) return toConversation({ id: name.slice(0, -'.jsonl'.length), file, mtimeMs: s.mtimeMs, size: s.size });
+    } catch {
+      // a file, a folder that cannot be read, or a transcript gone since it was listed
+    }
+  }
+  return null;
+}
+
 /** How many conversations a list holds at most. */
 export const CONVERSATIONS_SHOWN = DEFAULT_LIMIT;
 

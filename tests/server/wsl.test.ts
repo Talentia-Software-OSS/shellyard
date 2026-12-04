@@ -27,8 +27,10 @@ describe('isWslCommand and splitWslArgs', () => {
 
   it('takes `~` (start in the home folder) for an option of wsl, not for the command', () => {
     expect(splitWslArgs(['~', '-d', 'U', '--', 'bash', '-lic', 'claude'])).toEqual({ opts: ['~', '-d', 'U'], inner: ['bash', '-lic', 'claude'], form: 'dashdash' });
-    expect(splitWslArgs(['-d', 'U', '~', 'bash', '-c', 'x'])).toEqual({ opts: ['-d', 'U', '~'], inner: ['bash', '-c', 'x'], form: 'bare' });
     expect(wslClaudeArgs(['~'])).toEqual({ args: ['~', '--exec', 'sh', '-lc', `${SOURCE}claude`] });
+    // Only as the first word: after an option wsl itself takes it for the command to run.
+    expect(splitWslArgs(['-d', 'U', '~', 'bash', '-c', 'x'])).toEqual({ opts: ['-d', 'U'], inner: ['~', 'bash', '-c', 'x'], form: 'bare' });
+    expect(wslClaudeArgs(['-d', 'U', '~'])).toHaveProperty('error');
   });
 });
 
@@ -209,6 +211,13 @@ describe.skipIf(!sh)('the shim, run in sh', () => {
     // A conversation of the user's own choosing that is a new one says nothing.
     expect(run(shim, 'claude --session-id abc', said)).toBe('fresh=[]');
     expect(run(shim, 'claude', said)).toBe('fresh=[]');
+    // Said for that one run, whose result is kept: a claude after it starts on its own.
+    expect(run(shim, 'claude --continue; claude', said)).toBe('fresh=[0]\nfresh=[]');
+    const failing = (dir: string): void => {
+      writeFileSync(join(dir, 'bin', 'claude'), '#!/bin/sh\necho "fresh=[${SHELLYARD_WSL_FRESH:-}]"\n[ "$3" != --continue ]\n');
+    };
+    expect(run(shim, 'claude --continue || claude', failing)).toBe('fresh=[0]\nfresh=[]');
+    expect(run(shim, 'claude --continue && echo went', failing)).toBe('fresh=[0]');
   });
 
   it('continues a conversation brought back after a restart only if Linux holds its transcript', () => {

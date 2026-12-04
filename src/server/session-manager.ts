@@ -36,7 +36,7 @@ export interface ManagerDeps {
   stories?: () => Story[];
   /** Looks up a saved Claude Code conversation. Defaults to reading Claude Code's own files. */
   findConversation?: (id: string) => Conversation | null;
-  /** A conversation held in WSL, as the Conversations view listed it (see wsl-conversations.ts). */
+  /** A conversation held in WSL that is known already, without reading anything (see wsl-conversations.ts). */
   findWslConversation?: (id: string) => Conversation | null;
   /** Reads the git worktrees around a folder. Defaults to running git. */
   gitOf?: (folder: string) => Promise<WorktreeListing | null>;
@@ -210,11 +210,16 @@ export class SessionManager {
     return applyOrder(all, this.deps.config().profileOrder ?? [], (p) => p.id);
   }
 
+  /** A conversation saved on this machine (not one held in WSL), or null. */
+  savedConversation(id: string): Conversation | null {
+    return (this.deps.findConversation ?? findConversation)(id);
+  }
+
   /**
    * Creates a session. A bad folder, an unknown command or a failed start does not throw:
    * the session is created already exited, carrying the reason, so the UI can show it.
    */
-  create(req: CreateSessionRequest, opts: { continueConversation?: string } = {}): SessionInfo {
+  create(req: CreateSessionRequest, opts: { continueConversation?: string; conversation?: Conversation | null } = {}): SessionInfo {
     const now = this.deps.now();
     const id = randomUUID();
     let profile: Profile | undefined;
@@ -223,7 +228,8 @@ export class SessionManager {
     // Continuing a saved conversation: it decides the folder, and Claude Code runs it.
     let conversation: Conversation | null = null;
     if (req.resume !== undefined) {
-      conversation = (this.deps.findConversation ?? findConversation)(req.resume) ?? this.deps.findWslConversation?.(req.resume) ?? null;
+      // Looked up already by a caller that could wait for it (a conversation held in WSL), or here.
+      conversation = opts.conversation !== undefined ? opts.conversation : (this.savedConversation(req.resume) ?? this.deps.findWslConversation?.(req.resume) ?? null);
       if (!conversation) problem = 'Conversation not found. It may have been deleted, or nothing was ever asked in it.';
       else {
         problem = this.alreadyOpen(conversation.id);

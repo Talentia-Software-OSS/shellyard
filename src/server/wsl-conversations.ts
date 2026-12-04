@@ -1,11 +1,11 @@
 import { execFile } from 'node:child_process';
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import type { Conversation } from '../shared/types.js';
-import { findConversation, listConversationsAsync } from './conversations.js';
+import { findConversationAsync, isConversationId, listConversationsAsync } from './conversations.js';
 import { parseWslList, systemProgram } from './shells.js';
 
 // The conversations of Claude Code run inside WSL. Their transcripts are in Linux, in the home of
-// the user there (~/.claude/projects), which Windows reaches as \\wsl.localhost\<distro>\….
+// the user there (~/.claude/projects), which Windows reaches as \\wsl$\<distro>\….
 //
 // Where that is gets learned from the sessions themselves: every hook of a Claude session names
 // its transcript. The folders learned are kept, so that the list works after a restart. Only the
@@ -28,9 +28,12 @@ export function projectsDirOf(transcriptPath: string): string | null {
   return at > 0 ? transcriptPath.slice(0, at + '/projects'.length) : null;
 }
 
-/** A Linux folder of a distribution, as Windows reaches it. */
+/**
+ * A Linux folder of a distribution, as Windows reaches it. By the share's first name, wsl$: every
+ * WSL serves it, while the WSL that comes with Windows 10 does not know the newer wsl.localhost.
+ */
 export function uncPath(distro: string, linuxDir: string): string {
-  return `\\\\wsl.localhost\\${distro}${linuxDir.replace(/\//g, '\\')}`;
+  return `\\\\wsl$\\${distro}${linuxDir.replace(/\//g, '\\')}`;
 }
 
 /** The distributions running now (`wsl --list --running`); empty when WSL cannot be asked. */
@@ -45,6 +48,7 @@ export function runningDistros(): Promise<string[]> {
 export class WslConversations {
   private known: Known[] = [];
   private seen = new Map<string, Conversation>();
+  private locating = new Map<string, Promise<Conversation | null>>();
   private running: { at: number; names: Promise<string[]> } | null = null;
 
   constructor(
@@ -53,7 +57,7 @@ export class WslConversations {
       now: () => number;
       running?: () => Promise<string[]>;
       list?: (dir: string) => Conversation[] | Promise<Conversation[]>;
-      find?: (id: string, dir: string) => Conversation | null;
+      find?: (id: string, dir: string) => Conversation | null | Promise<Conversation | null>;
     },
   ) {
     try {
@@ -106,17 +110,40 @@ export class WslConversations {
     return out;
   }
 
+  /** A conversation the list showed or locate found, to continue in its distribution. Reads nothing. */
+  find(id: string): Conversation | null {
+    return this.seen.get(id.toLowerCase()) ?? null;
+  }
+
   /**
    * A conversation to continue in its distribution: one the list showed, else looked for in the
-   * folders learned (a page left open across a restart of the server). Asked only when the user
-   * continues a conversation that is not on Windows, so starting a stopped distribution is fine.
+   * folders learned (a page left open across a restart of the server), without blocking: the
+   * share of a distribution may take seconds to answer. The running distributions are read first;
+   * a stopped one is started only when none of those holds the conversation. Asked only when the
+   * user continues a conversation that is not on Windows, so starting one is fine.
    */
-  find(id: string): Conversation | null {
-    const shown = this.seen.get(id.toLowerCase());
-    if (shown) return shown;
-    for (const k of this.known) {
-      const found = (this.deps.find ?? findConversation)(id, uncPath(k.distro, k.dir));
-      if (found) return { ...found, wsl: k.distro };
+  locate(id: string): Promise<Conversation | null> {
+    const key = id.toLowerCase();
+    const shown = this.find(id);
+    if (shown || this.known.length === 0 || !isConversationId(id)) return Promise.resolve(shown);
+    // Asked again while the folders are being read (an impatient second click): the same answer.
+    let search = this.locating.get(key);
+    if (!search) {
+      search = this.search(id).finally(() => this.locating.delete(key));
+      this.locating.set(key, search);
+    }
+    return search;
+  }
+
+  private async search(id: string): Promise<Conversation | null> {
+    const running = new Set((await this.runningNow()).map((n) => n.toLowerCase()));
+    const isRunning = (k: Known): boolean => running.has(k.distro.toLowerCase());
+    for (const k of [...this.known.filter(isRunning), ...this.known.filter((k) => !isRunning(k))]) {
+      const found = await (this.deps.find ?? findConversationAsync)(id, uncPath(k.distro, k.dir));
+      if (!found) continue;
+      const tagged = { ...found, wsl: k.distro };
+      this.seen.set(found.id.toLowerCase(), tagged);
+      return tagged;
     }
     return null;
   }

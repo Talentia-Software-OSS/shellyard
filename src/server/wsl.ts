@@ -62,8 +62,9 @@ export function splitWslArgs(args: string[]): { opts: string[]; inner: string[];
       i++;
       continue;
     }
-    // `wsl ~` starts in the home folder of Linux: an option of wsl's, not a command.
-    if (a === '~') continue;
+    // `wsl ~` starts in the home folder of Linux: an option of wsl's, not a command. Only as its
+    // first word: anywhere else wsl takes `~` for the command.
+    if (a === '~' && i === 0) continue;
     if (!a.startsWith('-')) return { opts: args.slice(0, i), inner: args.slice(i), form: 'bare' };
   }
   return { opts: args, inner: [], form: 'none' };
@@ -231,7 +232,8 @@ export interface WslShimInput {
  * (`--continue`, `--resume`), gets the settings only: Claude Code refuses an id in use, or
  * an id beside `--resume`; ShellYard then learns the conversation from the hooks. One told to
  * continue a conversation says so through the status line (SHELLYARD_WSL_FRESH=0): its first
- * figures are the totals of earlier runs, which are not to be counted again.
+ * figures are the totals of earlier runs, which are not to be counted again. That is said for
+ * that one run: a `claude` after it (`claude --continue || claude`) starts a conversation of its own.
  */
 export function wslShimScript(i: WslShimInput): string {
   const id = shellQuote(i.conversationId);
@@ -264,7 +266,7 @@ export function wslShimScript(i: WslShimInput): string {
     '  SHELLYARD_CLAUDE_STARTED=1',
     '  for shellyard_arg in "$@"; do',
     '    case "$shellyard_arg" in',
-    '      -c|--continue|-r|--resume|--resume=*|--fork-session) export SHELLYARD_WSL_FRESH=0; shellyard_run "$@"; return ;;',
+    '      -c|--continue|-r|--resume|--resume=*|--fork-session) export SHELLYARD_WSL_FRESH=0; shellyard_run "$@"; set -- "$?"; unset SHELLYARD_WSL_FRESH; return "$1" ;;',
     '      --session-id|--session-id=*) shellyard_run "$@"; return ;;',
     '    esac',
     '  done',
