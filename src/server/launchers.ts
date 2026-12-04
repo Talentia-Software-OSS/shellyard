@@ -125,7 +125,10 @@ export function importLaunchers(config: Config, doc: unknown, mode: LaunchersImp
     }
   }
   // Without an order of their own the launchers follow the config, where the new ones are last
-  // already; with one, the new ones are put at its end, after those the user placed.
-  if (config.profileOrder.length > 0) config.profileOrder = [...config.profileOrder.filter((id) => !added.includes(id)), ...added];
+  // already; with one, the new ones are put at its end, after those the user placed. A built-in
+  // launcher saved for the first time is not new to the order: it keeps the place it has there.
+  const placed = new Set(config.profileOrder);
+  const last = added.filter((id) => !(id.startsWith('builtin-') && placed.has(id)));
+  if (config.profileOrder.length > 0) config.profileOrder = [...config.profileOrder.filter((id) => !last.includes(id)), ...last];
   return result;
 }

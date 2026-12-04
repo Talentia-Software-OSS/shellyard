@@ -365,8 +365,9 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
     if (!deps.wslConversations) return;
     const transcript = (body as { transcript_path?: unknown } | null)?.transcript_path;
     const session = manager.get(sessionId);
-    if (typeof transcript !== 'string' || !session || !isWslCommand(session.command)) return;
-    const distro = wslOf(session.command, session.args)?.distro ?? (typeof header === 'string' ? header : null);
+    const wsl = session ? wslOf(session.command, session.args) : null;
+    if (typeof transcript !== 'string' || !wsl) return;
+    const distro = wsl.distro ?? (typeof header === 'string' ? header : null);
     if (distro) deps.wslConversations.learn(distro, transcript);
   }
 
@@ -443,7 +444,10 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
       const payload = parseStatusPayload(rawStatus);
       if (!payload) throw new HttpError(400, 'Not a status payload');
       const id = decodeId(statusMatch[1]!);
-      if (req.headers['x-shellyard-fresh'] === '1') manager.startedFresh(id);
+      // What the shim of a session in WSL found out about its conversation (see wslShimScript).
+      const fresh = req.headers['x-shellyard-fresh'];
+      if (fresh === '1') manager.startedFresh(id);
+      else if (fresh === '0') manager.startedContinued(id);
       // An exited session may still deliver its last figures; an unknown one is refused.
       const session = manager.get(id);
       if (!session) throw new HttpError(404, 'No such session');

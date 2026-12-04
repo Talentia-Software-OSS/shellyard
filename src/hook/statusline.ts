@@ -24,13 +24,15 @@ async function forward(body: Buffer): Promise<void> {
   const sessionId = process.env.SHELLYARD_SESSION_ID;
   const token = process.env.SHELLYARD_HOOK_TOKEN;
   if (!port || !sessionId || !token) return;
+  const fresh = process.env.SHELLYARD_WSL_FRESH;
   await fetch(`http://127.0.0.1:${port}/api/status/${encodeURIComponent(sessionId)}`, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
       'x-shellyard-hook-token': token,
-      // Claude Code in WSL, brought back after a restart, found no conversation to continue.
-      ...(process.env.SHELLYARD_WSL_FRESH === '1' ? { 'x-shellyard-fresh': '1' } : {}),
+      // Claude Code in WSL, as its shell in Linux found: 1, brought back after a restart with no
+      // conversation to continue; 0, told by its launcher to continue one.
+      ...(fresh === '1' || fresh === '0' ? { 'x-shellyard-fresh': fresh } : {}),
     },
     body: body.toString('utf8'),
     signal: AbortSignal.timeout(2000),

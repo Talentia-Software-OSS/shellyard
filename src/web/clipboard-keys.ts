@@ -106,9 +106,35 @@ export function rightClickAction(o: {
 }
 
 /**
- * Whether Ctrl+C is the browser's own copy key, so that a copy event follows the key press.
- * Not on Apple systems, where the copy key is Cmd+C and Ctrl+C is only a key.
+ * Follows whether the browser refuses this page the clipboard (the user answered "Block" when a
+ * right-click first pasted): reading it would then do nothing, and the menu is the way left to
+ * paste. A browser that does not say (Firefox and Safari know no such permission) counts as not
+ * refusing. Returns the reading, to be asked at each click.
  */
-export function ctrlCCopies(platform: string): boolean {
-  return !/^(Mac|iP)/i.test(platform);
+export function watchClipboardRead(permissions: Pick<Permissions, 'query'> | undefined = navigator.permissions): () => boolean {
+  let refused = false;
+  try {
+    permissions
+      ?.query({ name: 'clipboard-read' as PermissionName })
+      .then((status) => {
+        const read = (): void => {
+          refused = status.state === 'denied';
+        };
+        read();
+        status.addEventListener('change', read);
+      })
+      .catch(() => undefined);
+  } catch {
+    // A browser that throws on a permission it does not know: nothing is refused.
+  }
+  return () => refused;
+}
+
+/**
+ * Whether Ctrl+C is the browser's own copy key, so that a copy event follows the key press.
+ * Not on Apple systems, where the copy key is Cmd+C and Ctrl+C is only a key; and not with Shift
+ * (the copy key of Linux terminals), which no browser takes for a copy.
+ */
+export function ctrlCCopies(platform: string, shiftKey = false): boolean {
+  return !shiftKey && !/^(Mac|iP)/i.test(platform);
 }

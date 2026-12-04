@@ -24,6 +24,12 @@ describe('isWslCommand and splitWslArgs', () => {
     expect(splitWslArgs(['-d', 'U', '-u', 'root', 'bash', '-c', 'x'])).toEqual({ opts: ['-d', 'U', '-u', 'root'], inner: ['bash', '-c', 'x'], form: 'bare' });
     expect(splitWslArgs(['-d', 'U', '--cd', '~'])).toEqual({ opts: ['-d', 'U', '--cd', '~'], inner: [], form: 'none' });
   });
+
+  it('takes `~` (start in the home folder) for an option of wsl, not for the command', () => {
+    expect(splitWslArgs(['~', '-d', 'U', '--', 'bash', '-lic', 'claude'])).toEqual({ opts: ['~', '-d', 'U'], inner: ['bash', '-lic', 'claude'], form: 'dashdash' });
+    expect(splitWslArgs(['-d', 'U', '~', 'bash', '-c', 'x'])).toEqual({ opts: ['-d', 'U', '~'], inner: ['bash', '-c', 'x'], form: 'bare' });
+    expect(wslClaudeArgs(['~'])).toEqual({ args: ['~', '--exec', 'sh', '-lc', `${SOURCE}claude`] });
+  });
 });
 
 describe('wslClaudeArgs', () => {
@@ -191,6 +197,18 @@ describe.skipIf(!sh)('the shim, run in sh', () => {
     const shim = wslShimScript({ conversationId: ID, resume: 'never', model: null });
     expect(run(shim, 'claude --continue')).toBe('[--settings][/s.json][--continue]');
     expect(run(shim, 'claude -r abc')).toBe('[--settings][/s.json][-r][abc]');
+  });
+
+  it('says that the launcher itself continues a conversation, whose earlier spending is not new', () => {
+    const shim = wslShimScript({ conversationId: ID, resume: 'never', model: null });
+    const said = (dir: string): void => {
+      writeFileSync(join(dir, 'bin', 'claude'), '#!/bin/sh\necho "fresh=[${SHELLYARD_WSL_FRESH:-}]"\n');
+    };
+    expect(run(shim, 'claude --continue', said)).toBe('fresh=[0]');
+    expect(run(shim, 'claude --resume abc', said)).toBe('fresh=[0]');
+    // A conversation of the user's own choosing that is a new one says nothing.
+    expect(run(shim, 'claude --session-id abc', said)).toBe('fresh=[]');
+    expect(run(shim, 'claude', said)).toBe('fresh=[]');
   });
 
   it('continues a conversation brought back after a restart only if Linux holds its transcript', () => {

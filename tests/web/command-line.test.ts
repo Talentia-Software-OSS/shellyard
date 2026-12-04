@@ -32,6 +32,8 @@ describe('looksLikeWslClaude', () => {
     expect(looksLikeWslClaude('wsl', ['-d', 'Ubuntu', '--', 'bash', '-lic', 'claude'])).toBe(true);
     expect(looksLikeWslClaude('C:\\Windows\\System32\\wsl.exe', ['--', 'bash', '-lic', 'cd x && claude --verbose'])).toBe(true);
     expect(looksLikeWslClaude('wsl', ['-e', '/home/u/.local/bin/claude'])).toBe(true);
+    expect(looksLikeWslClaude('wsl', ['--', 'bash', '-lic', 'claude; exec bash'])).toBe(true);
+    expect(looksLikeWslClaude('wsl', ['--', 'bash', '-lic', '(cd x && claude)'])).toBe(true);
   });
   it('leaves other launchers alone', () => {
     expect(looksLikeWslClaude('wsl', ['-d', 'Ubuntu'])).toBe(false);

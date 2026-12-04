@@ -149,5 +149,14 @@ describe('http api: Claude Code in WSL', () => {
       expect(await spent()).toBeCloseTo(0.75);
       expect(mgr.get(s.id)!.resumed).toBe(false);
     });
+
+    it('counts from where the conversation was when the launcher itself continued it', async () => {
+      const s = mgr.create({ kind: 'claude', command: 'wsl', args: ['-d', 'Ubuntu', '--', 'bash', '-lic', 'claude --continue'], cwd: home.dir() });
+      expect(s.resumed).toBe(false);
+      await call('POST', `/api/status/${s.id}`, { hook: true, headers: { 'x-shellyard-fresh': '0' }, body: report(4) });
+      await call('POST', `/api/status/${s.id}`, { hook: true, headers: { 'x-shellyard-fresh': '0' }, body: report(4.5) });
+      expect(await spent()).toBeCloseTo(0.5);
+      expect(mgr.get(s.id)!.resumed).toBe(true);
+    });
   });
 });

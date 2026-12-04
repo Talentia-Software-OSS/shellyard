@@ -36,5 +36,6 @@ export function joinCommandLine(parts: readonly string[]): string {
 export function looksLikeWslClaude(command: string, args: readonly string[]): boolean {
   const name = command.replace(/\\/g, '/').split('/').pop()!.toLowerCase();
   if (name !== 'wsl' && name !== 'wsl.exe') return false;
-  return args.some((a) => /(^|[\s;&|(/])claude(\s|$)/.test(a));
+  // `claude` as a word of its own, whatever ends the command: `claude; exec bash`, `(claude)`.
+  return args.some((a) => /(^|[\s;&|(/])claude($|[\s;&|)])/.test(a));
 }

@@ -109,6 +109,17 @@ describe('SessionManager: a conversation held in WSL', () => {
     expect(mgr.get(resumed.id)!.resumed).toBe(true);
   });
 
+  it('takes a session whose launcher continues a conversation itself as resumed', () => {
+    const s = mgr.create({ kind: 'claude', command: 'wsl', args: ['-d', 'Ubuntu-22.04', '--', 'bash', '-lic', 'claude --continue'] });
+    expect(s.resumed).toBe(false);
+    mgr.startedContinued(s.id);
+    expect(mgr.get(s.id)!.resumed).toBe(true);
+    // Only said of Claude Code in WSL: elsewhere the server knows what it started.
+    const shell = mgr.create({ kind: 'shell', command: 'wsl', args: ['-d', 'Ubuntu-22.04'] });
+    mgr.startedContinued(shell.id);
+    expect(mgr.get(shell.id)!.resumed).toBe(false);
+  });
+
   it('does not continue by its id a conversation another session holds', () => {
     const first = mgr.create({ resume: ID });
     const again = mgr.create({ kind: 'claude', command: 'wsl', args: ['-d', 'Ubuntu-22.04'] }, { continueConversation: ID });

@@ -598,6 +598,18 @@ export class SessionManager {
     this.emitChange();
   }
 
+  /**
+   * The launcher of a session in WSL told Claude Code itself to continue a conversation
+   * (`claude --continue`; the shim says so through the status line): the totals it first reports
+   * are those of earlier runs, counted already (see UsageStore.record).
+   */
+  startedContinued(id: string): void {
+    const entry = this.entries.get(id);
+    if (!entry || entry.info.kind !== 'claude' || entry.info.resumed || !isWslCommand(entry.info.command)) return;
+    entry.info.resumed = true;
+    this.emitChange();
+  }
+
   /** Whether a report naming this conversation comes from a process restartIn has replaced. */
   isRetiredConversation(id: string, conversationId: unknown): boolean {
     if (typeof conversationId !== 'string') return false;

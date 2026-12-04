@@ -6,7 +6,7 @@ import '@xterm/xterm/css/xterm.css';
 import { useEffect, useRef, useState } from 'react';
 import type { TerminalBackground, TerminalFont } from '../../shared/types.js';
 import { backgroundUrl } from '../api.js';
-import { browserPlatform, clearAfterCopy, copyText, ctrlCCopies, imagePasteKeys, inDesktopApp, rightClickAction } from '../clipboard-keys.js';
+import { browserPlatform, clearAfterCopy, copyText, ctrlCCopies, imagePasteKeys, inDesktopApp, rightClickAction, watchClipboardRead } from '../clipboard-keys.js';
 import type { DesktopBridge } from '../notify.js';
 import { getSocket, getState, onThemeChange } from '../store.js';
 import { hostStyle, terminalFont, terminalLook } from '../terminal-look.js';
@@ -27,6 +27,13 @@ const SEARCH_DECORATIONS: NonNullable<ISearchOptions['decorations']> = {
 
 function cssVar(name: string, fallback: string): string {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
+}
+
+let readRefused: (() => boolean) | undefined;
+/** Whether the browser refuses the page the clipboard; watched from the first terminal on, for all of them. */
+function clipboardReadRefused(): boolean {
+  readRefused ??= watchClipboardRead();
+  return readRefused();
 }
 
 /**
@@ -316,18 +323,15 @@ export function TerminalView(props: {
 
     const input = term.onData((data) => socket.send({ t: 'input', id: sessionId, data }));
 
+    // The key to send this session in place of a paste of these clipboard types, or null.
+    const imageKeys = (types: readonly string[]): string | null =>
+      imagePasteKeys({ kind: getState().sessions.find((s) => s.id === sessionId)?.kind, types, hostname: location.hostname, isElectron: inDesktopApp(), platform: browserPlatform() });
     // An image alone on the clipboard pastes as nothing. Claude Code pastes it itself on its
     // image-paste key, from the clipboard of the machine it runs on, so on that machine the key
     // is sent instead, as if typed. Taken before the terminal's own paste listeners see it.
     const onPaste = (e: ClipboardEvent): void => {
-      const keys = imagePasteKeys({
-        kind: getState().sessions.find((s) => s.id === sessionId)?.kind,
-        // A picture comes as a file: its type is on the items, `types` only says "Files".
-        types: [...Array.from(e.clipboardData?.types ?? []), ...Array.from(e.clipboardData?.items ?? [], (i) => i.type)],
-        hostname: location.hostname,
-        isElectron: inDesktopApp(),
-        platform: browserPlatform(),
-      });
+      // A picture comes as a file: its type is on the items, `types` only says "Files".
+      const keys = imageKeys([...Array.from(e.clipboardData?.types ?? []), ...Array.from(e.clipboardData?.items ?? [], (i) => i.type)]);
       if (keys === null) return;
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -346,8 +350,9 @@ export function TerminalView(props: {
         // The click went to the program (vim, tmux...): pasting into it as well is not what it asked for.
         // Only a click: the menu key and a long press on a touch screen went to no program.
         programHasMouse: term.modes.mouseTrackingMode !== 'none' && e.button === 2,
-        // Over plain http on a LAN address the page cannot read the clipboard: the menu can paste.
-        canPaste: !!desktop?.paste || typeof navigator.clipboard?.readText === 'function',
+        // Over plain http on a LAN address the page cannot read the clipboard, nor once the user
+        // told the browser to refuse it: the menu can paste.
+        canPaste: !!desktop?.paste || (typeof navigator.clipboard?.readText === 'function' && !clipboardReadRefused()),
       });
       if (action === 'menu') return;
       e.preventDefault();
@@ -368,16 +373,12 @@ export function TerminalView(props: {
       if (text) return term.paste(text);
       // A picture alone: a Claude session takes it on its image-paste key, as with Ctrl+V.
       const items = await clipboard.read?.().catch(() => []) ?? [];
-      const keys = imagePasteKeys({
-        kind: getState().sessions.find((s) => s.id === sessionId)?.kind,
-        types: items.flatMap((i) => [...i.types]),
-        hostname: location.hostname,
-        isElectron: inDesktopApp(),
-        platform: browserPlatform(),
-      });
+      const keys = imageKeys(items.flatMap((i) => [...i.types]));
       if (keys) term.input(keys, true);
     };
     el.addEventListener('contextmenu', onContextMenu, true);
+    // Asked of the browser once for the page, ahead of the first click: the answer takes a moment.
+    clipboardReadRefused();
 
     // Ctrl+C copies when there is a selection (otherwise it interrupts, as in any terminal),
     // and Ctrl+V is left to the browser so that its paste event reaches the terminal.
@@ -385,8 +386,8 @@ export function TerminalView(props: {
     // copy event, which the terminal answers with the selected text. That works on any page,
     // where navigator.clipboard is absent over plain http on a LAN address; writing it there
     // too would only copy the same text twice. The selection is cleared once the copy is done.
-    // On a Mac Ctrl+C is not the browser's copy (Cmd+C is) and no copy event follows: the text
-    // is copied here.
+    // On a Mac Ctrl+C is not the browser's copy (Cmd+C is), and nowhere is Ctrl+Shift+C: no copy
+    // event follows, and the text is copied here.
     // Ctrl+Shift+F (Cmd+F on a Mac) opens the search instead of reaching the program.
     term.attachCustomKeyEventHandler((e) => {
       if (e.type === 'keydown' && isSearchKey(e)) {
@@ -397,7 +398,7 @@ export function TerminalView(props: {
       if (e.type !== 'keydown' || !e.ctrlKey || e.altKey) return true;
       const key = e.key.toLowerCase();
       if (key === 'c' && term.hasSelection()) {
-        if (ctrlCCopies(browserPlatform())) clearAfterCopy(term.textarea, () => term.clearSelection());
+        if (ctrlCCopies(browserPlatform(), e.shiftKey)) clearAfterCopy(term.textarea, () => term.clearSelection());
         else copySelection(term);
         return false;
       }

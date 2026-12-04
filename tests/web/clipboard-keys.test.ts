@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ALT_V, CTRL_V, clearAfterCopy, copyText, ctrlCCopies, imagePasteKeys, onServerMachine, rightClickAction } from '../../src/web/clipboard-keys.js';
+import { ALT_V, CTRL_V, clearAfterCopy, copyText, ctrlCCopies, imagePasteKeys, onServerMachine, rightClickAction, watchClipboardRead } from '../../src/web/clipboard-keys.js';
 
 const IMAGE = ['image/png'];
 const base = { kind: 'claude' as const, types: IMAGE, hostname: 'localhost', isElectron: false, platform: 'Windows' };
@@ -157,5 +157,47 @@ describe('ctrlCCopies', () => {
   it('is the browser\'s copy key everywhere but on Apple systems, where it is Cmd+C', () => {
     for (const platform of ['Windows', 'Win32', 'Linux', 'Linux x86_64', '']) expect(ctrlCCopies(platform)).toBe(true);
     for (const platform of ['macOS', 'MacIntel', 'iPad', 'iPhone']) expect(ctrlCCopies(platform)).toBe(false);
+  });
+
+  it('is not with Shift, which no browser takes for a copy: the text is copied by the page', () => {
+    for (const platform of ['Windows', 'Linux x86_64', 'macOS']) expect(ctrlCCopies(platform, true)).toBe(false);
+  });
+});
+
+describe('watchClipboardRead', () => {
+  const settled = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+
+  it('follows what the browser says of reading the clipboard', async () => {
+    const status = Object.assign(new EventTarget(), { state: 'prompt' });
+    const asked: unknown[] = [];
+    const refused = watchClipboardRead({
+      query: (d) => {
+        asked.push(d);
+        return Promise.resolve(status as unknown as PermissionStatus);
+      },
+    });
+    expect(refused()).toBe(false);
+    await settled();
+    expect(asked).toEqual([{ name: 'clipboard-read' }]);
+    expect(refused()).toBe(false);
+    status.state = 'denied';
+    status.dispatchEvent(new Event('change'));
+    expect(refused()).toBe(true);
+    status.state = 'granted';
+    status.dispatchEvent(new Event('change'));
+    expect(refused()).toBe(false);
+  });
+
+  it('takes a browser that cannot say for one that does not refuse', async () => {
+    expect(watchClipboardRead(undefined)()).toBe(false);
+    const unknown = watchClipboardRead({ query: () => Promise.reject(new TypeError('no such permission')) });
+    const throwing = watchClipboardRead({
+      query: () => {
+        throw new TypeError('no such permission');
+      },
+    });
+    await settled();
+    expect(unknown()).toBe(false);
+    expect(throwing()).toBe(false);
   });
 });

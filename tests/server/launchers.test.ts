@@ -128,6 +128,13 @@ describe('importLaunchers', () => {
     expect(plain.profileOrder).toEqual([]);
   });
 
+  it('leaves a built-in launcher where the chosen order has it when a file replaces it', () => {
+    const config = configWith([launcher('a')], ['builtin-node', 'a']);
+    importLaunchers(config, doc([launcher('builtin-node', { cwd: '/work' }), launcher('b')]), 'replace');
+    expect(config.profiles.map((p) => p.id)).toEqual(['a', 'builtin-node', 'b']);
+    expect(config.profileOrder).toEqual(['builtin-node', 'a', 'b']);
+  });
+
   it('refuses what is not a launchers file', () => {
     const bad: unknown[] = [
       null,

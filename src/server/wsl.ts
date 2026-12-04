@@ -26,7 +26,8 @@ export const WSL_VARIABLES: readonly string[] = [
   'SHELLYARD_STATUS_FORWARD_ONLY',
   // Set by WSL in Linux: the hooks tell the server which distribution holds the transcript.
   'WSL_DISTRO_NAME',
-  // Set by the shim in Linux when a session brought back starts a new conversation after all.
+  // Set by the shim in Linux, where only the shell can tell: 1 when a session brought back starts
+  // a new conversation after all, 0 when the launcher itself continues one (`claude --continue`).
   'SHELLYARD_WSL_FRESH',
   // Paths of Windows files: translated to their place in Linux, and back for the Windows Node.
   'SHELLYARD_WSL_SH/p',
@@ -61,6 +62,8 @@ export function splitWslArgs(args: string[]): { opts: string[]; inner: string[];
       i++;
       continue;
     }
+    // `wsl ~` starts in the home folder of Linux: an option of wsl's, not a command.
+    if (a === '~') continue;
     if (!a.startsWith('-')) return { opts: args.slice(0, i), inner: args.slice(i), form: 'bare' };
   }
   return { opts: args, inner: [], form: 'none' };
@@ -176,13 +179,13 @@ export function claudeByPath(line: string): string {
 export function wslClaudeArgs(args: string[]): { args: string[] } | { error: string } {
   const { opts, inner, form } = splitWslArgs(args);
   // A login shell reads ~/.profile, where the installers of Claude Code put it on PATH.
-  if (inner.length === 0 || (inner.length > 0 && inner.every((w) => w === ''))) return { args: [...opts, '--exec', 'sh', '-lc', `${SOURCE_SHIM}claude`] };
+  if (inner.every((w) => w === '')) return { args: [...opts, '--exec', 'sh', '-lc', `${SOURCE_SHIM}claude`] };
   const program = programName(inner[0]!);
   if (program === 'claude') {
     // Run directly, with the arguments exactly as given: the shell in Linux that `--` would go
     // through reads the same PATH as this one, which reads no profile either. The program goes
     // in as $0, so that one named by its path (/opt/claude/bin/claude) is the one that runs.
-    return { args: [...opts, '--exec', 'sh', '-c', `SHELLYARD_CLAUDE_BIN="$0"; ${SOURCE_SHIM}shellyard_claude "$@"`, inner[0]!, ...inner.slice(1)] };
+    return { args: [...opts, '--exec', 'sh', '-c', `SHELLYARD_CLAUDE_BIN="$0"; ${SOURCE_SHIM}shellyard_claude "$@"`, ...inner] };
   }
   if (POSIX_SHELLS.has(program)) {
     const at = inner.findIndex((w, i) => i > 0 && /^-[A-Za-z]*c[A-Za-z]*$/.test(w));
@@ -226,7 +229,9 @@ export interface WslShimInput {
  * The shim: `claude` as a function adding ShellYard's settings, and on the first call its
  * conversation. A second `claude` in the same shell, or one told which conversation to use
  * (`--continue`, `--resume`), gets the settings only: Claude Code refuses an id in use, or
- * an id beside `--resume`; ShellYard then learns the conversation from the hooks.
+ * an id beside `--resume`; ShellYard then learns the conversation from the hooks. One told to
+ * continue a conversation says so through the status line (SHELLYARD_WSL_FRESH=0): its first
+ * figures are the totals of earlier runs, which are not to be counted again.
  */
 export function wslShimScript(i: WslShimInput): string {
   const id = shellQuote(i.conversationId);
@@ -259,7 +264,8 @@ export function wslShimScript(i: WslShimInput): string {
     '  SHELLYARD_CLAUDE_STARTED=1',
     '  for shellyard_arg in "$@"; do',
     '    case "$shellyard_arg" in',
-    '      -c|--continue|-r|--resume|--resume=*|--session-id|--session-id=*|--fork-session) shellyard_run "$@"; return ;;',
+    '      -c|--continue|-r|--resume|--resume=*|--fork-session) export SHELLYARD_WSL_FRESH=0; shellyard_run "$@"; return ;;',
+    '      --session-id|--session-id=*) shellyard_run "$@"; return ;;',
     '    esac',
     '  done',
     `  ${conversation}`,
