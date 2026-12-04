@@ -30,7 +30,8 @@ server runs on it, as with `shellyard`.
   sessions.
 - `shellyard-desktop --port <n>` picks the port, as `shellyard --port` does.
 - A right-click opens Cut, Copy, Paste and Select all, in the main window and in a session's own
-  window. Paste in a terminal reaches the session as Ctrl+V does.
+  window. On a terminal on Windows it copies the selection, or pastes, as Windows terminals do
+  (Shift+right-click opens the menu); on macOS and Linux it opens that menu.
 - On Windows, when Node comes from a version manager (nvm for Windows, Volta, Scoop), the app asks
   it once for the real `node.exe` and starts the server with that, so no console window stays open
   behind the app.

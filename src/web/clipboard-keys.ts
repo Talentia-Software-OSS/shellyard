@@ -80,3 +80,14 @@ export function copyText(text: string, fallback: () => boolean, clipboard: Clipb
   }
   return fallback();
 }
+
+/**
+ * What a right-click on a terminal does, as in the terminals of each system. On Windows (cmd,
+ * PowerShell, Windows Terminal, and so WSL there too) it copies the selection, or pastes when
+ * nothing is selected, with no menu; Shift opens the menu anyway. On macOS and Linux a menu
+ * offers Copy and Paste (Terminal, GNOME Terminal...): the browser's own, or the app's.
+ */
+export function rightClickAction(o: { platform: string; hasSelection: boolean; shiftKey: boolean }): 'copy' | 'paste' | 'menu' {
+  if (!/^Win/i.test(o.platform) || o.shiftKey) return 'menu';
+  return o.hasSelection ? 'copy' : 'paste';
+}

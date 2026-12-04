@@ -588,8 +588,11 @@ Known limits:
   `http` included; Ctrl+V pastes. With only a picture on the clipboard (a screenshot), Ctrl+V in a
   Claude Code session makes Claude paste the picture itself (it is sent Claude's image-paste key,
   Alt+V on Windows); this works only when the page runs on the machine ShellYard runs on, since
-  Claude reads its own clipboard. On a Mac, Cmd+C and Cmd+V copy and paste as well. In the desktop
-  app a right-click offers Cut, Copy, Paste and Select all. Ctrl+Shift+F (Cmd+F on a Mac) opens
+  Claude reads its own clipboard. On a Mac, Cmd+C and Cmd+V copy and paste as well. A right-click
+  on a terminal does what it does in the terminals of the system: on Windows (WSL sessions
+  included) it copies the selection, or pastes when nothing is selected, with no menu (Shift+right-
+  click opens the menu); on macOS and Linux it opens a menu with Copy and Paste (in the desktop app
+  Cut, Copy, Paste and Select all, as in its text fields). Ctrl+Shift+F (Cmd+F on a Mac) opens
   the search instead of reaching the program.
 
 ## Where things are kept

@@ -6,7 +6,8 @@ import '@xterm/xterm/css/xterm.css';
 import { useEffect, useRef, useState } from 'react';
 import type { TerminalBackground, TerminalFont } from '../../shared/types.js';
 import { backgroundUrl } from '../api.js';
-import { browserPlatform, clearAfterCopy, copyText, imagePasteKeys, inDesktopApp } from '../clipboard-keys.js';
+import { browserPlatform, clearAfterCopy, copyText, imagePasteKeys, inDesktopApp, rightClickAction } from '../clipboard-keys.js';
+import type { DesktopBridge } from '../notify.js';
 import { getSocket, getState, onThemeChange } from '../store.js';
 import { hostStyle, terminalFont, terminalLook } from '../terminal-look.js';
 import { HIGHLIGHT_LIMIT, isSearchKey, isValidPattern, searchCountText } from '../terminal-search.js';
@@ -314,6 +315,52 @@ export function TerminalView(props: {
     };
     el.addEventListener('paste', onPaste, true);
 
+    // A right-click does what it does in the terminals of the system (see rightClickAction): on
+    // Windows it copies the selection, or pastes, with no menu; elsewhere the menu shows.
+    const onContextMenu = (e: MouseEvent): void => {
+      const action = rightClickAction({ platform: browserPlatform(), hasSelection: term.hasSelection(), shiftKey: e.shiftKey });
+      if (action === 'menu') return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (action === 'copy') {
+        copyText(term.getSelection(), () => {
+          const textarea = term.textarea;
+          if (!textarea) return false;
+          textarea.focus();
+          try {
+            return document.execCommand('copy');
+          } catch {
+            return false;
+          }
+        });
+        term.clearSelection();
+        return;
+      }
+      term.focus();
+      const desktop = (window as Window & { shellyardDesktop?: DesktopBridge }).shellyardDesktop;
+      // The app pastes for the page: the paste event follows, as with Ctrl+V (a picture included).
+      if (desktop?.paste) return desktop.paste();
+      void pasteFromClipboard();
+    };
+    // In a browser the page reads the clipboard itself (the browser may ask once whether it may).
+    const pasteFromClipboard = async (): Promise<void> => {
+      const clipboard = navigator.clipboard;
+      if (!clipboard) return;
+      const text = await clipboard.readText().catch(() => '');
+      if (text) return term.paste(text);
+      // A picture alone: a Claude session takes it on its image-paste key, as with Ctrl+V.
+      const items = await clipboard.read?.().catch(() => []) ?? [];
+      const keys = imagePasteKeys({
+        kind: getState().sessions.find((s) => s.id === sessionId)?.kind,
+        types: items.flatMap((i) => [...i.types]),
+        hostname: location.hostname,
+        isElectron: inDesktopApp(),
+        platform: browserPlatform(),
+      });
+      if (keys) term.input(keys, true);
+    };
+    el.addEventListener('contextmenu', onContextMenu, true);
+
     // Ctrl+C copies when there is a selection (otherwise it interrupts, as in any terminal),
     // and Ctrl+V is left to the browser so that its paste event reaches the terminal.
     // The copy is the browser's own: returning false without preventing the key lets it fire its
@@ -385,6 +432,7 @@ export function TerminalView(props: {
       el.removeEventListener('focusin', onFocusIn);
       el.removeEventListener('focusout', onFocusOut);
       el.removeEventListener('paste', onPaste, true);
+      el.removeEventListener('contextmenu', onContextMenu, true);
       offTouch();
       el.removeEventListener('compositionstart', onCompositionStart);
       el.removeEventListener('compositionend', onCompositionEnd);

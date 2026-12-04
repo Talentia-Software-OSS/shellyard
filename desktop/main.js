@@ -420,6 +420,17 @@ if (!app.requestSingleInstanceLock()) {
     const own = BrowserWindow.getAllWindows().find((w) => w !== win && detachedSessionOf(w.webContents.getURL(), pageOrigin) === id);
     if (own) raise(own);
   });
+  // A right-click on a terminal, on Windows: paste where the window has the focus, as Ctrl+V does.
+  // Any window of the app may ask (a session's own window too), only for itself.
+  ipcMain.on('shellyard:paste', (e) => {
+    let from = null;
+    try {
+      from = new URL(e.senderFrame?.url ?? '').origin;
+    } catch {
+      return;
+    }
+    if (from === pageOrigin) e.sender.paste();
+  });
   app.on('before-quit', () => {
     quitting = true;
   });

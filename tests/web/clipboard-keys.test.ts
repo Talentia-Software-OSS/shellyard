@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ALT_V, CTRL_V, clearAfterCopy, copyText, imagePasteKeys, onServerMachine } from '../../src/web/clipboard-keys.js';
+import { ALT_V, CTRL_V, clearAfterCopy, copyText, imagePasteKeys, onServerMachine, rightClickAction } from '../../src/web/clipboard-keys.js';
 
 const IMAGE = ['image/png'];
 const base = { kind: 'claude' as const, types: IMAGE, hostname: 'localhost', isElectron: false, platform: 'Windows' };
@@ -124,5 +124,19 @@ describe('imagePasteKeys with what Chromium reports for a picture', () => {
   it('takes the picture from the item types, `types` itself saying only "Files"', () => {
     // A screenshot on the clipboard: types ['Files'], items [{ kind: 'file', type: 'image/png' }].
     expect(imagePasteKeys({ kind: 'claude', types: ['Files', 'image/png'], hostname: 'x.localhost', isElectron: false, platform: 'Win32' })).toBe('\x1bv');
+  });
+});
+
+describe('rightClickAction', () => {
+  it('copies the selection, or pastes, on Windows, as its terminals do; Shift opens the menu', () => {
+    expect(rightClickAction({ platform: 'Windows', hasSelection: true, shiftKey: false })).toBe('copy');
+    expect(rightClickAction({ platform: 'Win32', hasSelection: false, shiftKey: false })).toBe('paste');
+    expect(rightClickAction({ platform: 'Windows', hasSelection: true, shiftKey: true })).toBe('menu');
+  });
+  it('leaves the menu to macOS and Linux, as their terminals show one', () => {
+    for (const platform of ['macOS', 'MacIntel', 'Linux', 'Linux x86_64', '']) {
+      expect(rightClickAction({ platform, hasSelection: true, shiftKey: false })).toBe('menu');
+      expect(rightClickAction({ platform, hasSelection: false, shiftKey: false })).toBe('menu');
+    }
   });
 });
