@@ -1,7 +1,7 @@
 export type SessionKind = 'claude' | 'shell';
 export type Status = 'idle' | 'working' | 'attention' | 'running' | 'exited';
 export type Reason = 'blocked' | 'finished' | 'maybe-waiting' | null;
-export type HookName = 'UserPromptSubmit' | 'PreToolUse' | 'PostToolUse' | 'Notification' | 'Stop' | 'PermissionRequest';
+export type HookName = 'UserPromptSubmit' | 'PreToolUse' | 'PostToolUse' | 'Notification' | 'Stop' | 'PermissionRequest' | 'SessionEnd';
 
 export const HOOK_NAMES: readonly HookName[] = [
   'UserPromptSubmit',
@@ -10,6 +10,7 @@ export const HOOK_NAMES: readonly HookName[] = [
   'Notification',
   'Stop',
   'PermissionRequest',
+  'SessionEnd',
 ];
 
 /**
@@ -168,6 +169,8 @@ export interface Conversation {
   cwd: string;
   title: string;
   updatedAt: number;
+  /** The WSL distribution the conversation was held in (its folder is then a Linux one). */
+  wsl?: string;
 }
 
 /** A session that ended or was closed, and can be opened again in its area. */

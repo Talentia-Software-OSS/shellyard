@@ -2,6 +2,7 @@ import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HOOK_NAMES, type HookName, type PendingRequest } from '../shared/types.js';
 import { runDir } from './config.js';
+import { mergeWslenv, shellQuote, WSL_VARIABLES, wslClaudeArgs, wslShimScript } from './wsl.js';
 
 export interface ClaudeLaunchInput {
   sessionId: string;
@@ -15,6 +16,13 @@ export interface ClaudeLaunchInput {
   resumeId?: string | null;
   /** The id of a new conversation; defaults to sessionId. The settings file and hooks still use sessionId. */
   conversationId?: string;
+  /**
+   * Claude Code runs inside WSL, started by the wsl.exe command line in extraArgs (see wsl.ts).
+   * `wslenv` is the WSLENV the session would otherwise get. `resumeIfPresent` continues the
+   * conversation if its transcript exists in Linux, else starts it: a session brought back
+   * after a restart, whose transcript only Linux can look for.
+   */
+  wsl?: { wslenv: string | undefined; resumeIfPresent?: boolean };
 }
 
 export interface ClaudeLaunchOutput {
@@ -27,21 +35,23 @@ function settingsPathFor(sessionId: string): string {
   return join(runDir(), `${sessionId}.settings.json`);
 }
 
+function shimPathFor(sessionId: string): string {
+  return join(runDir(), `${sessionId}.wsl.sh`);
+}
+
+/** Thrown when a Claude session's command line cannot be prepared; the message says why. */
+export class ClaudeLaunchError extends Error {}
+
 /**
  * Builds what a Claude Code session needs to report its state to ShellYard. The hooks go in a
  * settings file of ShellYard's own, passed with --settings, so the user's Claude settings are
  * never modified; Claude Code adds these hooks to whatever the user already has.
  */
 export function prepareClaudeLaunch(i: ClaudeLaunchInput): ClaudeLaunchOutput {
+  if (i.wsl) return prepareWslLaunch(i, i.wsl);
   const settingsPath = settingsPathFor(i.sessionId);
   // The Node running ShellYard, by full path: "node" on PATH may be another version or absent.
-  const command = `"${process.execPath}" "${i.hookScriptPath}"`;
-  const hooks: Record<string, unknown> = {};
-  for (const name of HOOK_NAMES) hooks[name] = [{ hooks: [{ type: 'command', command }] }];
-  // Claude Code hands its status payload (plan limits, cost, tokens, model) to this command.
-  // It forwards the payload to ShellYard and then prints what the user's own status line prints.
-  const statusLine = { type: 'command', command: `"${process.execPath}" "${i.statusScriptPath}"` };
-  writeFileSync(settingsPath, JSON.stringify({ hooks, statusLine }, null, 2));
+  writeSettings(settingsPath, (script) => `"${process.execPath}" "${script}"`, i);
 
   return {
     settingsPath,
@@ -60,9 +70,55 @@ export function prepareClaudeLaunch(i: ClaudeLaunchInput): ClaudeLaunchOutput {
   };
 }
 
+/**
+ * The settings file: every hook, and the status line. Claude Code hands its status payload
+ * (plan limits, cost, tokens, model) to the status-line command, which forwards it to ShellYard
+ * and then prints what the user's own status line prints.
+ */
+function writeSettings(settingsPath: string, run: (script: string) => string, i: ClaudeLaunchInput): void {
+  const command = run(i.hookScriptPath);
+  const hooks: Record<string, unknown> = {};
+  for (const name of HOOK_NAMES) hooks[name] = [{ hooks: [{ type: 'command', command }] }];
+  const statusLine = { type: 'command', command: run(i.statusScriptPath) };
+  writeFileSync(settingsPath, JSON.stringify({ hooks, statusLine }, null, 2));
+}
+
+/**
+ * Claude Code inside WSL (see wsl.ts). Its hooks run in Linux, under sh: they start the Windows
+ * Node through interop (its path translated by WSL into SHELLYARD_NODE), with the scripts named
+ * by their Windows paths, which that Node reads. The arguments go into the shim, not the
+ * command line, and the variables cross into Linux and back through WSLENV.
+ */
+function prepareWslLaunch(i: ClaudeLaunchInput, wsl: NonNullable<ClaudeLaunchInput['wsl']>): ClaudeLaunchOutput {
+  const rewritten = wslClaudeArgs(i.extraArgs);
+  if ('error' in rewritten) throw new ClaudeLaunchError(rewritten.error);
+  const settingsPath = settingsPathFor(i.sessionId);
+  writeSettings(settingsPath, (script) => `"$SHELLYARD_NODE" ${shellQuote(script)}`, i);
+  const shimPath = shimPathFor(i.sessionId);
+  const conversationId = i.resumeId ?? i.conversationId ?? i.sessionId;
+  const resume = i.resumeId ? 'always' : wsl.resumeIfPresent ? 'if-present' : 'never';
+  writeFileSync(shimPath, wslShimScript({ conversationId, resume, model: i.model }));
+  return {
+    settingsPath,
+    args: rewritten.args,
+    env: {
+      SHELLYARD_SESSION_ID: i.sessionId,
+      SHELLYARD_PORT: String(i.port),
+      SHELLYARD_HOOK_TOKEN: i.hookToken,
+      // The status line of the user's Windows settings means nothing in Linux.
+      SHELLYARD_STATUS_FORWARD_ONLY: '1',
+      SHELLYARD_WSL_SH: shimPath,
+      SHELLYARD_CLAUDE_SETTINGS: settingsPath,
+      SHELLYARD_NODE: process.execPath,
+      WSLENV: mergeWslenv(wsl.wslenv, WSL_VARIABLES),
+    },
+  };
+}
+
 export function cleanupClaudeLaunch(sessionId: string): void {
   try {
     rmSync(settingsPathFor(sessionId), { force: true });
+    rmSync(shimPathFor(sessionId), { force: true });
   } catch {
     // A leftover settings file is harmless.
   }
@@ -77,10 +133,13 @@ function isHookName(v: unknown): v is HookName {
  * your input", sent after a while of inactivity) only when it clearly is one; anything
  * that cannot be classified is treated as a real request for the user.
  */
-export function parseHookBody(body: unknown): { name: HookName; idleReminder: boolean } | null {
+export function parseHookBody(body: unknown): { name: HookName; idleReminder: boolean; ignore?: true } | null {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) return null;
   const b = body as Record<string, unknown>;
   if (!isHookName(b.hook_event_name)) return null;
+  // /clear and /resume end one conversation and go on with another in the same Claude Code:
+  // only a real exit (the shell around it may stay) changes what the session is.
+  if (b.hook_event_name === 'SessionEnd' && (b.reason === 'clear' || b.reason === 'resume')) return { name: 'SessionEnd', idleReminder: false, ignore: true };
   let idleReminder = false;
   if (b.hook_event_name === 'Notification') {
     if (typeof b.notification_type === 'string') idleReminder = b.notification_type === 'idle_prompt';

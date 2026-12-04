@@ -111,7 +111,9 @@ async function main(): Promise<void> {
   // Reached through the command this script itself ran: do nothing, or it would never end.
   if (process.env[NESTED]) return;
   const body = await readStdin();
-  const command = userCommand();
+  // Claude Code in WSL runs this through interop: the status line of the user's Windows
+  // settings would run here, in Windows, about a session in Linux. ShellYard only listens then.
+  const command = process.env.SHELLYARD_STATUS_FORWARD_ONLY ? null : userCommand();
   const forwarding = forward(body).catch(() => undefined);
   // The user's line is printed as soon as it is ready; a slow server must not hold it back.
   if (command) {

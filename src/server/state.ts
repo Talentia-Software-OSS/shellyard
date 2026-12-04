@@ -48,6 +48,10 @@ export function reduce(kind: SessionKind, s: StatusState, e: StatusEvent): Statu
           // their say: it may never reach the user. The notification that the menu is open
           // (Notification, permission_prompt) is what blocks the session.
           return s;
+        case 'SessionEnd':
+          // Claude Code exited and what remains (a shell after `claude; bash`) is no longer
+          // Claude: no prompt is typed into it, and it waits for nobody.
+          return { status: 'running', reason: null };
         case 'Notification':
           // An idle reminder only matters if we still believed Claude was working.
           if (e.idleReminder && s.status !== 'working') return s;

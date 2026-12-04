@@ -15,6 +15,7 @@ import { createRequestHandler } from './http.js';
 import { realPtyFactory, type PtyFactory } from './pty-session.js';
 import { claudeProjectsDir, findConversation } from './conversations.js';
 import { TranscriptScanner } from './transcript-usage.js';
+import { WslConversations } from './wsl-conversations.js';
 import { PromptDelivery } from './prompt-delivery.js';
 import { loadRestorable, restoreSessions, saveRestorable } from './restore.js';
 import { launcherFingerprint, ScheduleStore, type LaunchResult } from './schedules.js';
@@ -143,7 +144,10 @@ async function serve(
   const stories = new StoryStore();
   stories.ensureColors();
   const sounds = new SoundStore(stories);
+  // Claude Code run in WSL keeps its conversations in Linux (see wsl-conversations.ts).
+  const wslConversations = process.platform === 'win32' ? new WslConversations({ file: join(dataDir(), 'wsl-claude.json'), now: Date.now }) : undefined;
   const manager = new SessionManager({
+    findWslConversation: wslConversations ? (id) => wslConversations.find(id) : undefined,
     stories: () => stories.list(),
     ptyFactory: opts.ptyFactory ?? realPtyFactory,
     now: Date.now,
@@ -359,6 +363,7 @@ async function serve(
         if (worktree) changes.soon(worktree);
       },
       changes,
+      wslConversations,
       port,
       pageHost,
       token,

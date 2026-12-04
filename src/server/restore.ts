@@ -1,4 +1,5 @@
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { isWslCommand } from './wsl.js';
 import type { Conversation, SessionInfo, SessionKind, TerminalBackground, TerminalFont } from '../shared/types.js';
 import { normalizeBackground } from './backgrounds.js';
 import { normalizeFont } from './fonts.js';
@@ -81,8 +82,12 @@ export function saveRestorable(file: string, entries: RestoreEntry[]): void {
  * the transcript is there; if it never got as far as having one, it starts fresh.
  */
 export function reopenEntry(manager: SessionManager, e: RestoreEntry, findConversation: (id: string) => Conversation | null): SessionInfo {
-  const resume = e.kind === 'claude' && e.conversationId && findConversation(e.conversationId) ? e.conversationId : undefined;
+  // Claude Code in WSL keeps its transcripts in Linux: the session itself looks there when it
+  // starts (see wsl.ts), and its folder stays the Windows one it was started from.
+  const inWsl = e.kind === 'claude' && isWslCommand(e.command);
+  const resume = !inWsl && e.kind === 'claude' && e.conversationId && findConversation(e.conversationId) ? e.conversationId : undefined;
   const known = manager.profiles().some((p) => p.id === e.profileId);
+  const options = inWsl && e.conversationId ? { continueConversation: e.conversationId } : {};
   return manager.create({
     kind: e.kind,
     // A profile deleted in the meantime is not a reason to lose the session.
@@ -98,7 +103,7 @@ export function reopenEntry(manager: SessionManager, e: RestoreEntry, findConver
     // What the session looked like is part of what comes back.
     background: e.background ?? null,
     font: e.font ?? null,
-  });
+  }, options);
 }
 
 /** Starts again everything a saved list describes. */

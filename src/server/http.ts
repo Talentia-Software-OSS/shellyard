@@ -27,6 +27,9 @@ import { branches, createWorktree, GitError, removeWorktree, retryWhileBusy, sam
 import { assertConfigWritable, ConfigInvalidError, loadConfig, normalizeProfiles, saveConfig } from './config.js';
 import { parseTrim, TRIM_RULE } from '../shared/trim.js';
 import { listConversations } from './conversations.js';
+import { wslOf } from './editor.js';
+import { isWslCommand } from './wsl.js';
+import type { WslConversations } from './wsl-conversations.js';
 import { ScheduleError, type ScheduleStore } from './schedules.js';
 import type { SessionManager } from './session-manager.js';
 import type { StoryInput, StoryStore } from './stories.js';
@@ -61,6 +64,8 @@ export interface HttpDeps {
   onHook?: (sessionId: string, name: HookName) => void;
   /** The figures of the worktrees' uncommitted changes, kept current by what the page reads. */
   changes?: ChangeTracker;
+  /** The conversations of Claude Code run in WSL (Windows only). */
+  wslConversations?: WslConversations;
   port: number;
   /** The host name the page is served on in this start (see newPageHost). */
   pageHost: string;
@@ -353,6 +358,16 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
     if (typeof reported === 'string') manager.setConversation(sessionId, reported);
   }
 
+  /** A Claude session in WSL named its transcript: where its distribution keeps conversations. */
+  function noteWslTranscript(sessionId: string, body: unknown, header: string | string[] | undefined): void {
+    if (!deps.wslConversations) return;
+    const transcript = (body as { transcript_path?: unknown } | null)?.transcript_path;
+    const session = manager.get(sessionId);
+    if (typeof transcript !== 'string' || !session || !isWslCommand(session.command)) return;
+    const distro = wslOf(session.command, session.args)?.distro ?? (typeof header === 'string' ? header : null);
+    if (distro) deps.wslConversations.learn(distro, transcript);
+  }
+
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const hostKind = classifyHost(req.headers.host, deps.port, deps.pageHost);
     if (hostKind === 'foreign') {
@@ -381,6 +396,10 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
       const raw = await readJson(req);
       const parsed = parseHookBody(raw);
       if (!parsed) throw new HttpError(400, 'Unknown hook event');
+      if (parsed.ignore) {
+        send(res, 204);
+        return;
+      }
       const hookedId = decodeId(hookMatch[1]!);
       // A late report from the process a restart replaced: acknowledged, and nothing more.
       if (manager.isRetiredConversation(hookedId, reportedConversation(raw))) {
@@ -403,6 +422,7 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
       }
       if (!manager.hook(hookedId, parsed.name, parsed.idleReminder, parseHookRequest(raw), command)) throw new HttpError(404, 'No such live session');
       noteConversation(hookedId, raw);
+      noteWslTranscript(hookedId, raw, req.headers['x-shellyard-wsl-distro']);
       manager.setLiveCwd(hookedId, (raw as { cwd?: unknown }).cwd);
       if (parsed.name === 'UserPromptSubmit') deps.onPromptSubmitted?.(hookedId);
       deps.onHook?.(hookedId, parsed.name);
@@ -812,7 +832,10 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
     if (path === '/api/conversations') {
       if (method !== 'GET') throw new HttpError(405, 'Method not allowed');
       const open = manager.openConversations();
-      const items: ConversationItem[] = listConversations().map((c) => ({ ...c, openIn: open.get(c.id) ?? null }));
+      // Those held in WSL come with the others, newest first, each saying where it was held.
+      const inWsl = (await deps.wslConversations?.list()) ?? [];
+      const all = inWsl.length ? [...listConversations(), ...inWsl].sort((a, b) => b.updatedAt - a.updatedAt) : listConversations();
+      const items: ConversationItem[] = all.map((c) => ({ ...c, openIn: open.get(c.id) ?? null }));
       return send(res, 200, items);
     }
 
