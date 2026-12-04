@@ -17,6 +17,8 @@ export interface StatusPayload {
   tokensOut: number | null;
   fiveHour: LimitReading | null;
   sevenDay: LimitReading | null;
+  /** Fable's separate weekly limit; absent unless the payload carried it. */
+  fable?: LimitReading;
 }
 
 /** Version 2: costs come from Claude Code's transcripts (version 1 counted status reports). */
@@ -106,6 +108,26 @@ function storedReading(v: unknown): LimitReading | null {
   return pct === null || resets === null ? null : { usedPercentage: Math.min(100, pct), resetsAt: resets };
 }
 
+/** At most this many per-model rows are looked at: the list comes from a hosted session. */
+const MAX_MODEL_ROWS = 20;
+
+/**
+ * Fable's weekly limit, if the payload carries one. Claude Code names its per-model weekly
+ * windows `rate_limits.model_scoped`, rows labelled by the server (for instance "Fable"), in
+ * its SDK usage reply; its status line sends only five_hour and seven_day today. Should the
+ * status line gain those rows, they are read here, in the status line's own units
+ * (used_percentage, resets_at in seconds), and anything else is left alone rather than guessed.
+ */
+function fableReading(rows: unknown): LimitReading | null {
+  if (!Array.isArray(rows)) return null;
+  for (const row of rows.slice(0, MAX_MODEL_ROWS)) {
+    if (!isRecord(row) || typeof row.display_name !== 'string' || !/\bfable\b/i.test(row.display_name.slice(0, MAX_NAME))) continue;
+    const r = reading(row);
+    if (r) return r;
+  }
+  return null;
+}
+
 /** Picks out, and checks, the parts of Claude Code's status payload that are used here. */
 export function parseStatusPayload(body: unknown): StatusPayload | null {
   if (!isRecord(body)) return null;
@@ -113,6 +135,7 @@ export function parseStatusPayload(body: unknown): StatusPayload | null {
   const cost = isRecord(body.cost) ? body.cost : {};
   const context = isRecord(body.context_window) ? body.context_window : {};
   const limits = isRecord(body.rate_limits) ? body.rate_limits : {};
+  const fable = fableReading(limits.model_scoped);
   return {
     modelId: text(model.id),
     modelName: text(model.display_name),
@@ -121,6 +144,7 @@ export function parseStatusPayload(body: unknown): StatusPayload | null {
     tokensOut: amount(context.total_output_tokens),
     fiveHour: reading(limits.five_hour),
     sevenDay: reading(limits.seven_day),
+    ...(fable && { fable }),
   };
 }
 
@@ -246,7 +270,13 @@ export class UsageStore {
       }
     }
     if (isRecord(raw.limits)) {
-      this.limits = { fiveHour: storedReading(raw.limits.fiveHour), sevenDay: storedReading(raw.limits.sevenDay), readAt: amount(raw.limits.readAt) };
+      const fable = storedReading(raw.limits.fable);
+      this.limits = {
+        fiveHour: storedReading(raw.limits.fiveHour),
+        sevenDay: storedReading(raw.limits.sevenDay),
+        ...(fable && { fable }),
+        readAt: amount(raw.limits.readAt),
+      };
     }
   }
 
@@ -327,10 +357,14 @@ export class UsageStore {
 
     const five = this.accept(p.fiveHour, this.limits.fiveHour, now) ? p.fiveHour : this.limits.fiveHour;
     const seven = this.accept(p.sevenDay, this.limits.sevenDay, now) ? p.sevenDay : this.limits.sevenDay;
-    const accepted = (five === p.fiveHour && p.fiveHour !== null) || (seven === p.sevenDay && p.sevenDay !== null);
+    const storedFable = this.limits.fable ?? null;
+    const fable = this.accept(p.fable ?? null, storedFable, now) ? p.fable! : storedFable;
+    const accepted =
+      (five === p.fiveHour && p.fiveHour !== null) || (seven === p.sevenDay && p.sevenDay !== null) || (p.fable !== undefined && fable === p.fable);
     if (accepted) {
-      if (!sameReading(five, this.limits.fiveHour) || !sameReading(seven, this.limits.sevenDay)) changed = true;
-      this.limits = { fiveHour: five, sevenDay: seven, readAt: now };
+      if (!sameReading(five, this.limits.fiveHour) || !sameReading(seven, this.limits.sevenDay) || !sameReading(fable, storedFable)) changed = true;
+      // Fable's reading is kept only while there is one, so summaries without it stay as they were.
+      this.limits = { fiveHour: five, sevenDay: seven, ...(fable && { fable }), readAt: now };
     }
 
     if (changed) {
