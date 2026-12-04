@@ -172,6 +172,31 @@ code {
   font-size: 12px;
 }
 
+/* A launcher of a type that keeps ShellYard from following it, with the change one click away. */
+.launcher-notice {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--done);
+  border-radius: 6px;
+  background: var(--inset);
+  color: var(--text);
+  line-height: 1.45;
+}
+
+.launcher-notice-action {
+  margin-left: 2px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--done);
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
 .spacer {
   flex: 1;
 }
