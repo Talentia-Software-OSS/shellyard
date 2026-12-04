@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { healthProof, newChallenge } from '../../src/server/auth.js';
+import { saveImage } from '../../src/server/backgrounds.js';
 import { loadConfig } from '../../src/server/config.js';
 import { headOf, samePath } from '../../src/server/git.js';
 import { createRequestHandler } from '../../src/server/http.js';
@@ -278,6 +279,62 @@ describe('http api', () => {
 
     it('rejects profiles that are not a list', async () => {
       expect((await call('PUT', '/api/profiles', { body: '{"a":1}' })).status).toBe(400);
+    });
+  });
+
+  describe('launchers file', () => {
+    const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64, 1)]);
+
+    it('needs the token', async () => {
+      expect((await call('GET', '/api/launchers/export', { auth: 'none' })).status).toBe(401);
+      expect((await call('POST', '/api/launchers/import', { auth: 'none', body: '{}' })).status).toBe(401);
+      expect((await call('POST', '/api/launchers/export')).status).toBe(405);
+      expect((await call('GET', '/api/launchers/import')).status).toBe(405);
+    });
+
+    it('exports the saved launchers with their images and imports them on another machine', async () => {
+      const image = saveImage(PNG)!;
+      const mine: Profile = { ...builtin, id: 'mine', name: 'Mine', background: { color: null, image, veil: 0.4 } };
+      await call('PUT', '/api/profiles', { body: JSON.stringify([mine]) });
+      const exported = await call('GET', '/api/launchers/export');
+      expect(exported.status).toBe(200);
+      const file = exported.json();
+      expect(file).toMatchObject({ app: 'shellyard', kind: 'launchers', version: 1, order: ['mine'], launchers: [{ id: 'mine', name: 'Mine' }] });
+      expect(Buffer.from(file.images[image].data, 'base64').equals(PNG)).toBe(true);
+
+      // The other machine: nothing saved, no images.
+      await call('PUT', '/api/profiles', { body: '[]' });
+      removeDir(join(home.dir(), 'backgrounds'));
+      const imported = await call('POST', '/api/launchers/import', { body: JSON.stringify({ document: file, mode: 'merge' }) });
+      expect(imported.status).toBe(200);
+      expect(imported.json()).toEqual({ added: 1, replaced: 0, skipped: 0, invalid: 0 });
+      const meta = (await call('GET', '/api/meta')).json();
+      expect(meta.saved).toEqual(['mine']);
+      const again = meta.profiles.find((p: Profile) => p.id === 'mine');
+      const picture = await call('GET', `/api/backgrounds/${again.background.image}`);
+      expect(picture.status).toBe(200);
+      expect(picture.headers['content-type']).toBe('image/png');
+
+      // Importing the same file again keeps the launcher, unless asked to replace it.
+      expect((await call('POST', '/api/launchers/import', { body: JSON.stringify({ document: file }) })).json()).toMatchObject({ added: 0, skipped: 1 });
+      expect((await call('POST', '/api/launchers/import', { body: JSON.stringify({ document: file, mode: 'replace' }) })).json()).toMatchObject({ added: 0, replaced: 1 });
+    });
+
+    it('refuses a file that is not a launchers file, and a mode it does not know', async () => {
+      const bad = await call('POST', '/api/launchers/import', { body: JSON.stringify({ document: { app: 'other' } }) });
+      expect(bad.status).toBe(400);
+      expect(bad.json().error).toMatch(/not a ShellYard launchers file/);
+      const file = { app: 'shellyard', kind: 'launchers', version: 1, launchers: [builtin], order: [], images: {} };
+      expect((await call('POST', '/api/launchers/import', { body: JSON.stringify({ document: file, mode: 'all' }) })).status).toBe(400);
+      expect((await call('POST', '/api/launchers/import', { body: '[]' })).status).toBe(400);
+      expect(loadConfig().config.profiles).toEqual([]);
+    });
+
+    it('takes an import larger than other requests, within its own limit', async () => {
+      // Two megabytes of padding: past the limit of other requests, well within that of an import.
+      const file = { app: 'shellyard', kind: 'launchers', version: 1, launchers: [{ ...builtin, id: 'big', name: 'Big', cwd: 'x'.repeat(2 * 1024 * 1024) }], order: [], images: {} };
+      expect((await call('POST', '/api/launchers/import', { body: JSON.stringify({ document: file }) })).status).toBe(200);
+      expect((await call('PUT', '/api/profiles', { body: JSON.stringify([file.launchers[0]]) })).status).toBe(413);
     });
   });
 

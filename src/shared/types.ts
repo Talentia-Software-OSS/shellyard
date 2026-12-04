@@ -231,6 +231,40 @@ export interface Meta {
   saved: string[];
 }
 
+/** An image embedded in a launchers file, so that a launcher keeps its picture on another machine. */
+export interface EmbeddedImage {
+  type: string;
+  /** The bytes of the image, in base64. */
+  data: string;
+}
+
+/** The file the launchers are exported to and imported from. */
+export interface LaunchersDocument {
+  app: 'shellyard';
+  kind: 'launchers';
+  version: 1;
+  /** When it was made, as an ISO date. */
+  exportedAt: string;
+  /** The saved launchers: the user's own, and changed built-ins. */
+  launchers: Profile[];
+  /** Their ids in the order they were shown. */
+  order: string[];
+  /** The background images the launchers use, by the name they refer to them with. */
+  images: Record<string, EmbeddedImage>;
+}
+
+/** 'merge' keeps a launcher that already exists; 'replace' puts the imported one in its place. */
+export type LaunchersImportMode = 'merge' | 'replace';
+
+export interface LaunchersImportResult {
+  added: number;
+  replaced: number;
+  /** Launchers that already existed and were kept as they were. */
+  skipped: number;
+  /** Entries of the file that were not launchers ShellYard can use. */
+  invalid: number;
+}
+
 export interface FolderListing {
   path: string;
   parent: string | null;
