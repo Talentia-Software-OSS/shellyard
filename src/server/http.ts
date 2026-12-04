@@ -5,6 +5,7 @@ import { extname, isAbsolute, resolve, sep } from 'node:path';
 import type { ConversationItem, CreateSessionRequest, HookName, Meta } from '../shared/types.js';
 import { classifyHost, healthProof, isChallenge, originAllowed, requestAuthorized, safeEqual } from './auth.js';
 import { MAX_IMAGE_BYTES, readImage, saveImage } from './backgrounds.js';
+import { exportLaunchers, importLaunchers, LaunchersFileError, MAX_IMPORT_BYTES } from './launchers.js';
 import { MAX_SOUND_BYTES, SoundStore } from './sounds.js';
 import { parseHookBody, parseHookRequest, permissionCommand } from './claude-launch.js';
 import { RuleError, type RuleStore } from './area-rules.js';
@@ -116,10 +117,10 @@ function send(res: ServerResponse, status: number, body?: unknown, headers: Reco
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', ...base }).end(JSON.stringify(body));
 }
 
-function readBody(req: IncomingMessage): Promise<string> {
+function readBody(req: IncomingMessage, max = MAX_BODY_BYTES): Promise<string> {
   return new Promise((resolveBody, reject) => {
     const declared = Number(req.headers['content-length'] ?? 0);
-    if (declared > MAX_BODY_BYTES) {
+    if (declared > max) {
       req.resume();
       reject(new HttpError(413, 'Request body too large'));
       return;
@@ -130,7 +131,7 @@ function readBody(req: IncomingMessage): Promise<string> {
     req.on('data', (chunk: Buffer) => {
       if (failed) return;
       size += chunk.length;
-      if (size > MAX_BODY_BYTES) {
+      if (size > max) {
         failed = true;
         reject(new HttpError(413, 'Request body too large'));
         return;
@@ -172,8 +173,9 @@ function readBytes(req: IncomingMessage, max: number): Promise<Buffer> {
   });
 }
 
-async function readJson(req: IncomingMessage): Promise<unknown> {
-  const text = await readBody(req);
+/** `max` is raised only for the few bodies that carry files, such as an import of launchers. */
+async function readJson(req: IncomingMessage, max = MAX_BODY_BYTES): Promise<unknown> {
+  const text = await readBody(req, max);
   try {
     return JSON.parse(text);
   } catch {
@@ -1040,6 +1042,32 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
       config.profiles = normalizeProfiles(body);
       saveConfig(config);
       return send(res, 200, config.profiles);
+    }
+
+    if (path === '/api/launchers/export') {
+      if (method !== 'GET') throw new HttpError(405, 'Method not allowed');
+      const { config } = loadConfig();
+      return send(res, 200, exportLaunchers(config, manager.profiles().map((p) => p.id)));
+    }
+
+    if (path === '/api/launchers/import') {
+      if (method !== 'POST') throw new HttpError(405, 'Method not allowed');
+      const body = await readJson(req, MAX_IMPORT_BYTES);
+      if (typeof body !== 'object' || body === null || Array.isArray(body)) throw new HttpError(400, 'Body must be a JSON object');
+      const { document, mode = 'merge' } = body as Record<string, unknown>;
+      if (mode !== 'merge' && mode !== 'replace') throw new HttpError(400, "mode must be 'merge' or 'replace'");
+      assertConfigWritable();
+      const { config } = loadConfig();
+      let result;
+      try {
+        result = importLaunchers(config, document, mode);
+      } catch (e) {
+        if (e instanceof LaunchersFileError) throw new HttpError(400, e.message);
+        throw e;
+      }
+      saveConfig(config);
+      // Saving launchers tells no one by itself: the page reads the launchers again when this answers.
+      return send(res, 200, result);
     }
 
     if (path === '/api/shutdown') {

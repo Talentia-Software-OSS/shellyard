@@ -361,6 +361,13 @@ built-in launcher can be put back to its default there, and a launcher of your o
 chosen in the new-session dialog if any, else the story's folder if the session is in a story
 that has one, else the launcher's start folder, else your home folder.
 
+To take your launchers to another computer, use **Export launchers…** in the settings menu (the
+gear in the header): it saves the launchers you made or changed, with their background images, to
+`shellyard-launchers-<date>.json`. **Import launchers…** on the other computer reads that file. It
+adds the launchers that are not there yet and keeps those that are, unless you tick the box to
+replace them. Imported launchers come after yours. Launchers run the commands written in them, so
+import only files you trust.
+
 ### WSL
 
 On Windows, each WSL distribution installed on the machine is offered as a launcher of its own
