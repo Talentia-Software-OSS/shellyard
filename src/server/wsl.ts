@@ -9,8 +9,10 @@ import { basename } from 'node:path';
 //   follows `--` is run by a shell inside Linux, often as one `-c` string. So the command line
 //   is changed as little as possible: the shell first reads a small file of ShellYard's own
 //   (the "shim"), which defines `claude` as a function adding ShellYard's arguments. The user's
-//   own command then runs unchanged, aliases and `cd x && claude` included. Everything that
-//   needs quoting stays in that file, out of reach of the shells in between.
+//   own command then runs as written, aliases and `cd x && claude` included; only a claude
+//   started by its path or through `exec`, which no function is run for, is led to the shim's
+//   function (see claudeByPath). Everything that needs quoting stays in that file, out of reach
+//   of the shells in between.
 // - The hooks run in Linux, where the server (listening on Windows' 127.0.0.1) cannot be
 //   reached. They run the Windows Node instead, through WSL's interop, which is on Windows.
 // - Paths: WSL translates the Windows paths ShellYard hands over (WSLENV's /p flag), so the
@@ -24,6 +26,8 @@ export const WSL_VARIABLES: readonly string[] = [
   'SHELLYARD_STATUS_FORWARD_ONLY',
   // Set by WSL in Linux: the hooks tell the server which distribution holds the transcript.
   'WSL_DISTRO_NAME',
+  // Set by the shim in Linux when a session brought back starts a new conversation after all.
+  'SHELLYARD_WSL_FRESH',
   // Paths of Windows files: translated to their place in Linux, and back for the Windows Node.
   'SHELLYARD_WSL_SH/p',
   'SHELLYARD_CLAUDE_SETTINGS/p',
@@ -34,7 +38,9 @@ export const WSL_VARIABLES: readonly string[] = [
 const VALUED = new Set(['-d', '--distribution', '-u', '--user', '--cd', '--shell-type', '--distribution-id']);
 /** Shells that understand the shim (a POSIX function read with `.`). */
 const POSIX_SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'mksh', 'ash', 'busybox']);
-const SOURCE_SHIM = '. "$SHELLYARD_WSL_SH"; ';
+// On a line of its own: a shell puts an alias in place when it reads a line, not when it runs
+// it, so what follows is read with the aliases as the shim leaves them.
+const SOURCE_SHIM = '. "$SHELLYARD_WSL_SH"\n';
 
 export function isWslCommand(command: string): boolean {
   const name = basename(command.replace(/\\/g, '/')).toLowerCase();
@@ -62,6 +68,88 @@ export function splitWslArgs(args: string[]): { opts: string[]; inner: string[];
 
 const programName = (word: string): string => basename(word.replace(/\\/g, '/'));
 
+/** A program named by its path whose name is claude, written without quoting. */
+const CLAUDE_PATH = /^[A-Za-z0-9_.~${}/-]*\/claude$/;
+const PLAIN_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_.~${}/:,@%+-]*$/;
+/** Words after which a command still follows. */
+const LEADING_WORDS = new Set(['{', '!', 'if', 'then', 'elif', 'else', 'while', 'until', 'do']);
+
+/**
+ * The `-c` string of a shell with the two ways of starting Claude Code that pass by the shim's
+ * function led back to it: the program named by its path (`~/.local/bin/claude`,
+ * `cd x && ./bin/claude`), which becomes `SHELLYARD_CLAUDE_BIN=<path> shellyard_claude` in place,
+ * so the path is read where and as it was; and `exec claude`, since exec runs no function, which
+ * gets `SHELLYARD_EXEC=1` in front the same way (the function does the exec). Only words in the place of a command
+ * are touched, and a string holding what this does not read (a command substitution, a here
+ * document, a comment, an open quote, a case) is returned as it is.
+ */
+export function claudeByPath(line: string): string {
+  let out = '';
+  let command = true;
+  let execAt = -1;
+  let i = 0;
+  while (i < line.length) {
+    const c = line[i]!;
+    if (c === ' ' || c === '\t') {
+      out += c;
+      i++;
+      continue;
+    }
+    if ('\n;&|()'.includes(c)) {
+      out += c;
+      i++;
+      // After ")" comes the rest of a command, and after ">&" the place the output goes to.
+      command = c !== ')' && !(c === '&' && /[<>]$/.test(out.slice(0, -1)));
+      execAt = -1;
+      continue;
+    }
+    if (c === '#') return line;
+    let j = i;
+    let plain = true;
+    while (j < line.length && !' \t\n;&|()'.includes(line[j]!)) {
+      const d = line[j]!;
+      if (d === '`' || (d === '$' && line[j + 1] === '(') || (d === '<' && line[j + 1] === '<')) return line;
+      if (d === '\\') {
+        plain = false;
+        j += 2;
+      } else if (d === "'" || d === '"') {
+        plain = false;
+        let k = j + 1;
+        while (k < line.length && line[k] !== d) {
+          if (d === '"' && (line[k] === '`' || (line[k] === '$' && line[k + 1] === '('))) return line;
+          k += d === '"' && line[k] === '\\' ? 2 : 1;
+        }
+        if (k >= line.length) return line;
+        j = k + 1;
+      } else j++;
+    }
+    const word = line.slice(i, Math.min(j, line.length));
+    i = Math.min(j, line.length);
+    // The patterns of a case stand where commands do: not read here.
+    if (command && word === 'case') return line;
+    if (!command || !plain) {
+      out += word;
+      command = false;
+      execAt = -1;
+    } else if (execAt < 0 && word === 'exec') {
+      execAt = out.length;
+      out += word;
+    } else if (execAt < 0 && (LEADING_WORDS.has(word) || PLAIN_ASSIGNMENT.test(word))) {
+      out += word;
+    } else if (CLAUDE_PATH.test(word) || (word === 'claude' && execAt >= 0)) {
+      if (execAt >= 0) out = `${out.slice(0, execAt)}SHELLYARD_EXEC=1 `;
+      out += `SHELLYARD_CLAUDE_BIN=${word} shellyard_claude`;
+      command = false;
+      execAt = -1;
+    } else {
+      out += word;
+      command = false;
+      execAt = -1;
+    }
+  }
+  return out;
+}
+
 /**
  * The wsl.exe arguments that start Claude Code with the shim read first, or why it cannot be
  * done. Understood: no command (Claude Code is started in the distribution), `claude [args]`,
@@ -76,13 +164,13 @@ export function wslClaudeArgs(args: string[]): { args: string[] } | { error: str
     // Run directly, with the arguments exactly as given: the shell in Linux that `--` would go
     // through reads the same PATH as this one, which reads no profile either. The program goes
     // in as $0, so that one named by its path (/opt/claude/bin/claude) is the one that runs.
-    return { args: [...opts, '--exec', 'sh', '-c', `SHELLYARD_CLAUDE_BIN="$0"; ${SOURCE_SHIM}claude "$@"`, inner[0]!, ...inner.slice(1)] };
+    return { args: [...opts, '--exec', 'sh', '-c', `SHELLYARD_CLAUDE_BIN="$0"; ${SOURCE_SHIM}shellyard_claude "$@"`, inner[0]!, ...inner.slice(1)] };
   }
   if (POSIX_SHELLS.has(program)) {
     const at = inner.findIndex((w, i) => i > 0 && /^-[A-Za-z]*c[A-Za-z]*$/.test(w));
     if (at > 0 && inner[at + 1] !== undefined) {
       const changed = [...inner];
-      changed[at + 1] = `${SOURCE_SHIM}${inner[at + 1]}`;
+      changed[at + 1] = `${SOURCE_SHIM}${claudeByPath(inner[at + 1]!)}`;
       const lead = form === 'dashdash' ? ['--'] : form === 'exec' ? ['--exec'] : [];
       return { args: [...opts, ...lead, ...changed] };
     }
@@ -131,7 +219,8 @@ export function wslShimScript(i: WslShimInput): string {
       : i.resume === 'if-present'
         ? // Brought back after a restart: the transcript is in Linux, so Linux decides.
           // In a subshell: zsh ends the whole function on a pattern that matches nothing.
-          `if (ls ${transcript}) >/dev/null 2>&1; then set -- --resume ${id} "$@"; else set -- --session-id ${id} "$@"; fi`
+          // Without one the conversation is new, and the status line says so: its first figures count.
+          `if (ls ${transcript}) >/dev/null 2>&1; then unset SHELLYARD_WSL_FRESH; set -- --resume ${id} "$@"; else export SHELLYARD_WSL_FRESH=1; set -- --session-id ${id} "$@"; fi`
         : `set -- --session-id ${id} "$@"`;
   const model = i.model ? ` --model ${shellQuote(i.model)}` : '';
   return [
@@ -141,33 +230,54 @@ export function wslShimScript(i: WslShimInput): string {
     '# place of the name below, and the function would not be defined at all.',
     'shellyard_alias=$(alias claude 2>/dev/null) || shellyard_alias=',
     'unalias claude 2>/dev/null || :',
-    'claude() {',
-    '  if [ -n "${SHELLYARD_CLAUDE_STARTED:-}" ]; then command "${SHELLYARD_CLAUDE_BIN:-claude}" --settings "$SHELLYARD_CLAUDE_SETTINGS" "$@"; return; fi',
+    // The one place Claude Code is started from. "exec claude" in the launcher's line reaches it
+    // with SHELLYARD_EXEC set (see claudeByPath): exec runs no function, so it is done here.
+    'shellyard_run() {',
+    '  if [ -n "${SHELLYARD_EXEC:-}" ]; then unset -f claude "${SHELLYARD_CLAUDE_BIN:-claude}" 2>/dev/null || :; exec "${SHELLYARD_CLAUDE_BIN:-claude}" --settings "$SHELLYARD_CLAUDE_SETTINGS" "$@"; fi',
+    '  command "${SHELLYARD_CLAUDE_BIN:-claude}" --settings "$SHELLYARD_CLAUDE_SETTINGS" "$@"',
+    '}',
+    'shellyard_claude() {',
+    '  if [ -n "${SHELLYARD_CLAUDE_STARTED:-}" ]; then shellyard_run "$@"; return; fi',
     '  SHELLYARD_CLAUDE_STARTED=1',
     '  for shellyard_arg in "$@"; do',
     '    case "$shellyard_arg" in',
-    '      -c|--continue|-r|--resume|--resume=*|--session-id|--session-id=*|--fork-session) command "${SHELLYARD_CLAUDE_BIN:-claude}" --settings "$SHELLYARD_CLAUDE_SETTINGS" "$@"; return ;;',
+    '      -c|--continue|-r|--resume|--resume=*|--session-id|--session-id=*|--fork-session) shellyard_run "$@"; return ;;',
     '    esac',
     '  done',
     `  ${conversation}`,
-    `  command "\${SHELLYARD_CLAUDE_BIN:-claude}" --settings "$SHELLYARD_CLAUDE_SETTINGS"${model} "$@"`,
+    `  shellyard_run${model} "$@"`,
     '}',
-    // The launcher's own line was read before this file: there the alias is in place already.
-    // One adding options (claude --x) still reaches the function, options included. One naming
-    // the program by its path (alias claude=/opt/claude/bin/claude) would run it directly, so
-    // that program is the one the function runs, and, where the shell allows a function of that
-    // name (bash, zsh), the path leads to the function too.
+    // The name the user types. The launcher's line is led to the name above where it starts the
+    // program by its path or through exec: no alias of the user's applies to those.
+    'claude() { shellyard_claude "$@"; }',
+    // The launcher's own line stands on a line after the one reading this file, so a shell that
+    // reads a `-c` string line by line (bash, dash) reads it with the aliases as left here; one
+    // that reads the string whole has put the alias in place already. Either way the alias is
+    // put back, so one adding options (claude --x) reaches the function, options included,
+    // there and on later lines. One naming the program by its path
+    // (alias claude=~/.claude/local/claude) would run it directly: that program, its path read
+    // as the shell would read it, is the one the function runs, the alias keeps only its
+    // options, and, where the shell allows a function of that name (bash, zsh), the path leads
+    // to the function too. A path that is no program leaves the alias as it was.
     'if [ -n "$shellyard_alias" ]; then',
     `  eval "shellyard_alias=\${shellyard_alias#*=}"`,
-    `  shellyard_alias=\${shellyard_alias%%[[:space:]]*}`,
-    '  case "$shellyard_alias" in',
+    `  shellyard_word=\${shellyard_alias%%[[:space:]]*}`,
+    '  shellyard_bin=',
+    '  case "$shellyard_word" in',
     '    *=*) ;;',
-    '    */*)',
-    `      : "\${SHELLYARD_CLAUDE_BIN:=$shellyard_alias}"`,
-    `      if (eval "$shellyard_alias() { :; }") 2>/dev/null; then eval "$shellyard_alias() { claude \\"\\$@\\"; }"; fi ;;`,
+    '    */*) shellyard_bin=$(eval "printf %s $shellyard_word" 2>/dev/null) || shellyard_bin= ;;',
     '  esac',
+    '  if [ -n "$shellyard_bin" ] && [ -x "$shellyard_bin" ] && [ ! -d "$shellyard_bin" ]; then',
+    `    : "\${SHELLYARD_CLAUDE_BIN:=$shellyard_bin}"`,
+    '    case "$shellyard_bin" in',
+    '      *[!A-Za-z0-9_./-]*) ;;',
+    `      *) if (eval "$shellyard_bin() { :; }") 2>/dev/null; then eval "$shellyard_bin() { shellyard_claude \\"\\$@\\"; }"; fi ;;`,
+    '    esac',
+    `    shellyard_alias="claude\${shellyard_alias#"$shellyard_word"}"`,
+    '  fi',
+    `  [ "$shellyard_alias" = claude ] || alias claude="$shellyard_alias"`,
     'fi',
-    'unset shellyard_alias',
+    'unset shellyard_alias shellyard_word shellyard_bin',
     '',
   ].join('\n');
 }

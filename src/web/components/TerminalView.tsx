@@ -344,13 +344,16 @@ export function TerminalView(props: {
         hasSelection: term.hasSelection(),
         shiftKey: e.shiftKey,
         // The click went to the program (vim, tmux...): pasting into it as well is not what it asked for.
-        programHasMouse: term.modes.mouseTrackingMode !== 'none',
+        // Only a click: the menu key and a long press on a touch screen went to no program.
+        programHasMouse: term.modes.mouseTrackingMode !== 'none' && e.button === 2,
         // Over plain http on a LAN address the page cannot read the clipboard: the menu can paste.
         canPaste: !!desktop?.paste || typeof navigator.clipboard?.readText === 'function',
       });
       if (action === 'menu') return;
       e.preventDefault();
       e.stopImmediatePropagation();
+      // The program has the click already (xterm sent it on the button press): no menu over it.
+      if (action === 'program') return;
       if (action === 'copy') return copySelection(term);
       term.focus();
       // The app pastes for the page: the paste event follows, as with Ctrl+V (a picture included).

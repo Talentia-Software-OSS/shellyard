@@ -144,9 +144,12 @@ describe('rightClickAction', () => {
     expect(rightClickAction({ platform: 'Windows', hasSelection: true, shiftKey: false, canPaste: false })).toBe('copy');
     expect(rightClickAction({ platform: 'Windows', hasSelection: false, shiftKey: false, canPaste: true })).toBe('paste');
   });
-  it('neither copies nor pastes when the click belongs to the program in the terminal', () => {
-    expect(rightClickAction({ platform: 'Windows', hasSelection: false, shiftKey: false, programHasMouse: true })).toBe('menu');
-    expect(rightClickAction({ platform: 'Windows', hasSelection: true, shiftKey: false, programHasMouse: true })).toBe('menu');
+  it('leaves the click to the program in the terminal that takes the mouse, with no menu; Shift opens the menu', () => {
+    for (const platform of ['Windows', 'macOS', 'Linux']) {
+      expect(rightClickAction({ platform, hasSelection: false, shiftKey: false, programHasMouse: true })).toBe('program');
+      expect(rightClickAction({ platform, hasSelection: true, shiftKey: false, programHasMouse: true })).toBe('program');
+      expect(rightClickAction({ platform, hasSelection: false, shiftKey: true, programHasMouse: true })).toBe('menu');
+    }
   });
 });
 

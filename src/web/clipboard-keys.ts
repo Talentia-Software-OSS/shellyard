@@ -86,6 +86,8 @@ export function copyText(text: string, fallback: () => boolean, clipboard: Clipb
  * PowerShell, Windows Terminal, and so WSL there too) it copies the selection, or pastes when
  * nothing is selected, with no menu; Shift opens the menu anyway. On macOS and Linux a menu
  * offers Copy and Paste (Terminal, GNOME Terminal...): the browser's own, or the app's.
+ * Everywhere, a click that goes to the program in the terminal (vim, tmux with the mouse on) is
+ * the program's alone: no menu covers what it shows. Shift takes the click back, to the menu.
  */
 export function rightClickAction(o: {
   platform: string;
@@ -95,8 +97,10 @@ export function rightClickAction(o: {
   programHasMouse?: boolean;
   /** Whether the page has a way to paste; without one the menu is the only way left. */
   canPaste?: boolean;
-}): 'copy' | 'paste' | 'menu' {
-  if (!/^Win/i.test(o.platform) || o.shiftKey || o.programHasMouse) return 'menu';
+}): 'copy' | 'paste' | 'menu' | 'program' {
+  if (o.shiftKey) return 'menu';
+  if (o.programHasMouse) return 'program';
+  if (!/^Win/i.test(o.platform)) return 'menu';
   if (o.hasSelection) return 'copy';
   return o.canPaste === false ? 'menu' : 'paste';
 }

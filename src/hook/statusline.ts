@@ -26,7 +26,12 @@ async function forward(body: Buffer): Promise<void> {
   if (!port || !sessionId || !token) return;
   await fetch(`http://127.0.0.1:${port}/api/status/${encodeURIComponent(sessionId)}`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-shellyard-hook-token': token },
+    headers: {
+      'content-type': 'application/json',
+      'x-shellyard-hook-token': token,
+      // Claude Code in WSL, brought back after a restart, found no conversation to continue.
+      ...(process.env.SHELLYARD_WSL_FRESH === '1' ? { 'x-shellyard-fresh': '1' } : {}),
+    },
     body: body.toString('utf8'),
     signal: AbortSignal.timeout(2000),
   });

@@ -70,7 +70,7 @@ describe('SessionManager: a conversation held in WSL', () => {
     const pty = ptys.last();
     expect(pty.opts.cwd).toBe(homedir());
     // The WSL launch reads the shim before starting Claude Code in a login shell.
-    expect(pty.launch.args).toEqual(['-d', 'Ubuntu-22.04', '--cd', LINUX_CWD, '--exec', 'sh', '-lc', '. "$SHELLYARD_WSL_SH"; claude']);
+    expect(pty.launch.args).toEqual(['-d', 'Ubuntu-22.04', '--cd', LINUX_CWD, '--exec', 'sh', '-lc', '. "$SHELLYARD_WSL_SH"\nclaude']);
     const shim = pty.opts.env.SHELLYARD_WSL_SH!;
     expect(shim.startsWith(join(home.dir(), 'run'))).toBe(true);
     expect(readFileSync(shim, 'utf8')).toContain(`--resume '${ID}'`);
@@ -96,6 +96,17 @@ describe('SessionManager: a conversation held in WSL', () => {
     const s = mgr.create({ kind: 'claude', command: 'wsl', args: ['-d', 'Ubuntu-22.04', '--', 'bash', '-lic', 'claude'] }, { continueConversation: ID });
     expect(s).toMatchObject({ status: 'idle', error: null, resumed: true });
     expect(mgr.conversationOf(s.id)).toBe(ID);
+  });
+
+  it('takes a session brought back as a new one when Linux found no conversation to continue', () => {
+    const s = mgr.create({ kind: 'claude', command: 'wsl', args: ['-d', 'Ubuntu-22.04', '--', 'bash', '-lic', 'claude'] }, { continueConversation: ID });
+    mgr.startedFresh(s.id);
+    expect(mgr.get(s.id)!.resumed).toBe(false);
+    // Not said of a conversation the server itself continues.
+    mgr.remove(s.id);
+    const resumed = mgr.create({ resume: ID });
+    mgr.startedFresh(resumed.id);
+    expect(mgr.get(resumed.id)!.resumed).toBe(true);
   });
 
   it('does not continue by its id a conversation another session holds', () => {

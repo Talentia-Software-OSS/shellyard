@@ -443,6 +443,7 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
       const payload = parseStatusPayload(rawStatus);
       if (!payload) throw new HttpError(400, 'Not a status payload');
       const id = decodeId(statusMatch[1]!);
+      if (req.headers['x-shellyard-fresh'] === '1') manager.startedFresh(id);
       // An exited session may still deliver its last figures; an unknown one is refused.
       const session = manager.get(id);
       if (!session) throw new HttpError(404, 'No such session');

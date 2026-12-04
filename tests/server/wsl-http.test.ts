@@ -128,4 +128,26 @@ describe('http api: Claude Code in WSL', () => {
     expect(r.status).toBe(200);
     expect(r.json()).toEqual([{ id: ID, title: 'In Linux', cwd: '/home/u/p', updatedAt: 5, wsl: 'Ubuntu', openIn: null }]);
   });
+
+  describe('a session brought back after a restart', () => {
+    const report = (cost: number): string => JSON.stringify({ model: { id: 'claude-opus', display_name: 'Opus' }, cost: { total_cost_usd: cost }, context_window: { total_input_tokens: 10, total_output_tokens: 5 } });
+    const back = (): SessionInfo => mgr.create({ kind: 'claude', command: 'wsl', args: ['-d', 'Ubuntu', '--', 'bash', '-lic', 'claude'], cwd: home.dir() }, { continueConversation: ID });
+    const spent = async (): Promise<number> => (await call('GET', '/api/usage')).json().today.costUsd;
+
+    it('counts from where the conversation was when Linux continued it', async () => {
+      const s = back();
+      await call('POST', `/api/status/${s.id}`, { hook: true, body: report(4) });
+      await call('POST', `/api/status/${s.id}`, { hook: true, body: report(4.5) });
+      expect(await spent()).toBeCloseTo(0.5);
+      expect(mgr.get(s.id)!.resumed).toBe(true);
+    });
+
+    it('counts everything when the shim says the conversation is a new one', async () => {
+      const s = back();
+      await call('POST', `/api/status/${s.id}`, { hook: true, headers: { 'x-shellyard-fresh': '1' }, body: report(0.25) });
+      await call('POST', `/api/status/${s.id}`, { hook: true, headers: { 'x-shellyard-fresh': '1' }, body: report(0.75) });
+      expect(await spent()).toBeCloseTo(0.75);
+      expect(mgr.get(s.id)!.resumed).toBe(false);
+    });
+  });
 });

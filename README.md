@@ -368,7 +368,8 @@ gear in the header): it saves the launchers you made or changed, their order and
 images (embedded in the file) to `shellyard-launchers-<date>.json`. **Import launchers…** on the other computer reads that file. It
 adds the launchers that are not there yet and keeps those that are, unless you tick the box to
 replace them. Imported launchers come after yours. Launchers run the commands written in them, so
-import only files you trust.
+import only files you trust. The file holds the environment values of your launchers as they are
+written: keep it as you would keep a key or a token one of them holds.
 
 ### WSL
 
@@ -388,6 +389,10 @@ settings; the hooks then run the Windows Node through WSL interop, so they reach
 - The command run inside must be `claude` itself, a POSIX shell given a `-c` string (`bash`, `sh`,
   `zsh`), or nothing, in which case Claude Code is started in the distribution. Anything else is
   refused with a message.
+- In that `-c` string Claude Code may be started as `claude`, by its path (`~/.local/bin/claude`)
+  or through `exec`, and a `claude` alias of your shell profile keeps working. Started in a way
+  ShellYard cannot see in the string (`command claude`, `env X=1 claude`, a quoted path, a script
+  of yours that runs it), Claude Code runs but is not followed.
 - Your own Linux Claude Code status line is not shown in these sessions.
 - Claude's question about trusting the folder appears as usual.
 - Conversations held in WSL are listed in **Conversations**, and resumed in their distribution,
@@ -592,7 +597,9 @@ Known limits:
   on a terminal does what it does in the terminals of the system: on Windows (WSL sessions
   included) it copies the selection, or pastes when nothing is selected, with no menu (Shift+right-
   click opens the menu); on macOS and Linux it opens a menu with Copy and Paste (in the desktop app
-  Cut, Copy, Paste and Select all, as in its text fields). Ctrl+Shift+F (Cmd+F on a Mac) opens
+  Cut, Copy, Paste and Select all, as in its text fields). While the program in the terminal
+  takes the mouse itself (vim with `mouse=a`, tmux with the mouse on), the right-click is that
+  program's and no menu opens; Shift+right-click opens the menu. Ctrl+Shift+F (Cmd+F on a Mac) opens
   the search instead of reaching the program.
 
 ## Where things are kept

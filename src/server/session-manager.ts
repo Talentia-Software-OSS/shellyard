@@ -587,6 +587,17 @@ export class SessionManager {
     return this.entries.get(id)?.conversationId ?? null;
   }
 
+  /**
+   * A session brought back in WSL found no conversation to continue (the shim says so through
+   * the status line): it is a new one, whose figures count from the first report.
+   */
+  startedFresh(id: string): void {
+    const entry = this.entries.get(id);
+    if (!entry?.resumeIfPresent || !entry.info.resumed) return;
+    entry.info.resumed = false;
+    this.emitChange();
+  }
+
   /** Whether a report naming this conversation comes from a process restartIn has replaced. */
   isRetiredConversation(id: string, conversationId: unknown): boolean {
     if (typeof conversationId !== 'string') return false;
