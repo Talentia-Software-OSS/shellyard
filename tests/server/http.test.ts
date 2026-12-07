@@ -723,6 +723,27 @@ describe('http api', () => {
       expect((await call('GET', '/api/usage')).json().today.costUsd).toBeCloseTo(2.25);
     });
 
+    it('tells the runs of Claude Code apart by the run they name, the ended one late however late it comes', async () => {
+      const c = await newSession('claude');
+      const conv = '33333333-3333-4333-8333-333333333333';
+      const hook = (body: object, run: string) => call('POST', `/api/hooks/${c.id}`, { auth: 'hook', body: JSON.stringify({ session_id: conv, ...body }), headers: { 'x-shellyard-run': run } });
+      const statusLine = (cost: number, run: string) => call('POST', `/api/status/${c.id}`, { auth: 'hook', body: JSON.stringify({ ...JSON.parse(status(cost)), session_id: conv }), headers: { 'x-shellyard-run': run } });
+      await statusLine(2, 'run-a');
+      await hook({ hook_event_name: 'SessionEnd', reason: 'prompt_input_exit' }, 'run-a');
+      // The same conversation continued by a new run.
+      await hook({ hook_event_name: 'SessionStart', source: 'resume' }, 'run-b');
+      await statusLine(2, 'run-b');
+      expect(mgr.get(c.id)!.status).toBe('idle');
+      // The ended run's last figures and hook, after the new run's start.
+      expect((await statusLine(3, 'run-a')).status).toBe(204);
+      expect((await hook({ hook_event_name: 'Stop' }, 'run-a')).status).toBe(204);
+      expect(mgr.get(c.id)!.status).toBe('idle');
+      await statusLine(2.5, 'run-b');
+      expect((await call('GET', '/api/usage')).json().today.costUsd).toBeCloseTo(2.5);
+      expect((await hook({ hook_event_name: 'UserPromptSubmit' }, 'run-b')).status).toBe(204);
+      expect(mgr.get(c.id)!.status).toBe('working');
+    });
+
     it('follows a new Claude Code continuing the ended conversation from its SessionStart', async () => {
       const c = await newSession('claude');
       const conv = '33333333-3333-4333-8333-333333333333';

@@ -60,7 +60,9 @@ describe('prepareClaudeLaunch', () => {
 
   it('hands the session its identity through the environment', () => {
     const out = prepareClaudeLaunch({ ...base, model: null });
-    expect(out.env).toEqual({ SHELLYARD_SESSION_ID: 'sess-1', SHELLYARD_PORT: '7717', SHELLYARD_HOOK_TOKEN: 'hook-token' });
+    expect(out.env).toEqual({ SHELLYARD_SESSION_ID: 'sess-1', SHELLYARD_PORT: '7717', SHELLYARD_HOOK_TOKEN: 'hook-token', SHELLYARD_RUN: expect.stringMatching(/^[0-9a-f-]{36}$/) });
+    // A run of its own at each launch: its reports are told apart from the one before.
+    expect(prepareClaudeLaunch({ ...base, model: null }).env.SHELLYARD_RUN).not.toBe(out.env.SHELLYARD_RUN);
   });
 
   it('cleans up, and is silent when there is nothing to clean', () => {

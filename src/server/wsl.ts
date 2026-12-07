@@ -30,6 +30,8 @@ export const WSL_VARIABLES: readonly string[] = [
   'SHELLYARD_HOOK_TOKEN',
   // Set by WSL in Linux: the hooks tell the server which distribution holds the transcript.
   'WSL_DISTRO_NAME',
+  // Set by the shim as Claude Code starts, new each time: the run its hooks and status line name.
+  'SHELLYARD_RUN',
   // Set by the shim in Linux, where only the shell can tell: 1 when a session brought back starts
   // a new conversation after all, 0 when the launcher itself continues one (`claude --continue`).
   'SHELLYARD_WSL_FRESH',
@@ -412,6 +414,11 @@ export function wslShimScript(i: WslShimInput): string {
     '    *) if [ -n "${SHELLYARD_WSL_BIN:-}" ]; then shellyard_prog=$(shellyard_real "$shellyard_prog") || shellyard_prog=${SHELLYARD_CLAUDE_BIN:-claude}; fi ;;',
     '  esac',
     '  shellyard_ping',
+    // This start of Claude Code, named in its reports: one that ended in the same shell is told
+    // apart by it, whatever conversation either holds. Read by the shell itself, no program run.
+    '  { read -r SHELLYARD_RUN </proc/sys/kernel/random/uuid; } 2>/dev/null || SHELLYARD_RUN=',
+    '  [ -n "$SHELLYARD_RUN" ] || SHELLYARD_RUN="$$.$(date +%s%N 2>/dev/null)"',
+    '  export SHELLYARD_RUN',
     '  export SHELLYARD_CLAUDE_HOME="${CLAUDE_CONFIG_DIR:-$HOME}"',
     '  if [ -n "${SHELLYARD_EXEC:-}" ]; then unset -f claude "$shellyard_prog" 2>/dev/null || :; exec env SHELLYARD_IN_CLAUDE=1 "$shellyard_prog" --settings "$SHELLYARD_CLAUDE_SETTINGS" "$@"; fi',
     '  command env SHELLYARD_IN_CLAUDE=1 "$shellyard_prog" --settings "$SHELLYARD_CLAUDE_SETTINGS" "$@"',
@@ -582,7 +589,7 @@ export function wslHookScript(i: WslHookInput): string {
   return [
     '# Written by ShellYard for one session, and removed with it.',
     'if [ -n "${SHELLYARD_LINUX_FWD:-}" ] && command -v curl >/dev/null 2>&1; then',
-    `  curl -q -s -o /dev/null --noproxy '*' --max-time 2 -K /dev/fd/3 -H 'content-type: application/json' -H "x-shellyard-wsl-distro: \${WSL_DISTRO_NAME:-}" --data-binary @- ${shellQuote(i.url)} 3<<SHELLYARD_END >/dev/null 2>&1`,
+    `  curl -q -s -o /dev/null --noproxy '*' --max-time 2 -K /dev/fd/3 -H 'content-type: application/json' -H "x-shellyard-wsl-distro: \${WSL_DISTRO_NAME:-}" -H "x-shellyard-run: \${SHELLYARD_RUN:-}" --data-binary @- ${shellQuote(i.url)} 3<<SHELLYARD_END >/dev/null 2>&1`,
     'header = "x-shellyard-hook-token: ${SHELLYARD_HOOK_TOKEN:-}"',
     'SHELLYARD_END',
     '  exit 0',

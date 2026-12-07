@@ -257,6 +257,88 @@ describe('sessions and conversations', () => {
     expect(mgr.isLateReport(s.id, CONV)).toBe(false);
   });
 
+  describe('runs of Claude Code, named in their reports', () => {
+    const R1 = 'run-1';
+    const R2 = 'run-2';
+
+    it('a late report of an ended run is late whenever it comes, even on the same conversation', () => {
+      const s = mgr.create({ resume: CONV });
+      mgr.hook(s.id, 'SessionStart', false, null, null, CONV, R1);
+      mgr.hook(s.id, 'SessionEnd', false, null, null, CONV, R1);
+      clock += 1000;
+      // A new run continuing the same conversation, its first report a status line.
+      expect(mgr.isLateReport(s.id, CONV, R2)).toBe(false);
+      mgr.hook(s.id, 'SessionStart', false, null, null, CONV, R2);
+      mgr.noteStatusLine(s.id, CONV, R2);
+      expect(mgr.get(s.id)!.claudeEnded).toBeUndefined();
+      // The ended run's last status line and hook, after the new run's start.
+      expect(mgr.isLateReport(s.id, CONV, R1)).toBe(true);
+      mgr.hook(s.id, 'Stop', false, null, null, CONV, R1);
+      expect(mgr.get(s.id)!.status).toBe('idle');
+      expect(mgr.isLateReport(s.id, CONV, R2)).toBe(false);
+      mgr.hook(s.id, 'UserPromptSubmit', false, null, null, CONV, R2);
+      expect(mgr.get(s.id)!.status).toBe('working');
+    });
+
+    it('a run heard from after the wait, or starting again, was alive after all and is followed', () => {
+      const s = mgr.create({ resume: CONV });
+      mgr.hook(s.id, 'SessionEnd', false, null, null, CONV, R1);
+      clock += 1000;
+      // A SessionEnd the process outlived (/logout), or another process sharing the run: its start.
+      mgr.hook(s.id, 'SessionStart', false, null, null, CONV, R1);
+      expect(mgr.get(s.id)!.claudeEnded).toBeUndefined();
+      mgr.hook(s.id, 'UserPromptSubmit', false, null, null, CONV, R1);
+      expect(mgr.get(s.id)!.status).toBe('working');
+      // Without a start: silenced for the wait only, never for good.
+      mgr.hook(s.id, 'SessionEnd', false, null, null, CONV, R1);
+      clock += 1000;
+      expect(mgr.isLateReport(s.id, CONV, R1)).toBe(true);
+      clock += 5000;
+      expect(mgr.isLateReport(s.id, CONV, R1)).toBe(false);
+      mgr.hook(s.id, 'UserPromptSubmit', false, null, null, CONV, R1);
+      expect(mgr.get(s.id)!.status).toBe('working');
+      expect(mgr.get(s.id)!.claudeEnded).toBeUndefined();
+    });
+
+    it('a new run is followed at once, inside the wait and without a SessionStart', () => {
+      const s = mgr.create({ resume: CONV });
+      mgr.hook(s.id, 'SessionEnd', false, null, null, CONV, R1);
+      clock += 500;
+      mgr.hook(s.id, 'UserPromptSubmit', false, null, null, CONV, R2);
+      expect(mgr.get(s.id)!.status).toBe('working');
+      expect(mgr.get(s.id)!.claudeEnded).toBeUndefined();
+    });
+
+    it('the end of a run arriving after a new run has reported does not end the new one', () => {
+      const s = mgr.create({ resume: CONV });
+      mgr.hook(s.id, 'UserPromptSubmit', false, null, null, CONV, R1);
+      mgr.hook(s.id, 'UserPromptSubmit', false, null, null, CONV, R2);
+      expect(mgr.isLateReport(s.id, CONV, R1, 'SessionEnd')).toBe(true);
+      mgr.hook(s.id, 'SessionEnd', false, null, null, CONV, R1);
+      expect(mgr.get(s.id)!.claudeEnded).toBeUndefined();
+      expect(mgr.get(s.id)!.status).toBe('working');
+      // And what that run still sends is late.
+      expect(mgr.isLateReport(s.id, CONV, R1)).toBe(true);
+    });
+
+    it('after a restart, what the replaced process still sends is late', () => {
+      const s = mgr.create({ profileId: 'builtin-claude', cwd: work });
+      mgr.hook(s.id, 'UserPromptSubmit', false, null, null, s.id, R1);
+      mgr.restartIn(s.id, work);
+      expect(mgr.isLateReport(s.id, undefined, R1)).toBe(true);
+      expect(mgr.isLateReport(s.id, undefined, R2)).toBe(false);
+    });
+
+    it('a run not of safe characters is taken as no run', () => {
+      const s = mgr.create({ resume: CONV });
+      mgr.hook(s.id, 'SessionEnd', false, null, null, CONV, 'bad run!');
+      clock += 1000;
+      // Guessed as before: late inside the wait.
+      expect(mgr.isLateReport(s.id, CONV, 'bad run!')).toBe(true);
+      expect(mgr.isLateReport(s.id, CONV, R2)).toBe(false);
+    });
+  });
+
   it('a new Claude session is not marked as resumed, and its conversation is its own id', () => {
     const s = mgr.create({ profileId: 'builtin-claude', cwd: work });
     expect(s.resumed).toBe(false);

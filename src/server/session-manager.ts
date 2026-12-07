@@ -65,6 +65,8 @@ const DYING_MS = 10000;
  * (a status line is sent with a 2 s timeout, and in WSL through a Node started for it).
  */
 const ENDED_GRACE_MS = 5000;
+/** How many ended runs of Claude Code a session remembers, to know their late reports by. */
+const ENDED_RUNS_KEPT = 32;
 
 interface Entry {
   info: SessionInfo;
@@ -103,6 +105,16 @@ interface Entry {
   endedAt: number | null;
   /** The conversation the Claude Code that ended was holding: its late reports name it. */
   endedConversation: string | null;
+  /**
+   * The run of Claude Code reporting here (SHELLYARD_RUN, new at each start, sent with every
+   * hook and status line), and the runs that ended, with when. A report naming a run that ended
+   * less than ENDED_GRACE_MS ago is late, whatever conversation it names: a dead process's
+   * reports give up within seconds, so one heard later comes from a process still running
+   * after all (a SessionEnd it outlived, another process sharing its run) and is followed.
+   * The conversation is only guessed from for reports naming no run.
+   */
+  run: string | null;
+  endedRuns: Map<string, number>;
   /**
    * Claude Code in WSL, brought back after a restart: it continues its conversation if Linux
    * holds the transcript, else starts it (the server cannot look there; see wsl.ts).
@@ -322,6 +334,8 @@ export class SessionManager {
       claudeEnded: false,
       endedAt: null,
       endedConversation: null,
+      run: null,
+      endedRuns: new Map(),
       resumeIfPresent: kind === 'claude' && opts.continueConversation !== undefined && !conversation,
       // Given by the server (never by a request): for Claude Code, not for the launcher's command,
       // which in WSL is wsl.exe's (see prepareClaudeLaunch).
@@ -431,6 +445,9 @@ export class SessionManager {
     entry.claudeEnded = false;
     entry.endedAt = null;
     entry.endedConversation = null;
+    // The process replaced ran Claude Code for the last time: what it still sends is late.
+    if (entry.run) this.addEndedRun(entry, entry.run);
+    entry.run = null;
     delete info.claudeEnded;
     info.cwd = cwd;
     if (info.kind === 'claude') {
@@ -661,12 +678,43 @@ export class SessionManager {
   }
 
   /**
-   * Whether a report (other than SessionStart or SessionEnd) for a live session comes late from the Claude Code
-   * that ended there: it says nothing about the session now, and is acknowledged without effect.
+   * Whether a report comes late from a Claude Code that ended (`name`: the hook, null for a status
+   * line; `run`: the run it names, if any). Named by its run, the answer is certain: the run
+   * ended, or this is the end of a run after another one has reported since, which says nothing
+   * of that one. Named by none, it is guessed from the time and the conversation (see lateReport);
+   * a SessionStart or SessionEnd is then never late.
    */
-  isLateReport(id: string, conversationId?: unknown): boolean {
+  private late(e: Entry, name: HookName | null, conversationId: unknown, run: unknown): boolean {
+    if (isRun(run)) {
+      // A process that ended never starts again: its run is alive after all.
+      if (name === 'SessionStart') return false;
+      const endedAt = e.endedRuns.get(run);
+      if (endedAt !== undefined && this.deps.now() - endedAt < ENDED_GRACE_MS) return true;
+      return name === 'SessionEnd' && e.run !== null && e.run !== run;
+    }
+    if (name === 'SessionEnd' || name === 'SessionStart') return false;
+    return this.lateReport(e, conversationId);
+  }
+
+  private addEndedRun(e: Entry, run: string): void {
+    e.endedRuns.delete(run);
+    e.endedRuns.set(run, this.deps.now());
+    if (e.endedRuns.size > ENDED_RUNS_KEPT) e.endedRuns.delete(e.endedRuns.keys().next().value!);
+  }
+
+  /**
+   * Whether a report for a live session comes late from a Claude Code that ended there (see
+   * late): it says nothing about the session now, and is acknowledged without effect.
+   */
+  isLateReport(id: string, conversationId?: unknown, run?: unknown, name: HookName | null = null): boolean {
     const e = this.entries.get(id);
-    return !!e && e.info.status !== 'exited' && this.lateReport(e, conversationId);
+    return !!e && e.info.status !== 'exited' && this.late(e, name, conversationId, run);
+  }
+
+  /** A run of Claude Code ended (SessionEnd), even late: whatever it still sends is late. */
+  noteRunEnded(id: string, run: unknown): void {
+    const e = this.entries.get(id);
+    if (e && isRun(run)) this.addEndedRun(e, run);
   }
 
   /** The conversation a session holds, as far as is known. */
@@ -806,21 +854,32 @@ export class SessionManager {
    * `request`: what the hook says the session asks for, if it says (see parseHookRequest).
    * `command`: for a Bash permission, the command exactly as sent (see permissionCommand).
    * `conversationId`: the conversation the hook names (its session_id), if it names one.
+   * `run`: the run of Claude Code sending it (SHELLYARD_RUN), if it says.
    */
-  hook(id: string, name: HookName, idleReminder: boolean, request: HookRequest | null = null, command: string | null = null, conversationId?: unknown): boolean {
+  hook(id: string, name: HookName, idleReminder: boolean, request: HookRequest | null = null, command: string | null = null, conversationId?: unknown, run?: unknown): boolean {
     const e = this.entries.get(id);
     if (!e || e.info.status === 'exited') return false;
-    // A Claude Code starting is never a late report. One continuing the ended conversation ends
-    // the wait: what names it from here on can no longer be told apart, and is taken as its own.
-    // One holding another conversation leaves it open: the ended one's reports are still late.
-    if (name === 'SessionStart') {
-      if (typeof conversationId === 'string' && conversationId === e.endedConversation) {
-        e.endedAt = null;
-        e.endedConversation = null;
+    // Sent by a Claude Code that ended: neither status nor request changes.
+    if (this.late(e, name, conversationId, run)) {
+      if (name === 'SessionEnd' && isRun(run)) this.addEndedRun(e, run);
+      return true;
+    }
+    if (isRun(run)) {
+      if (name === 'SessionEnd') {
+        this.addEndedRun(e, run);
+        e.run = null;
+      } else {
+        e.endedRuns.delete(run);
+        e.run = run;
       }
     }
-    // Sent by the Claude Code that ended, after its SessionEnd: neither status nor request changes.
-    else if (name !== 'SessionEnd' && this.lateReport(e, conversationId)) return true;
+    // Named by no run: a Claude Code continuing the ended conversation (its SessionStart) ends the
+    // wait, as what names it can no longer be told apart. One holding another conversation leaves
+    // it open: the ended one's reports are still late.
+    else if (name === 'SessionStart' && typeof conversationId === 'string' && conversationId === e.endedConversation) {
+      e.endedAt = null;
+      e.endedConversation = null;
+    }
     if (name === 'SessionEnd') e.endedConversation = typeof conversationId === 'string' ? conversationId : e.conversationId;
     if (name === 'PreToolUse' && request) e.asked = request;
     else if (name === 'PostToolUse' || name === 'UserPromptSubmit' || name === 'Stop' || name === 'SessionEnd') e.asked = null;
@@ -845,9 +904,13 @@ export class SessionManager {
   }
 
   /** A Claude session reported a status line (naming `conversationId`): its main screen is up. */
-  noteStatusLine(id: string, conversationId?: unknown): void {
+  noteStatusLine(id: string, conversationId?: unknown, run?: unknown): void {
     const e = this.entries.get(id);
-    if (!e || this.lateReport(e, conversationId)) return;
+    if (!e || this.late(e, null, conversationId, run)) return;
+    if (isRun(run)) {
+      e.endedRuns.delete(run);
+      e.run = run;
+    }
     e.ready = true;
     this.setClaudeEnded(e, false);
   }
@@ -975,4 +1038,9 @@ export class SessionManager {
     const sessions = this.list();
     for (const cb of this.changeCbs) cb(sessions);
   }
+}
+
+/** A run of Claude Code as reported (see Entry.run): short, of safe characters only. */
+export function isRun(v: unknown): v is string {
+  return typeof v === 'string' && /^[A-Za-z0-9._-]{1,64}$/.test(v);
 }

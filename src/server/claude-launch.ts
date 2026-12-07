@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HOOK_NAMES, type HookName, type PendingRequest } from '../shared/types.js';
@@ -88,6 +88,9 @@ export function prepareClaudeLaunch(i: ClaudeLaunchInput): ClaudeLaunchOutput {
       SHELLYARD_SESSION_ID: i.sessionId,
       SHELLYARD_PORT: String(i.port),
       SHELLYARD_HOOK_TOKEN: i.hookToken,
+      // This run of Claude Code, named in its reports (see SessionManager.late). In WSL the shim
+      // names each start in the shell itself.
+      SHELLYARD_RUN: randomUUID(),
     },
   };
 }

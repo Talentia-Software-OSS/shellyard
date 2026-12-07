@@ -165,7 +165,7 @@ describe('prepareClaudeLaunch for WSL', () => {
     expect(out.env.SHELLYARD_HOOK_PING).toMatch(/^[0-9a-f]{32}$/);
     expect(out.env.SHELLYARD_HOOK_PROOF).toBe(hookPingProof('tok-secret-1', out.env.SHELLYARD_HOOK_PING!));
     expect(out.env.WSLENV!.split(':')).toEqual([
-      'MINE/p', 'SHELLYARD_SESSION_ID', 'SHELLYARD_PORT', 'SHELLYARD_HOOK_TOKEN', 'WSL_DISTRO_NAME', 'SHELLYARD_WSL_FRESH', 'SHELLYARD_CLAUDE_HOME', 'SHELLYARD_STATUSLINE',
+      'MINE/p', 'SHELLYARD_SESSION_ID', 'SHELLYARD_PORT', 'SHELLYARD_HOOK_TOKEN', 'WSL_DISTRO_NAME', 'SHELLYARD_RUN', 'SHELLYARD_WSL_FRESH', 'SHELLYARD_CLAUDE_HOME', 'SHELLYARD_STATUSLINE',
       'SHELLYARD_HOOK_PING', 'SHELLYARD_HOOK_PROOF', 'SHELLYARD_WSL_SH/p', 'SHELLYARD_WSL_HOOK/p', 'SHELLYARD_WSL_STATUS/p', 'SHELLYARD_WSL_BIN/p', 'SHELLYARD_CLAUDE_SETTINGS/p', 'SHELLYARD_NODE/p',
     ]);
     const files = [out.settingsPath, out.env.SHELLYARD_WSL_SH!, out.env.SHELLYARD_WSL_HOOK!, out.env.SHELLYARD_WSL_STATUS!, join(out.env.SHELLYARD_WSL_BIN!, 'claude')];
@@ -520,6 +520,20 @@ describe.skipIf(!sh)('the scripts of a session in WSL, run in sh', () => {
     }
   });
 
+  it('names each start of Claude Code a run of its own, in the shell and through a script alike', () => {
+    const s = session();
+    try {
+      s.write('bin/claude', '#!/bin/sh\necho "run=[$SHELLYARD_RUN]"\n');
+      s.write('start.sh', '#!/bin/sh\nclaude "$@"\n');
+      const runs = s.sh('claude; claude; ./start.sh; exec claude').split('\n');
+      expect(runs).toHaveLength(4);
+      for (const r of runs) expect(r).toMatch(/^run=\[[A-Za-z0-9._-]{1,64}\]$/);
+      expect(new Set(runs).size).toBe(4);
+    } finally {
+      removeDir(s.dir);
+    }
+  });
+
   it('starts Claude Code the same way when a script of the user’s starts it, the first start taking the conversation', () => {
     const s = session();
     try {
@@ -629,7 +643,9 @@ describe.skipIf(!sh)('the scripts of a session in WSL, run in sh', () => {
       s.write('bin/curl', '#!/bin/sh\n{ printf "curl"; printf "[%s]" "$@"; echo; echo "config=$(cat /dev/fd/3)"; echo "input=$(cat)"; } > curl.txt\nexit 2\n');
       const said = s.sh('sh ./hook.sh; echo "exit=$?"; cat curl.txt', { ...env, SHELLYARD_LINUX_FWD: '1' }, '{"hook_event_name":"Stop"}');
       expect(said).toContain('exit=0');
-      expect(said).toContain("[-q][-s][-o][/dev/null][--noproxy][*][--max-time][2][-K][/dev/fd/3][-H][content-type: application/json][-H][x-shellyard-wsl-distro: Ubuntu][--data-binary][@-][http://127.0.0.1:7717/api/hooks/sess-1]");
+      expect(said).toContain("[-q][-s][-o][/dev/null][--noproxy][*][--max-time][2][-K][/dev/fd/3][-H][content-type: application/json][-H][x-shellyard-wsl-distro: Ubuntu][-H][x-shellyard-run: ][--data-binary][@-][http://127.0.0.1:7717/api/hooks/sess-1]");
+      // The run of Claude Code sending it, as the shim named it.
+      expect(s.sh('sh ./hook.sh; cat curl.txt', { ...env, SHELLYARD_LINUX_FWD: '1', SHELLYARD_RUN: 'run-7' }, '{"hook_event_name":"Stop"}')).toContain('[-H][x-shellyard-run: run-7]');
       expect(said).toContain('config=header = "x-shellyard-hook-token: secret-tok"');
       expect(said).toContain('input={"hook_event_name":"Stop"}');
       expect(said.split('\n').find((l) => l.startsWith('curl'))).not.toContain('secret-tok');

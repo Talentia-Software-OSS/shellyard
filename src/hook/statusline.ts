@@ -59,6 +59,8 @@ async function forward(body: Buffer): Promise<void> {
     headers: {
       'content-type': 'application/json',
       'x-shellyard-hook-token': token,
+      // The run of Claude Code reporting (see SessionManager.late).
+      ...(process.env.SHELLYARD_RUN ? { 'x-shellyard-run': process.env.SHELLYARD_RUN } : {}),
       // Claude Code in WSL, as its shell in Linux found: 1, brought back after a restart with no
       // conversation to continue; 0, told by its launcher to continue one.
       ...(fresh === '1' || fresh === '0' ? { 'x-shellyard-fresh': fresh } : {}),

@@ -439,8 +439,10 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
         send(res, 204);
         return;
       }
-      // A late report from the Claude Code that ended in a shell kept open: no notification either.
-      if (parsed.name !== 'SessionEnd' && parsed.name !== 'SessionStart' && manager.isLateReport(hookedId, reportedConversation(raw))) {
+      // A late report from a Claude Code that ended in a shell kept open: no notification either.
+      const run = req.headers['x-shellyard-run'];
+      if (manager.isLateReport(hookedId, reportedConversation(raw), run, parsed.name)) {
+        if (parsed.name === 'SessionEnd') manager.noteRunEnded(hookedId, run);
         send(res, 204);
         return;
       }
@@ -456,7 +458,7 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
           return send(res, 200, ALLOW_BY_RULE);
         }
       }
-      if (!manager.hook(hookedId, parsed.name, parsed.idleReminder, parseHookRequest(raw), command, reportedConversation(raw))) throw new HttpError(404, 'No such live session');
+      if (!manager.hook(hookedId, parsed.name, parsed.idleReminder, parseHookRequest(raw), command, reportedConversation(raw), run)) throw new HttpError(404, 'No such live session');
       noteConversation(hookedId, raw);
       noteWslTranscript(hookedId, raw, req.headers['x-shellyard-wsl-distro']);
       manager.setLiveCwd(hookedId, (raw as { cwd?: unknown }).cwd);
@@ -487,7 +489,8 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
       }
       // A late report from the Claude Code that ended in a shell kept open, after a new one took
       // over there: neither its conversation nor its running totals are the new one's.
-      if (manager.isLateReport(id, reportedConversation(rawStatus)) && !manager.get(id)!.claudeEnded) {
+      const run = req.headers['x-shellyard-run'];
+      if (manager.isLateReport(id, reportedConversation(rawStatus), run) && !manager.get(id)!.claudeEnded) {
         send(res, 204);
         return;
       }
@@ -525,7 +528,7 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
       if (payload.modelName) manager.setModel(id, payload.modelName);
       const reported = rawStatus as { cwd?: unknown; workspace?: { current_dir?: unknown } | null };
       manager.setLiveCwd(id, reported.workspace?.current_dir ?? reported.cwd);
-      manager.noteStatusLine(id, reportedConversation(rawStatus));
+      manager.noteStatusLine(id, reportedConversation(rawStatus), run);
       deps.onClaudeStatus?.(id);
       send(res, 204);
       return;
