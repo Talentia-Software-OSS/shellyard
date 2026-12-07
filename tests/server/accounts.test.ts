@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { accountFile, accountOf, AccountResolver, shortEmail } from '../../src/server/accounts.js';
 
@@ -120,7 +121,7 @@ describe('AccountResolver', () => {
   });
 
   it('decodes the folder the status line sends, and checks what it decodes to', async () => {
-    expect(accountFile({ home: 'C:%5CUsers%5CJ%C3%B6rg', distro: null })!.file).toBe('C:\\Users\\Jörg\\.claude.json');
+    expect(accountFile({ home: 'C:%5CUsers%5CJ%C3%B6rg', distro: null })!.file).toBe(join('C:\\Users\\Jörg', '.claude.json'));
     expect(accountFile({ home: '%5C%5Cevil%5Cshare', distro: null })).toBeNull();
     expect(accountFile({ home: '%2F%2Fevil%2Fshare', distro: null })).toBeNull();
     expect(accountFile({ home: '%E0%A4%A', distro: null })).toBeNull();
