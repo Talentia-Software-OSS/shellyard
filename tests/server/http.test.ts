@@ -688,6 +688,54 @@ describe('http api', () => {
       expect(mgr.get(c.id)!.model).toBe('Haiku');
     });
 
+    it('drops a late status line of a Claude Code that ended once a new one reports in the same shell', async () => {
+      const c = await newSession('claude');
+      const ended = '33333333-3333-4333-8333-333333333333';
+      const fresh = '44444444-4444-4444-8444-444444444444';
+      const line = (cost: number, conversation: string) => JSON.stringify({ ...JSON.parse(status(cost)), session_id: conversation });
+      await call('POST', `/api/status/${c.id}`, { auth: 'hook', body: line(2, ended) });
+      await call('POST', `/api/hooks/${c.id}`, { auth: 'hook', body: JSON.stringify({ hook_event_name: 'SessionEnd', reason: 'prompt_input_exit', session_id: ended }) });
+      await call('POST', `/api/status/${c.id}`, { auth: 'hook', body: line(0.5, fresh) });
+      expect(mgr.conversationOf(c.id)).toBe(fresh);
+      // The ended one's last figures, arriving after the new one's first report.
+      expect((await call('POST', `/api/status/${c.id}`, { auth: 'hook', body: line(3, ended) })).status).toBe(204);
+      expect(mgr.conversationOf(c.id)).toBe(fresh);
+      await call('POST', `/api/status/${c.id}`, { auth: 'hook', body: line(0.75, fresh) });
+      expect((await call('GET', '/api/usage')).json().today.costUsd).toBeCloseTo(2.25);
+    });
+
+    it('still drops the late reports of a Claude Code that ended once a new one on another conversation has started', async () => {
+      const c = await newSession('claude');
+      const ended = '33333333-3333-4333-8333-333333333333';
+      const fresh = '44444444-4444-4444-8444-444444444444';
+      const line = (cost: number, conversation: string) => JSON.stringify({ ...JSON.parse(status(cost)), session_id: conversation });
+      const post = (body: object) => call('POST', `/api/hooks/${c.id}`, { auth: 'hook', body: JSON.stringify(body) });
+      await call('POST', `/api/status/${c.id}`, { auth: 'hook', body: line(2, ended) });
+      await post({ hook_event_name: 'SessionEnd', reason: 'prompt_input_exit', session_id: ended });
+      await post({ hook_event_name: 'SessionStart', source: 'startup', session_id: fresh });
+      expect(mgr.get(c.id)!.status).toBe('idle');
+      await call('POST', `/api/status/${c.id}`, { auth: 'hook', body: line(0.5, fresh) });
+      expect((await call('POST', `/api/status/${c.id}`, { auth: 'hook', body: line(3, ended) })).status).toBe(204);
+      expect((await post({ hook_event_name: 'Stop', session_id: ended })).status).toBe(204);
+      expect(mgr.get(c.id)!.status).toBe('idle');
+      expect(mgr.conversationOf(c.id)).toBe(fresh);
+      await call('POST', `/api/status/${c.id}`, { auth: 'hook', body: line(0.75, fresh) });
+      expect((await call('GET', '/api/usage')).json().today.costUsd).toBeCloseTo(2.25);
+    });
+
+    it('follows a new Claude Code continuing the ended conversation from its SessionStart', async () => {
+      const c = await newSession('claude');
+      const conv = '33333333-3333-4333-8333-333333333333';
+      const post = (body: object) => call('POST', `/api/hooks/${c.id}`, { auth: 'hook', body: JSON.stringify(body) });
+      await post({ hook_event_name: 'SessionEnd', reason: 'prompt_input_exit', session_id: conv });
+      expect(mgr.get(c.id)!.status).toBe('running');
+      expect((await post({ hook_event_name: 'SessionStart', source: 'resume', session_id: conv })).status).toBe(204);
+      expect(mgr.get(c.id)!.status).toBe('idle');
+      expect((await post({ hook_event_name: 'UserPromptSubmit', session_id: conv })).status).toBe(204);
+      expect(mgr.get(c.id)!.status).toBe('working');
+      expect(mgr.get(c.id)!.claudeEnded).toBeUndefined();
+    });
+
     it('keeps the limits of sessions logged in to different accounts apart', async () => {
       const dirA = join(home.dir(), 'cfg-a');
       const dirB = join(home.dir(), 'cfg-b');

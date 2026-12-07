@@ -214,6 +214,49 @@ describe('sessions and conversations', () => {
     expect(mgr.get(s.id)!.claudeEnded).toBeUndefined();
   });
 
+  it("the SessionStart of a new Claude Code on another conversation leaves the ended one's late reports late", () => {
+    const s = mgr.create({ resume: CONV });
+    mgr.hook(s.id, 'SessionEnd', false, null, null, CONV);
+    clock += 1000;
+    mgr.hook(s.id, 'SessionStart', false, null, null, OTHER);
+    expect(mgr.get(s.id)!.claudeEnded).toBeUndefined();
+    expect(mgr.isLateReport(s.id, CONV)).toBe(true);
+    expect(mgr.isLateReport(s.id, OTHER)).toBe(false);
+    // The new one going back to the ended conversation (/resume) makes it its own.
+    mgr.hook(s.id, 'SessionStart', false, null, null, CONV);
+    expect(mgr.isLateReport(s.id, CONV)).toBe(false);
+  });
+
+  it('a new Claude Code continuing the same conversation just after SessionEnd is followed from its SessionStart', () => {
+    const s = mgr.create({ resume: CONV });
+    mgr.hook(s.id, 'SessionEnd', false, null, null, CONV);
+    clock += 1000;
+    expect(mgr.isLateReport(s.id, CONV)).toBe(true);
+    mgr.hook(s.id, 'SessionStart', false, null, null, CONV);
+    expect(mgr.get(s.id)).toMatchObject({ status: 'idle' });
+    expect(mgr.get(s.id)!.claudeEnded).toBeUndefined();
+    expect(mgr.openConversations().get(CONV)).toBe(s.id);
+    expect(mgr.isLateReport(s.id, CONV)).toBe(false);
+    mgr.hook(s.id, 'UserPromptSubmit', false, null, null, CONV);
+    expect(mgr.get(s.id)!.status).toBe('working');
+  });
+
+  it('once a new Claude Code has taken over, a late report naming the ended conversation is still late', () => {
+    const s = mgr.create({ resume: CONV });
+    mgr.hook(s.id, 'SessionEnd', false, null, null, CONV);
+    clock += 1000;
+    mgr.setConversation(s.id, OTHER);
+    mgr.noteStatusLine(s.id, OTHER);
+    expect(mgr.get(s.id)!.claudeEnded).toBeUndefined();
+    expect(mgr.isLateReport(s.id, CONV)).toBe(true);
+    expect(mgr.isLateReport(s.id, OTHER)).toBe(false);
+    expect(mgr.isLateReport(s.id)).toBe(false);
+    mgr.hook(s.id, 'Stop', false, null, null, CONV);
+    expect(mgr.get(s.id)!.status).not.toBe('attention');
+    clock += 5000;
+    expect(mgr.isLateReport(s.id, CONV)).toBe(false);
+  });
+
   it('a new Claude session is not marked as resumed, and its conversation is its own id', () => {
     const s = mgr.create({ profileId: 'builtin-claude', cwd: work });
     expect(s.resumed).toBe(false);

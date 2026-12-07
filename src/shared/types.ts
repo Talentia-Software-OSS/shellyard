@@ -1,7 +1,7 @@
 export type SessionKind = 'claude' | 'shell';
 export type Status = 'idle' | 'working' | 'attention' | 'running' | 'exited';
 export type Reason = 'blocked' | 'finished' | 'maybe-waiting' | null;
-export type HookName = 'UserPromptSubmit' | 'PreToolUse' | 'PostToolUse' | 'Notification' | 'Stop' | 'PermissionRequest' | 'SessionEnd';
+export type HookName = 'UserPromptSubmit' | 'PreToolUse' | 'PostToolUse' | 'Notification' | 'Stop' | 'PermissionRequest' | 'SessionStart' | 'SessionEnd';
 
 export const HOOK_NAMES: readonly HookName[] = [
   'UserPromptSubmit',
@@ -10,6 +10,7 @@ export const HOOK_NAMES: readonly HookName[] = [
   'Notification',
   'Stop',
   'PermissionRequest',
+  'SessionStart',
   'SessionEnd',
 ];
 

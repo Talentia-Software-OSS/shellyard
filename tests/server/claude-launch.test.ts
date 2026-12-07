@@ -52,7 +52,7 @@ describe('prepareClaudeLaunch', () => {
     expect(out.settingsPath).toBe(join(home.dir(), 'run', 'sess-1.settings.json'));
     const settings = JSON.parse(readFileSync(out.settingsPath, 'utf8'));
     expect(Object.keys(settings).sort()).toEqual(['hooks', 'statusLine']);
-    expect(Object.keys(settings.hooks).sort()).toEqual(['Notification', 'PermissionRequest', 'PostToolUse', 'PreToolUse', 'SessionEnd', 'Stop', 'UserPromptSubmit']);
+    expect(Object.keys(settings.hooks).sort()).toEqual(['Notification', 'PermissionRequest', 'PostToolUse', 'PreToolUse', 'SessionEnd', 'SessionStart', 'Stop', 'UserPromptSubmit']);
     for (const entries of Object.values<any>(settings.hooks)) {
       expect(entries).toEqual([{ hooks: [{ type: 'command', command: `"${process.execPath}" "C:\\pkg\\dist\\hook\\hook.js"` }] }]);
     }

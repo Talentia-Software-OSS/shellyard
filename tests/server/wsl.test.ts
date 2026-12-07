@@ -698,6 +698,13 @@ describe('SessionEnd', () => {
     expect(reduce('claude', { status: 'running', reason: null }, { type: 'hook', name: 'UserPromptSubmit' })).toEqual({ status: 'working', reason: null });
   });
 
+  it('a Claude Code starting where one ended makes the session Claude again; elsewhere SessionStart changes nothing', () => {
+    expect(reduce('claude', { status: 'running', reason: null }, { type: 'hook', name: 'SessionStart' })).toEqual({ status: 'idle', reason: null });
+    expect(reduce('claude', { status: 'working', reason: null }, { type: 'hook', name: 'SessionStart' })).toEqual({ status: 'working', reason: null });
+    expect(reduce('claude', { status: 'attention', reason: 'blocked' }, { type: 'hook', name: 'SessionStart' })).toEqual({ status: 'attention', reason: 'blocked' });
+    expect(parseHookBody({ hook_event_name: 'SessionStart', source: 'startup' })).toEqual({ name: 'SessionStart', idleReminder: false });
+  });
+
   it('ignores the end of one conversation that another follows in the same Claude Code', () => {
     expect(parseHookBody({ hook_event_name: 'SessionEnd', reason: 'clear' })).toMatchObject({ ignore: true });
     expect(parseHookBody({ hook_event_name: 'SessionEnd', reason: 'resume' })).toMatchObject({ ignore: true });

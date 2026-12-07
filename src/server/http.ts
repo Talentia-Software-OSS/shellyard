@@ -440,7 +440,7 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
         return;
       }
       // A late report from the Claude Code that ended in a shell kept open: no notification either.
-      if (parsed.name !== 'SessionEnd' && manager.isLateReport(hookedId, reportedConversation(raw))) {
+      if (parsed.name !== 'SessionEnd' && parsed.name !== 'SessionStart' && manager.isLateReport(hookedId, reportedConversation(raw))) {
         send(res, 204);
         return;
       }
@@ -482,6 +482,12 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
       // A late report from the process a restart replaced: its figures and folder are not this
       // one's, nor is what its shim found out.
       if (manager.isRetiredConversation(id, reportedConversation(rawStatus))) {
+        send(res, 204);
+        return;
+      }
+      // A late report from the Claude Code that ended in a shell kept open, after a new one took
+      // over there: neither its conversation nor its running totals are the new one's.
+      if (manager.isLateReport(id, reportedConversation(rawStatus)) && !manager.get(id)!.claudeEnded) {
         send(res, 204);
         return;
       }

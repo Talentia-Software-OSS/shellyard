@@ -96,8 +96,11 @@ interface Entry {
    * conversation is free to resume elsewhere until another hook or status line says it is back.
    */
   claudeEnded: boolean;
-  /** When the last SessionEnd came (see ENDED_GRACE_MS). */
-  endedAt: number;
+  /**
+   * When the last SessionEnd came (see ENDED_GRACE_MS); null once a Claude Code continuing the
+   * ended conversation started there since (SessionStart), which ends the wait for late reports.
+   */
+  endedAt: number | null;
   /** The conversation the Claude Code that ended was holding: its late reports name it. */
   endedConversation: string | null;
   /**
@@ -317,7 +320,7 @@ export class SessionManager {
       pendingCommand: null,
       ready: false,
       claudeEnded: false,
-      endedAt: 0,
+      endedAt: null,
       endedConversation: null,
       resumeIfPresent: kind === 'claude' && opts.continueConversation !== undefined && !conversation,
       // Given by the server (never by a request): for Claude Code, not for the launcher's command,
@@ -426,6 +429,8 @@ export class SessionManager {
     entry.ready = false;
     // Told to the page with the rest of the new state, by the emitChange below.
     entry.claudeEnded = false;
+    entry.endedAt = null;
+    entry.endedConversation = null;
     delete info.claudeEnded;
     info.cwd = cwd;
     if (info.kind === 'claude') {
@@ -644,15 +649,19 @@ export class SessionManager {
   /**
    * A report arriving within ENDED_GRACE_MS of SessionEnd: a late one from the Claude Code that
    * ended. One naming another conversation (`conversationId`, as reported) comes from a new
-   * Claude Code started in the same shell.
+   * Claude Code started in the same shell; once that one has reported, only what names the ended
+   * conversation is late. A SessionStart naming the ended conversation ends the wait (see hook):
+   * a new Claude Code continuing it is then followed at once.
    */
   private lateReport(e: Entry, conversationId: unknown): boolean {
-    if (!e.claudeEnded || this.deps.now() - e.endedAt >= ENDED_GRACE_MS) return false;
-    return typeof conversationId !== 'string' || e.endedConversation === null || conversationId === e.endedConversation;
+    if (e.endedAt === null || this.deps.now() - e.endedAt >= ENDED_GRACE_MS) return false;
+    const named = typeof conversationId === 'string';
+    if (!e.claudeEnded) return named && e.endedConversation !== null && conversationId === e.endedConversation;
+    return !named || e.endedConversation === null || conversationId === e.endedConversation;
   }
 
   /**
-   * Whether a report (other than SessionEnd) for a live session comes late from the Claude Code
+   * Whether a report (other than SessionStart or SessionEnd) for a live session comes late from the Claude Code
    * that ended there: it says nothing about the session now, and is acknowledged without effect.
    */
   isLateReport(id: string, conversationId?: unknown): boolean {
@@ -801,8 +810,17 @@ export class SessionManager {
   hook(id: string, name: HookName, idleReminder: boolean, request: HookRequest | null = null, command: string | null = null, conversationId?: unknown): boolean {
     const e = this.entries.get(id);
     if (!e || e.info.status === 'exited') return false;
+    // A Claude Code starting is never a late report. One continuing the ended conversation ends
+    // the wait: what names it from here on can no longer be told apart, and is taken as its own.
+    // One holding another conversation leaves it open: the ended one's reports are still late.
+    if (name === 'SessionStart') {
+      if (typeof conversationId === 'string' && conversationId === e.endedConversation) {
+        e.endedAt = null;
+        e.endedConversation = null;
+      }
+    }
     // Sent by the Claude Code that ended, after its SessionEnd: neither status nor request changes.
-    if (name !== 'SessionEnd' && this.lateReport(e, conversationId)) return true;
+    else if (name !== 'SessionEnd' && this.lateReport(e, conversationId)) return true;
     if (name === 'SessionEnd') e.endedConversation = typeof conversationId === 'string' ? conversationId : e.conversationId;
     if (name === 'PreToolUse' && request) e.asked = request;
     else if (name === 'PostToolUse' || name === 'UserPromptSubmit' || name === 'Stop' || name === 'SessionEnd') e.asked = null;
