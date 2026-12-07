@@ -19,6 +19,30 @@ export interface Config {
   soundFiles: SoundFile[];
   /** The sound chosen for each event. */
   sounds: SoundSettings;
+  /** Phone access: whether the page is also served on the local network, and on which port. */
+  lan: LanConfig;
+}
+
+/**
+ * Phone access. Whether it is on is not kept: it is off at every start, and switched on from the
+ * page for as long as it is used.
+ */
+export interface LanConfig {
+  /** The port tried first; the next free one is taken if it is busy. Pairing uses the next one up. */
+  port: number;
+  /** Minutes without anything done from a device after which phone access switches itself off. */
+  idleMinutes: number;
+}
+
+export const DEFAULT_LAN_PORT = 7718;
+export const DEFAULT_LAN_IDLE_MINUTES = 30;
+
+export function normalizeLan(v: unknown): LanConfig {
+  const o = isRecord(v) ? v : {};
+  const port = typeof o.port === 'number' && Number.isInteger(o.port) && o.port >= 1024 && o.port <= 65534 ? o.port : DEFAULT_LAN_PORT;
+  const idleMinutes = typeof o.idleMinutes === 'number' && Number.isInteger(o.idleMinutes) && o.idleMinutes >= 1 && o.idleMinutes <= 24 * 60 ? o.idleMinutes : DEFAULT_LAN_IDLE_MINUTES;
+  // An "enabled" left by an earlier version is dropped: nothing turns phone access on at a start.
+  return { port, idleMinutes };
 }
 
 export interface ServerState {
@@ -66,7 +90,7 @@ export function normalizeSoundSettings(v: unknown, files: SoundFile[]): SoundSet
 }
 
 export function defaultConfig(): Config {
-  return { profiles: [], models: [...DEFAULT_MODELS], silenceMs: DEFAULT_SILENCE_MS, stories: [], restoreSessions: true, profileOrder: [], soundFiles: [], sounds: noSounds() };
+  return { profiles: [], models: [...DEFAULT_MODELS], silenceMs: DEFAULT_SILENCE_MS, stories: [], restoreSessions: true, profileOrder: [], soundFiles: [], sounds: noSounds(), lan: normalizeLan(undefined) };
 }
 
 /** SHELLYARD_HOME overrides the location, which is how tests avoid the real folder. */
@@ -169,6 +193,7 @@ function normalizeConfig(raw: unknown): Config {
       typeof raw.silenceMs === 'number' && Number.isFinite(raw.silenceMs) && raw.silenceMs >= 1000
         ? raw.silenceMs
         : d.silenceMs,
+    lan: normalizeLan(raw.lan),
   };
 }
 

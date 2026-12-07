@@ -48,3 +48,12 @@ export function rememberToken(token: string): void {
     // Storage can be unavailable (private mode); the token still works for this page load.
   }
 }
+
+/** Drops a stored token: on a phone, one kept by the earlier phone access, which opens nothing now. */
+export function forgetToken(): void {
+  try {
+    localStorage.removeItem(STORAGE_KEY);
+  } catch {
+    // Nothing kept, or nothing to keep it in.
+  }
+}

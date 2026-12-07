@@ -3,7 +3,10 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { pipeline } from 'node:stream';
 import { extname, isAbsolute, resolve, sep } from 'node:path';
 import type { ConversationItem, CreateSessionRequest, HookName, Meta } from '../shared/types.js';
-import { classifyHost, healthProof, isChallenge, originAllowed, requestAuthorized, safeEqual } from './auth.js';
+import { headerToken, healthProof, isChallenge, localGate, safeEqual, type Gate } from './auth.js';
+import { LanError, type LanAccess } from './lan.js';
+import { remoteIPv4 } from './lan-net.js';
+import { lanLevelFor, levelAllows, promptRefusedForAnswerLevel } from './lan-permissions.js';
 import { MAX_IMAGE_BYTES, readImage, saveImage } from './backgrounds.js';
 import { MAX_SOUND_BYTES, SoundStore } from './sounds.js';
 import { parseHookBody, parseHookRequest, permissionCommand } from './claude-launch.js';
@@ -66,6 +69,32 @@ export interface HttpDeps {
   pageHost: string;
   token: string;
   hookToken: string;
+  /**
+   * What this listener lets in. Absent: the loopback listener's own (the page of this start, the
+   * token above). The phone listener passes its own gate (see lan.ts).
+   */
+  gate?: Gate;
+  /** Phone access, switched on and off from the page; absent where there is none (tests). */
+  lan?: Pick<
+    LanAccess,
+    | 'info'
+    | 'start'
+    | 'stop'
+    | 'refreshPolicy'
+    | 'startPairing'
+    | 'cancelPairing'
+    | 'approve'
+    | 'deny'
+    | 'setFullControl'
+    | 'disconnect'
+    | 'revoke'
+    | 'revokeAll'
+    | 'register'
+    | 'challenge'
+    | 'openSession'
+    | 'noteActivity'
+    | 'record'
+  >;
   webDir: string;
   /** The package version this server runs, so a newer app can tell it is talking to an older server. */
   version?: string;
@@ -282,7 +311,7 @@ function sendOpenNotice(res: ServerResponse, stale: boolean, method: string): vo
   res.end(method === 'HEAD' ? undefined : html);
 }
 
-function serveStatic(webDir: string, pathname: string, method: string, res: ServerResponse, port: number, pageHost: string): void {
+function serveStatic(webDir: string, pathname: string, method: string, res: ServerResponse, wsOrigin: string): void {
   const root = resolve(webDir);
   let decoded: string;
   try {
@@ -330,7 +359,7 @@ function serveStatic(webDir: string, pathname: string, method: string, res: Serv
       // blob: is how the page shows a terminal background it fetched with its token.
       // blob: is also how it plays a sound the user added (fetched the same way).
       "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; " +
-      `connect-src 'self' ws://${pageHost}:${port}; ` +
+      `connect-src 'self' ${wsOrigin}; ` +
       "frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
   }
   res.writeHead(200, headers);
@@ -346,6 +375,7 @@ function serveStatic(webDir: string, pathname: string, method: string, res: Serv
 export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res: ServerResponse) => void {
   const { manager } = deps;
   const sounds = deps.sounds ?? new SoundStore(deps.stories);
+  const gate = deps.gate ?? localGate(deps.port, deps.pageHost, deps.token);
 
   /** Claude Code names the conversation in every report; that is how a restart can resume it. */
   function noteConversation(sessionId: string, body: unknown): void {
@@ -354,7 +384,7 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
   }
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const hostKind = classifyHost(req.headers.host, deps.port, deps.pageHost);
+    const hostKind = gate.classify(req);
     if (hostKind === 'foreign') {
       send(res, 403, { error: 'Forbidden host' });
       return;
@@ -363,9 +393,15 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
     const path = url.pathname;
     const method = req.method ?? 'GET';
 
+    // The hooks, the status reports, the shutdown and the health check are for the processes of
+    // this computer, which use the loopback listener: the phone listener does not know them.
+    if (!gate.local && (path.startsWith('/api/hooks/') || path.startsWith('/api/status/') || path === '/api/shutdown' || path === '/api/health')) {
+      throw new HttpError(404, 'Not found');
+    }
+
     if (path === '/api/health') {
-      // Open to anyone, so it says nothing that identifies this instance. The shellyard
-      // command tells its own server apart by the proof, which only the token holder can make.
+      // Open to anyone on this computer, so it says nothing that identifies this instance. The
+      // shellyard command tells its own server apart by the proof, which only the token holder can make.
       const challenge = url.searchParams.get('challenge');
       const proof = isChallenge(challenge) ? healthProof(deps.token, challenge) : undefined;
       send(res, 200, { ok: true, app: 'shellyard', version: deps.version, ...(proof ? { proof } : {}) });
@@ -456,9 +492,11 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
     // token in the fragment of its address, which browsers never send to a server. It is
     // served only on the host name of this start; on any other address the browser is only
     // told how to open it.
+    // On the phone listener, a device only gets this far with a certificate of the root (mutual
+    // TLS): the app's files are served to it like here.
     if (!path.startsWith('/api/')) {
       if (method !== 'GET' && method !== 'HEAD') throw new HttpError(405, 'Method not allowed');
-      if (hostKind === 'page') serveStatic(deps.webDir, path, method, res, deps.port, deps.pageHost);
+      if (hostKind === 'page') serveStatic(deps.webDir, path, method, res, gate.wsOrigin(req));
       else sendOpenNotice(res, hostKind === 'stale-page', method);
       return;
     }
@@ -469,15 +507,51 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
       return;
     }
 
-    if (!requestAuthorized(req.headers, deps.token)) {
+    // A paired device gets its session here, by signing a challenge with its own key: the
+    // certificate of the connection alone is not enough (see lan.ts).
+    if (path.startsWith('/api/device/')) {
+      const lan = deps.lan;
+      if (gate.local || !lan) throw new HttpError(404, 'Not found');
+      if (method !== 'POST') throw new HttpError(405, 'Method not allowed');
+      if (!gate.originAllowed(req.headers.origin, req)) throw new HttpError(403, 'Forbidden origin');
+      const b = await readObject(req);
+      const ip = remoteIPv4(req.socket.remoteAddress);
+      if (path === '/api/device/register') return send(res, 200, lan.register(req.socket, b.code, b.publicKey, ip));
+      if (path === '/api/device/challenge') {
+        const nonce = lan.challenge(req.socket);
+        if (!nonce) throw new HttpError(403, 'This device is not paired with ShellYard, or no longer.');
+        return send(res, 200, { nonce });
+      }
+      if (path === '/api/device/session') {
+        const session = lan.openSession(req.socket, b.nonce, b.signature);
+        if (session === 'pending') return send(res, 202, { pending: true });
+        return send(res, 200, session);
+      }
+      throw new HttpError(404, 'Not found');
+    }
+
+    const access = gate.authorize(req, headerToken(req.headers));
+    if (!access) {
       send(res, 401, { error: 'Unauthorized' });
       return;
     }
 
     // The token header already cannot be set by another site without a preflight we never
     // approve. Refusing a foreign Origin as well costs nothing and guards against mistakes.
-    if (method !== 'GET' && req.headers.origin !== undefined && !originAllowed(req.headers.origin, deps.port, deps.pageHost)) {
+    if (method !== 'GET' && req.headers.origin !== undefined && !gate.originAllowed(req.headers.origin, req)) {
       throw new HttpError(403, 'Forbidden origin');
+    }
+
+    // A device may ask for what its level allows, and nothing that is not on the list.
+    if (access.level !== 'local') {
+      const needed = lanLevelFor(method, path);
+      if (needed === null) throw new HttpError(403, 'Not available from a phone: do it on the computer.');
+      if (!levelAllows(access.level, needed)) throw new HttpError(403, 'This device may watch and answer only. To do this from it, allow it full control under Phone access on the computer.');
+      deps.lan?.noteActivity(access.deviceId, access.ip);
+      // Answers and prompts are written with what they were, once done (below).
+      if (method !== 'GET' && method !== 'HEAD' && !/\/answer$/.test(path) && path !== '/api/sessions/prompt') {
+        deps.lan?.record(access.device, access.ip, `${method} ${path}`);
+      }
     }
 
     if (path === '/api/sessions') {
@@ -501,7 +575,16 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
       if (ids.length === 0 || ids.length > MAX_PROMPT_TARGETS) throw new HttpError(400, `Pick between 1 and ${MAX_PROMPT_TARGETS} sessions.`);
       if (!prompt.trim()) throw new HttpError(400, 'Write the prompt to send.');
       if (prompt.length > MAX_PROMPT) throw new HttpError(400, `A prompt is at most ${MAX_PROMPT} characters.`);
-      return send(res, 200, { results: ids.map((id) => ({ id, outcome: manager.typePrompt(id, prompt) })) });
+      if (access.level === 'answer') {
+        const refused = promptRefusedForAnswerLevel(prompt);
+        if (refused) throw new HttpError(403, refused);
+      }
+      const results = ids.map((id) => ({ id, outcome: manager.typePrompt(id, prompt) }));
+      if (access.level !== 'local') {
+        const sent = results.filter((r) => r.outcome === 'sent').map((r) => `"${manager.get(r.id)?.name ?? r.id}"`);
+        if (sent.length > 0) deps.lan?.record(access.device, access.ip, `Sent a prompt to ${sent.join(', ')}`);
+      }
+      return send(res, 200, { results });
     }
 
     const sessionMatch = /^\/api\/sessions\/([^/]+)(\/ack|\/editor|\/worktree|\/answer)?$/.exec(path);
@@ -512,6 +595,9 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
         const b = await readObject(req);
         const choice = b.choice === 'once' || b.choice === 'deny' || b.choice === 'area' ? b.choice : null;
         if (typeof b.requestId !== 'string' || !choice) throw new HttpError(400, 'Give the request id and a choice: once, area or deny');
+        if (choice === 'area' && access.level === 'answer') {
+          throw new HttpError(403, 'From this device, allow it once or deny it: rules for a whole area are made on the computer.');
+        }
         const STALE = 'That request is no longer waiting: it was answered in the terminal, or another one came.';
         // For "always in this area", everything the rule needs is checked before any key is pressed.
         let rule: { storyId: string; pattern: string } | null = null;
@@ -539,6 +625,10 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
             if (e instanceof RuleError) throw new HttpError(409, `Allowed once, but the rule was not added: ${e.message}`);
             throw e;
           }
+        }
+        if (access.level !== 'local') {
+          const what = choice === 'deny' ? 'Denied' : choice === 'area' ? 'Allowed for the whole area' : 'Allowed once';
+          deps.lan?.record(access.device, access.ip, `${what}: a permission request in "${manager.get(id)?.name ?? id}"`);
         }
         return send(res, 200, manager.get(id));
       }
@@ -1008,6 +1098,70 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
       return send(res, 200, meta);
     }
 
+    // Phone access is managed on this computer only (lan-permissions.ts never lets a device here).
+    if (path === '/api/lan' || path.startsWith('/api/lan/')) {
+      const lan = deps.lan;
+      if (!lan || access.level !== 'local') throw new HttpError(404, 'Not found');
+      if (path === '/api/lan') {
+        if (method === 'GET') {
+          await lan.refreshPolicy();
+          return send(res, 200, lan.info());
+        }
+        if (method !== 'PUT') throw new HttpError(405, 'Method not allowed');
+        const b = await readObject(req);
+        if (typeof b.enabled !== 'boolean') throw new HttpError(400, 'Say whether phone access is on: {"enabled": true} or {"enabled": false}');
+        if (b.address !== undefined && typeof b.address !== 'string') throw new HttpError(400, 'address must be one of the addresses listed');
+        if (!b.enabled) await lan.stop();
+        else {
+          try {
+            await lan.start(b.address as string | undefined);
+          } catch (e) {
+            if (e instanceof LanError) throw e;
+            throw new HttpError(409, `Phone access could not start: ${(e as Error).message}`);
+          }
+        }
+        return send(res, 200, lan.info());
+      }
+      if (path === '/api/lan/pairing') {
+        if (method === 'POST') {
+          await lan.startPairing((await readObject(req)).name);
+          return send(res, 201, lan.info());
+        }
+        if (method === 'DELETE') {
+          await lan.cancelPairing();
+          return send(res, 200, lan.info());
+        }
+        throw new HttpError(405, 'Method not allowed');
+      }
+      if (path === '/api/lan/revoke-all') {
+        if (method !== 'POST') throw new HttpError(405, 'Method not allowed');
+        await lan.revokeAll();
+        return send(res, 200, lan.info());
+      }
+      const deviceMatch = /^\/api\/lan\/devices\/([^/]+)(\/approve|\/deny|\/disconnect)?$/.exec(path);
+      if (!deviceMatch) throw new HttpError(404, 'Not found');
+      const id = decodeId(deviceMatch[1]!);
+      const action = deviceMatch[2];
+      if (action) {
+        if (method !== 'POST') throw new HttpError(405, 'Method not allowed');
+        if (action === '/approve') await lan.approve(id, (await readObject(req)).fullControl === true);
+        else if (action === '/deny') await lan.deny(id);
+        else lan.disconnect(id);
+        return send(res, 200, lan.info());
+      }
+      if (method === 'PATCH') {
+        const b = await readObject(req);
+        if (typeof b.fullControl !== 'boolean') throw new HttpError(400, 'Say whether the device has full control: {"fullControl": true}');
+        lan.setFullControl(id, b.fullControl);
+        return send(res, 200, lan.info());
+      }
+      if (method === 'DELETE') {
+        lan.revoke(id);
+        return send(res, 200, lan.info());
+      }
+      throw new HttpError(405, 'Method not allowed');
+    }
+
     if (path === '/api/profiles') {
       if (method !== 'PUT') throw new HttpError(405, 'Method not allowed');
       const body = await readJson(req);
@@ -1036,6 +1190,7 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
         return;
       }
       if (e instanceof ConfigInvalidError) send(res, 409, { error: e.message });
+      else if (e instanceof LanError) send(res, e.status, { error: e.message });
       else if (e instanceof HttpError) send(res, e.status, { error: e.message }, e.status === 413 ? { connection: 'close' } : {});
       else {
         // Unexpected: written to a report, whose path the page is told about.

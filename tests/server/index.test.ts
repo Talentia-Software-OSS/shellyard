@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { createServer, request } from 'node:http';
+import { connect, type AddressInfo } from 'node:net';
+import { networkInterfaces } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { readServerState } from '../../src/server/config.js';
@@ -57,6 +58,31 @@ describe('startServer', () => {
     expect(first).not.toBeNull();
     for (let i = 0; i < 30; i++) expect(reportUncaught('server', boom(), 'uncaught exception')).toBe(first);
     expect(readdirSync(join(home.dir(), 'errors'))).toHaveLength(1);
+  });
+
+  it('never switches phone access on by itself, even when an earlier version saved it on', async () => {
+    const lanPort = await freePort();
+    writeFileSync(join(home.dir(), 'config.json'), JSON.stringify({ lan: { enabled: true, port: lanPort } }));
+    const s = await start(await freePort());
+    const lan = await new Promise<{ enabled: boolean }>((resolve, reject) => {
+      const req = request({ host: '127.0.0.1', port: s.port, path: '/api/lan', headers: { host: `${s.pageHost}:${s.port}`, 'x-shellyard-token': s.token } }, (res) => {
+        let text = '';
+        res.on('data', (d) => (text += String(d)));
+        res.on('end', () => resolve(JSON.parse(text)));
+      });
+      req.on('error', reject);
+      req.end();
+    });
+    expect(lan.enabled).toBe(false);
+    const ips = Object.values(networkInterfaces()).flatMap((list) => (list ?? []).filter((a) => a.family === 'IPv4').map((a) => a.address));
+    for (const ip of ips) {
+      const reached = await new Promise<boolean>((resolve) => {
+        const c = connect(lanPort, ip, () => (c.destroy(), resolve(true)));
+        c.on('error', () => resolve(false));
+      });
+      expect(reached, ip).toBe(false);
+    }
+    expect(JSON.parse(readFileSync(join(home.dir(), 'config.json'), 'utf8')).lan.enabled).toBe(true); // left as it was, but ignored
   });
 
   it('listens on loopback only', async () => {

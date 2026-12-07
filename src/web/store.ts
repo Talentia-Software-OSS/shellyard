@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import type { AreaRule, ChangeSummary, ClosedSession, ErrorReport, Meta, Schedule, SessionInfo, SoundFile, SoundLibrary, Story, UsageSummary } from '../shared/types.js';
+import type { AreaRule, ChangeSummary, ClosedSession, ErrorReport, LanEvent, LanLevel, LanStatus, Meta, Schedule, SessionInfo, SoundFile, SoundLibrary, Story, UsageSummary } from '../shared/types.js';
 import { api, configureApi } from './api.js';
 import { loadEffects, loadSound, saveEffects, saveSound, type EffectsLevel } from './effects.js';
 import { connect, type ConnectionState, type Socket } from './socket.js';
@@ -7,7 +7,9 @@ import { emptyHistory, recordActivity, type SparkHistory } from './sparkline.js'
 import { pruneSelection, toggleSelected } from './selection.js';
 import { addToDigest, loadFocus, saveFocus, startFocus, type Focus } from './focus.js';
 import { loadThemeChoice, resolveTheme, saveThemeChoice, systemPrefersLight, watchSystemTheme, type Theme, type ThemeChoice } from './theme.js';
-import { loadToken, rememberToken, wsProtocols } from './token.js';
+import { forgetToken, loadToken, rememberToken, wsProtocols } from './token.js';
+import { browserDeviceDeps, deviceSession, loadDeviceKey, signNonce, takePairCode, type PhoneStage } from './device.js';
+import { onPhoneLink } from './phone.js';
 import { settleStates, type ChipState, type Steady } from './board.js';
 
 /** `storyFilter`: a story id, null for the ungrouped sessions, undefined for everything. */
@@ -45,6 +47,14 @@ interface State {
   errors: ErrorReport[];
   /** The uncommitted changes of the worktrees sessions work in, by worktree path. */
   changes: Record<string, ChangeSummary>;
+  /** Phone access: on or off, where, how many connected. Null until the server has sent it. */
+  lan: LanStatus | null;
+  /** Devices that connected through phone access, for the notices on the computer; the latest last. */
+  lanEvents: LanEvent[];
+  /** On a phone, how far it got in; null on the computer. */
+  phone: PhoneStage | null;
+  /** What this page may do: everything on the computer; what the computer allowed, on a phone. */
+  level: 'local' | LanLevel;
   /** What each terminal printed over the last minutes, for the lines on the board. */
   sparks: SparkHistory;
   /** Sessions picked on the board for one action on all of them, in the order picked. */
@@ -80,6 +90,10 @@ let state: State = {
   steady: {},
   errors: [],
   changes: {},
+  lan: null,
+  lanEvents: [],
+  phone: null,
+  level: 'local',
   sparks: emptyHistory(),
   selection: [],
   focus: null,
@@ -99,6 +113,7 @@ const listeners = new Set<() => void>();
 const sessionListeners: Array<(prev: SessionInfo[], next: SessionInfo[]) => void> = [];
 const errorListeners: Array<(prev: ErrorReport[], next: ErrorReport[]) => void> = [];
 const scheduleListeners: Array<(prev: Schedule[], next: Schedule[]) => void> = [];
+const lanEventListeners: Array<(e: LanEvent) => void> = [];
 let socket: Socket | null = null;
 /** A token taken from the address, to be stored once the server has accepted it. */
 let unconfirmedToken: string | null = null;
@@ -285,6 +300,20 @@ export function onSchedulesChange(cb: (prev: Schedule[], next: Schedule[]) => vo
   scheduleListeners.push(cb);
 }
 
+/** Runs when a device connects through phone access (on the computer only). */
+export function onLanEvent(cb: (e: LanEvent) => void): void {
+  lanEventListeners.push(cb);
+}
+
+export function dismissLanEvent(event: LanEvent): void {
+  set({ lanEvents: state.lanEvents.filter((e) => e !== event) });
+}
+
+/** False on a phone that may only watch and answer: typing, creating, changing are for the computer. */
+export function canControl(level: State['level'] = state.level): boolean {
+  return level !== 'answer';
+}
+
 /** Runs on every change of the session list, with the list before and after. */
 export function onSessionsChange(cb: (prev: SessionInfo[], next: SessionInfo[]) => void): void {
   sessionListeners.push(cb);
@@ -313,6 +342,10 @@ export function startStore(): void {
   watchSystemTheme(() => {
     if (state.themeChoice === 'system') applyTheme('system');
   });
+  if (onPhonePage()) {
+    startPhone();
+    return;
+  }
   const loaded = loadToken();
   if (!loaded) {
     // Opened by typing the address, or in a browser that never received the token.
@@ -330,8 +363,66 @@ export function startStore(): void {
       socket?.stop();
     },
   });
-  const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
-  socket = connect(`${scheme}://${location.host}/ws`, wsProtocols(token));
+  socket = connect(`ws://${location.host}/ws`, wsProtocols(token));
+  listen(socket);
+}
+
+/** The page on a phone: served over phone access's own HTTPS listener, by the computer's address. */
+function onPhonePage(): boolean {
+  return location.protocol === 'https:' && onPhoneLink();
+}
+
+/**
+ * A phone gets in with its device key (device.ts): it registers when opened from the pairing
+ * page, waits for the computer to allow it, then signs a challenge for a session. When the
+ * session ends (12 hours, or the computer cut it), it signs a new challenge; when that is
+ * refused, it says so.
+ */
+/** How often a device's page on screen says so (phone access goes off after minutes without use). */
+const SEEN_MS = 60_000;
+
+function startPhone(): void {
+  // A link of the earlier phone access carried a token kept here; it opens nothing any more.
+  forgetToken();
+  const pairCode = takePairCode(location.hash);
+  if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+  set({ phone: { stage: 'starting' } });
+  const deps = browserDeviceDeps((phone) => set(phone.stage === 'in' ? { phone, level: phone.session.level } : { phone }));
+  let token = '';
+  let again: Promise<void> | null = null;
+  const signIn = (): void => {
+    again ??= deviceSession(deps, null).then((session) => {
+      again = null;
+      if (session) {
+        token = session.token;
+        configureApi({ token, onUnauthorized: signIn });
+      } else socket?.stop();
+    });
+  };
+  void deviceSession(deps, pairCode).then((session) => {
+    if (!session) return;
+    token = session.token;
+    configureApi({ token, onUnauthorized: signIn });
+    const prove = async (nonce: string): Promise<string | null> => {
+      const key = await loadDeviceKey();
+      return key ? signNonce(key.privateKey, nonce) : null;
+    };
+    socket = connect(`wss://${location.host}/ws`, () => wsProtocols(token), prove);
+    listen(socket);
+    // The computer switches phone access off once no device has used it for a while. This
+    // page on the device's screen counts as use; left in the background, it does not.
+    const seen = (): void => {
+      if (document.visibilityState === 'visible') socket?.send({ t: 'seen' });
+    };
+    socket.onState((s) => {
+      if (s === 'open') seen();
+    });
+    document.addEventListener('visibilitychange', seen);
+    setInterval(seen, SEEN_MS);
+  });
+}
+
+function listen(socket: Socket): void {
   socket.onSessions((sessions) => {
     const prev = state.sessions;
     const wasLoaded = state.loaded;
@@ -358,6 +449,11 @@ export function startStore(): void {
     for (const cb of errorListeners) cb(prev, errors);
   });
   socket.onChanges((list) => set({ changes: Object.fromEntries(list.map((c) => [c.worktree, c])) }));
+  socket.onLan((lan) => set({ lan }));
+  socket.onLanEvent((event) => {
+    set({ lanEvents: [...state.lanEvents, event].slice(-3) });
+    for (const cb of lanEventListeners) cb(event);
+  });
   socket.onActivity((activity) => {
     const steady = settle(state.sessions, activity);
     activityHeard = true;

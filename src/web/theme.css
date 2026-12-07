@@ -4918,3 +4918,206 @@ button.worktree-chip[aria-expanded='true'] {
     transition: none;
   }
 }
+
+/* Phone access: the header chip while it is on, and its dialog. */
+.phone-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 4px 14px;
+  border-radius: 10px;
+  border-color: var(--glyph-working);
+  font-weight: 600;
+}
+
+.phone-dialog .phone-qr {
+  align-self: center;
+  width: min(260px, 70vw);
+  padding: 0;
+  line-height: 0;
+}
+
+.phone-dialog .phone-qr svg {
+  width: 100%;
+  height: auto;
+  border-radius: 6px;
+}
+
+.phone-dialog .phone-where code {
+  user-select: all;
+}
+
+/* The dialog scrolls as a column: without this, a box that hides its overflow may shrink away. */
+.phone-dialog .phone-qr,
+.phone-dialog .phone-section {
+  flex-shrink: 0;
+}
+
+.phone-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.phone-section h3 {
+  margin: 8px 0 0;
+  font-size: 14px;
+}
+
+.phone-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: flex-end;
+}
+
+.phone-add .hint {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+/* A code to compare between two screens: large, spaced, the same on both. */
+.phone-code {
+  font-family: Consolas, 'DejaVu Sans Mono', ui-monospace, monospace;
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  margin: 4px 0;
+  user-select: all;
+  word-break: break-word;
+}
+
+.phone-steps-list {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.phone-steps-list p {
+  margin: 0 0 4px;
+}
+
+.phone-devices {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.phone-device {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.phone-device > div {
+  flex: 1 1 220px;
+}
+
+.phone-live {
+  color: var(--glyph-working);
+  font-weight: 600;
+}
+
+.phone-log ol {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  max-height: 180px;
+  overflow-y: auto;
+  font-size: 12px;
+}
+
+.phone-log time {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.phone-command {
+  display: block;
+  margin-top: 4px;
+  word-break: break-all;
+  user-select: all;
+}
+
+.notice {
+  margin: 0;
+  padding: 8px 10px;
+  border-left: 4px solid var(--warn-fill);
+  background: var(--panel-2);
+  border-radius: 6px;
+}
+
+.phone-wait .phone-code {
+  font-size: 40px;
+}
+
+/* A device asking to be let in: above every other dialog. */
+.approval-overlay {
+  z-index: 30;
+}
+
+/* Devices connecting through phone access, over the error notices' corner. */
+.lan-notices {
+  position: fixed;
+  left: 16px;
+  bottom: 16px;
+  z-index: 9;
+  width: min(420px, calc(100vw - 32px));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lan-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--glyph-working);
+  border-radius: 8px;
+  padding: 8px 10px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
+}
+
+.lan-notice span {
+  flex: 1;
+}
+
+.phone-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+}
+
+.phone-notes {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+@media (max-width: 900px) {
+  .phone-chip-text {
+    display: none;
+  }
+}
+
+/* On a phone, a terminal the computer keeps wider than the screen scrolls sideways. */
+@media (max-width: 700px) {
+  .terminal-host {
+    overflow-x: auto;
+  }
+}

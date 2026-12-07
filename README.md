@@ -13,9 +13,11 @@ window: your profile, your PATH, your permissions. The page is its screen and ke
 > **Is it safe?** ShellYard stays on your machine and is built so that nothing else can use it:
 > - **Nothing leaves your PC.** The server listens on `127.0.0.1` only: no other computer can
 >   reach it, and ShellYard itself sends nothing to the internet (the programs you run in it, such
->   as Claude Code, connect as they always do). The one exception is yours to make: the desktop
+>   as Claude Code, connect as they always do). The exceptions are yours to make: the desktop
 >   app asks GitHub whether a newer version is out when you choose **Check for updates…**, or
->   once a day if you turn the automatic check on (it is off until you do).
+>   once a day if you turn the automatic check on (it is off until you do); and
+>   [Phone access](#phone-access), off until you switch it on, lets the devices you have paired
+>   and allowed in open the page from your local network.
 > - **Only your page gets in.** Every request that does something needs a secret token, created
 >   anew at each start; requests from other websites or other host names are refused.
 > - **No cookies.** The token is never kept in a cookie, so it is never sent to anything else.
@@ -390,6 +392,92 @@ folder (seen there as `/mnt/c/...`) or the Linux home. VS Code is found through 
 on the PATH. The folder is the one the session started in: where its shell has moved to since is
 not known to ShellYard.
 
+### Phone access
+
+ShellYard can also be opened from your own phone or tablet on the same network as your computer,
+your home Wi-Fi for instance: the same board, terminals and answers as on the computer, laid out
+for a small screen. Use it only on a network you trust, never on a public, hotel or guest one.
+
+What a device may do: watch the sessions, answer a permission request once (allow or deny), and
+send a prompt to a session. Typing in terminals, starting, closing or changing sessions, and the
+rest of what the page does need **Full control**, which you switch on per device. Area rules
+(**Always in this area**), settings and phone access itself are for the computer only. A
+terminal shown on the computer keeps the computer's size: the phone scrolls it sideways rather
+than reflow your desktop.
+
+**Switching it on.** Open the sliders button at the right end of the header (**Theme, effects
+and sound**), choose **Phone access…**, pick the network, confirm that you trust it, and
+**Switch on**. It listens on that network's address only, and switches itself off after 30
+minutes without use from a device, when the computer is locked, when it changes networks, and
+when ShellYard restarts: it is on only after you have switched it on, never by itself. A device
+with ShellYard on its screen is using it; a page left open in the background, or on a phone
+put away, is not. `"lan": { "idleMinutes": 60 }` in `config.json` changes the 30 minutes.
+If the computer's lock cannot be read (on Windows, a policy that blocks PowerShell's `Add-Type`,
+say), the activity log says so, and only the other rules switch phone access off.
+
+**Adding a device,** once per device, within a few minutes:
+
+1. **Add device**, with a name, then scan the QR code with the device's camera. Its browser warns
+   once that the connection is not private, as it does not know ShellYard's certificate yet: go on
+   this once (Android: *Advanced › Proceed*; iPhone: *Show Details › visit this website*). The
+   pairing page answers for five minutes, on the next port (7719).
+2. On the device, download and install the network's **root**, and compare its SHA-256
+   fingerprint with the one the computer shows in large: it must start the same. If it does not,
+   cancel: something else answered the device. Tick **The device shows the same** on the computer.
+3. Download the device's **own certificate** (it is handed out once) and install it with the
+   password the computer now shows (it is never shown on the device):
+   - iPhone or iPad: *Settings › Profile Downloaded › Install* for both; then *Settings › General
+     › About › Certificate Trust Settings*, and switch on the root;
+   - Android: *Settings*, search for *CA certificate* for the root, and for *user certificate*
+     (*VPN & app user certificate*) for the device's own.
+4. **Open ShellYard** from the device's page, choosing the device's certificate if the browser
+   asks. The device makes a key of its own, which its browser keeps and cannot read out, and asks
+   to be let in. The computer shows "*name* wants to connect" with a code: **Allow** only if the
+   device shows the same code, with **Full control** ticked if it should have it.
+
+From then on a bookmark or a home-screen icon of `https://<your computer's IP>:7718` opens
+ShellYard on the device, whenever phone access is on. A device's certificate lasts 30 days; then,
+or if the computer's address changes, add it again.
+
+While it is on, a phone icon in the header says so, with the number of devices connected, and
+each device that connects shows a notice with **Disconnect** (and a system notification, when the
+page may show them). The dialog lists the devices, with when each was last seen and when its
+certificate expires: **Full control**, **Disconnect**, **Remove** for each, **Remove all devices**,
+and what the devices did (also kept in `lan-log.jsonl`).
+
+Things to know:
+
+- **Firewall.** Allow TCP ports 7718 and 7719 on **private** networks only, for instance from an
+  administrator PowerShell:
+  `New-NetFirewallRule -DisplayName "ShellYard phone access" -Direction Inbound -Protocol TCP -LocalPort 7718-7719 -Profile Private -Action Allow`.
+  If Windows asks whether Node.js may accept connections, allow it on private networks only.
+  Windows asks only once: if the question was refused (even long ago, for another program run by
+  the same `node.exe`), a **Block** rule for `node.exe` stays in *Windows Defender Firewall with
+  Advanced Security* › *Inbound Rules*, and it wins over any rule that allows. If the device
+  cannot connect, that is the first thing to check.
+- The certificates are ShellYard's own: nothing is bought, nothing is sent anywhere. The root of a
+  network can vouch only for addresses of that network, never for a website.
+- Notifications are not shown on the device: phone browsers keep them for installed apps. Keep
+  the page open on the device to follow your sessions.
+- Firefox on Android ignores certificates installed in Android's settings unless told to use
+  them; use Chrome, or Samsung Internet.
+- The port is 7718, or the next free one. Another can be set as `"lan": { "port": 7800 }` in
+  `config.json`; the pairing page uses the one after it.
+
+#### Switched off by an organization
+
+An administrator can disable phone access on a computer. The dialog then says **Phone access is
+disabled by your organization**, nothing switches it on, and if it is on it goes off within a
+minute:
+
+- Windows: the DWORD value `PhoneAccess` = `0` under `HKLM\SOFTWARE\Policies\ShellYard` (Group
+  Policy, Intune, or `reg add HKLM\SOFTWARE\Policies\ShellYard /v PhoneAccess /t REG_DWORD /d 0 /f`);
+- any system: a file `policy.json` holding `{ "phoneAccess": false }`, in
+  `%ProgramData%\ShellYard\` on Windows, `/Library/Application Support/ShellYard/` on macOS, or
+  `/etc/shellyard/` on Linux.
+
+A policy can only switch phone access off, never on.
+
 ### Git worktrees
 
 A session in a git repository shows a chip in its title bar, `⎇ branch · worktree`: the branch
@@ -565,7 +653,7 @@ Everything is in `~/.shellyard/`:
 
 | File | Content |
 |---|---|
-| `config.json` | Your launchers (`profiles`), your stories, the model list, `silenceMs` |
+| `config.json` | Your launchers (`profiles`), your stories, the model list, `silenceMs`, phone access (`lan`) |
 | `server.json` | The running server's port and access token (readable by you only) |
 | `shellyard.log` | The server log |
 | `sessions.json` | The sessions open right now, to bring them back after a restart |
@@ -577,6 +665,9 @@ Everything is in `~/.shellyard/`:
 | `flow.json` | Time blocked on you and answer times, per day, for two weeks |
 | `usage.json` | Usage history: cost and tokens per day, model and story (90 days), and how far each of Claude Code's conversation files has been read |
 | `open.html` | The private page `shellyard` opens in your browser (readable by you only) |
+| `lan-ca.json` | The roots of [Phone access](#phone-access), one per network, with their keys (readable by you only) |
+| `lan-devices.json` | The devices allowed in: name, certificate fingerprint, public key, full control or not, expiry (readable by you only) |
+| `lan-log.jsonl` | What devices did through phone access, and when it was switched on and off: the last 500 entries (readable by you only) |
 | `run/` | Per-session settings files, removed when a session ends |
 | `errors/` | One report per unexpected error, the newest fifty (see [When something goes wrong](#when-something-goes-wrong)) |
 
@@ -586,7 +677,8 @@ Set `SHELLYARD_HOME` to use another folder.
 
 Whoever can reach the server gets a shell as you, so:
 
-- it listens on `127.0.0.1` only, never on the network;
+- it listens on `127.0.0.1` only, never on the network (unless you switch on
+  [Phone access](#phone-access); see below);
 - every API request and WebSocket connection needs a random token created at each start (the
   page's own files and the health check, which hold no secret, are served without it).
   `shellyard` hands it to your browser in
@@ -612,6 +704,51 @@ Whoever can reach the server gets a shell as you, so:
   a command line that other users of the machine could read.
 
 After the server restarts, a tab left open from before is told to run `shellyard` again.
+
+Phone access, while it is on, is a second door, held to rules of its own:
+
+- it is a listener of its own, on another port (7718), that exists only while you have it on, on
+  the address of the one network you picked. The `127.0.0.1` listener is never opened to the
+  network. It is off at every start, and it switches itself off when idle, when the computer is
+  locked or changes networks, and when an organization's policy forbids it;
+- a connection from outside that network's private range is closed before TLS starts;
+- it speaks mutual TLS: the computer's certificate and each device's are signed by a root that
+  ShellYard makes for that network (`lan-ca.json`, readable by you only), and a connection
+  without the certificate of a device you allowed in is refused at the handshake. Removing a
+  device cuts its open connections at once;
+- the root carries a name constraint: it can vouch only for the addresses of its own network, and
+  for no DNS name at all. Even with its key, a device that trusts it accepts nothing it signs for
+  a website or another network. It is made with Node's own crypto (ECDSA P-256), without a
+  dependency; another network gets another root;
+- a certificate is not enough: each device holds a key of its own, made by its browser and not
+  readable even by the page, and signs a fresh challenge for each session and each WebSocket. A
+  copy of a device's certificate file opens nothing without it. A session lasts 12 hours and
+  works only over the certificate it was opened with. An open WebSocket is checked again every
+  15 seconds and closed once its session ends or its device is removed or expires. A device
+  holds a few challenges and sessions at a time, so it cannot crowd out another's;
+- a device gets in only once you allow it on the computer, comparing a code its key gives on both
+  screens. The pairing page answers for five minutes and hands out the device's certificate once;
+  its password is shown only on the computer, and only once the root's fingerprint has been
+  compared;
+- what a device may do is a list: watch, answer once, send prompts, or with **Full control** what
+  the page does. Everything else (phone access itself, area rules, opening an editor or a folder
+  on the computer, Claude Code's hooks and status reports, the shutdown, the health check) is
+  refused, and a test pins the list;
+- it is addressed by an IP address only: a name is refused, so a web page that points a name of
+  its own at your computer (DNS rebinding) gets nothing. Requests that change something, and the
+  WebSocket, must come from the page's own address;
+- each device that connects is shown on the computer, and what devices do is written to
+  `lan-log.jsonl`.
+
+What it does not protect against:
+
+- the first setup: the device downloads the root before it can check anything. That is why the
+  fingerprint is compared before the password is shown, and why it is for a network you trust;
+- going past a certificate warning after the setup. Once a device trusts the root it has no reason
+  to warn about ShellYard; a warning means something else is answering on that address: do not
+  go on;
+- a program running as you, which can read `lan-ca.json` and `lan-devices.json`, like the rest of
+  `~/.shellyard/`.
 
 If you edit `config.json` by hand and it is not valid JSON at that moment, ShellYard keeps using the
 last settings that were valid and refuses to save changes from the page until the file is fixed.

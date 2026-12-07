@@ -1,5 +1,6 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import type { IncomingHttpHeaders } from 'node:http';
+import type { IncomingHttpHeaders, IncomingMessage } from 'node:http';
+import type { LanLevel } from '../shared/types.js';
 
 // Whoever reaches this server gets a shell as the user. It only listens on loopback, but a
 // web page open in the user's browser can still send requests to loopback, so every request
@@ -76,6 +77,50 @@ export function classifyHost(hostHeader: string | undefined, port: number, pageH
 export function originAllowed(origin: string | undefined, port: number, pageHost: string): boolean {
   if (!origin) return false;
   return origin.toLowerCase() === pageOrigin(pageHost, port);
+}
+
+/**
+ * What a request may do: everything (the page on this computer), or what a paired device was
+ * allowed (phone access, see lan.ts and lan-permissions.ts).
+ */
+export type Access = { level: 'local' } | { level: LanLevel; deviceId: string; device: string; ip: string | null };
+
+/**
+ * What a listener lets in. The loopback listener and the phone (LAN) listener share the request
+ * handler and the WebSocket code; each passes its own gate, so the two never lend each other
+ * their address checks or their credentials.
+ */
+export interface Gate {
+  /** True for the loopback listener: only it serves the hooks, status reports and shutdown. */
+  local: boolean;
+  /** What the request's Host (and, for the LAN, its sender) is to this listener. */
+  classify(req: IncomingMessage): HostKind;
+  /** What a request offering `token` may do on this listener; null when it may do nothing. */
+  authorize(req: IncomingMessage, token: string | null): Access | null;
+  /** Whether a request from this Origin may change something (and open the WebSocket). */
+  originAllowed(origin: string | undefined, req: IncomingMessage): boolean;
+  /** The WebSocket origin the page's Content-Security-Policy names. */
+  wsOrigin(req: IncomingMessage): string;
+  /** A challenge the WebSocket must sign before it gets anything; absent where none is asked. */
+  challenge?(req: IncomingMessage): string | null;
+  verifyProof?(req: IncomingMessage, nonce: string, signature: unknown): boolean;
+}
+
+/** The gate of the loopback listener: the page of this start, and the shellyard command and hooks on 127.0.0.1. */
+export function localGate(port: number, pageHost: string, token: string): Gate {
+  return {
+    local: true,
+    classify: (req) => classifyHost(req.headers.host, port, pageHost),
+    authorize: (_req, given) => (given !== null && safeEqual(given, token) ? { level: 'local' } : null),
+    originAllowed: (origin) => originAllowed(origin, port, pageHost),
+    wsOrigin: () => `ws://${pageHost}:${port}`,
+  };
+}
+
+/** The token of an API call, from its header. */
+export function headerToken(headers: IncomingHttpHeaders): string | null {
+  const given = headers['x-shellyard-token'];
+  return typeof given === 'string' && given.length > 0 ? given : null;
 }
 
 export function safeEqual(a: string, b: string): boolean {

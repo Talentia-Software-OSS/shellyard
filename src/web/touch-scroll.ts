@@ -67,12 +67,18 @@ export function linesFor(pixels: number, lineHeight: number): { lines: number; r
   return { lines, rest: pixels - lines * lineHeight };
 }
 
+/** Whether a swipe that moved this far is a sideways one. */
+export function sideways(dx: number, dy: number): boolean {
+  return Math.abs(dx) > Math.abs(dy);
+}
+
 /** Turns one-finger vertical swipes over `host` into scrolling of `term`; returns the undo. */
 export function attachTouchScroll(host: HTMLElement, term: ScrollTarget): () => void {
   const swipe = new SwipeTracker();
   let finger: number | null = null;
   let pending = 0;
   let owner: 'terminal' | 'page' | null = null;
+  let from: { x: number; y: number } | null = null;
 
   const onStart = (e: TouchEvent): void => {
     pending = 0;
@@ -84,6 +90,7 @@ export function attachTouchScroll(host: HTMLElement, term: ScrollTarget): () => 
     }
     const t = e.touches[0]!;
     finger = t.identifier;
+    from = { x: t.clientX, y: t.clientY };
     swipe.start(t.clientY);
   };
   const onMove = (e: TouchEvent): void => {
@@ -92,6 +99,9 @@ export function attachTouchScroll(host: HTMLElement, term: ScrollTarget): () => 
     if (!t) return;
     const delta = swipe.move(t.clientY);
     if (delta === null) return;
+    // Mostly sideways: the browser pans a terminal wider than the screen (one whose size the
+    // computer decides, through phone access).
+    if (owner === null && from && sideways(t.clientX - from.x, t.clientY - from.y)) owner = 'page';
     owner ??= swipeOwner(term, delta, host.closest('.tile.single') !== null);
     if (owner === 'page') return;
     // The page must not scroll or bounce while the terminal does.
@@ -109,6 +119,7 @@ export function attachTouchScroll(host: HTMLElement, term: ScrollTarget): () => 
   };
   const onEnd = (): void => {
     finger = null;
+    from = null;
     pending = 0;
     owner = null;
     swipe.end();

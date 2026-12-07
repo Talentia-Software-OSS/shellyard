@@ -14,15 +14,24 @@ import { TicketDialog } from './components/TicketDialog.js';
 import { UsageView } from './components/UsageView.js';
 import { NewSessionDialog } from './components/NewSessionDialog.js';
 import { Sidebar } from './components/Sidebar.js';
-import { MenuIcon, SearchIcon } from './components/icons.js';
+import { MenuIcon, PhoneIcon, SearchIcon } from './components/icons.js';
+import { PhoneDialog } from './components/PhoneDialog.js';
+import { ApprovalPrompt, LanNotices, PhoneScreen } from './components/PhoneScreens.js';
+import { api } from './api.js';
+import { onPhoneLink } from './phone.js';
 import { SingleTerminal, TerminalsGrid } from './components/TerminalsGrid.js';
 import { useEscape } from './escape.js';
 import { paletteKey } from './palette.js';
 import { selectCounts } from './selectors.js';
-import { useStore } from './store.js';
+import { dismissLanEvent, useStore } from './store.js';
+
+/** How long the notice of a device connecting stays, unless dismissed sooner. */
+const NOTICE_MS = 20_000;
 
 export function App(): React.JSX.Element {
-  const { sessions, stories, view, connection } = useStore();
+  const { sessions, stories, view, connection, lan, phone, level, lanEvents } = useStore();
+  const [answering, setAnswering] = useState(false);
+  const [phoneDialog, setPhoneDialog] = useState(false);
   const [dialog, setDialog] = useState<{ storyId?: string } | null>(null);
   const [palette, setPalette] = useState(false);
   const [areaDialog, setAreaDialog] = useState(false);
@@ -61,8 +70,24 @@ export function App(): React.JSX.Element {
     return () => window.removeEventListener('keydown', onKey, true);
   }, []);
 
+  useEffect(() => {
+    if (lanEvents.length === 0) return;
+    const oldest = lanEvents[0]!;
+    const t = setTimeout(() => dismissLanEvent(oldest), Math.max(0, oldest.at + NOTICE_MS - Date.now()));
+    return () => clearTimeout(t);
+  }, [lanEvents]);
+
+  // A phone shows ShellYard once the computer has let it in.
+  if (phone && phone.stage !== 'in') return <PhoneScreen phone={phone} />;
+
+  // On a phone, the way back is on the computer, not a command.
   if (connection === 'unauthorized') {
-    return (
+    return onPhoneLink() ? (
+      <main className="down">
+        <h1>This device is no longer allowed in</h1>
+        <p>On the computer, open Phone access and add it again.</p>
+      </main>
+    ) : (
       <main className="down">
         <h1>Open ShellYard from a terminal</h1>
         <p>
@@ -73,7 +98,12 @@ export function App(): React.JSX.Element {
   }
 
   if (connection === 'down') {
-    return (
+    return onPhoneLink() ? (
+      <main className="down">
+        <h1>The computer cannot be reached</h1>
+        <p>Phone access may be switched off, the computer asleep or on another network, or this device removed there. This page reconnects by itself.</p>
+      </main>
+    ) : (
       <main className="down">
         <h1>ShellYard is not running</h1>
         <p>
@@ -102,8 +132,20 @@ export function App(): React.JSX.Element {
             <kbd className="key">Ctrl K</kbd>
           </button>
           <Cluster />
+          {lan?.enabled && level === 'local' && (
+            <button
+              type="button"
+              className="phone-chip"
+              onClick={() => setPhoneDialog(true)}
+              title="Phone access is on: the devices allowed in can open ShellYard from this network"
+              aria-label={`Phone access is on, ${lan.clients} connected`}
+            >
+              <PhoneIcon size={18} />
+              <span className="phone-chip-text">{lan.clients > 0 ? `${lan.clients} connected` : 'Phone access'}</span>
+            </button>
+          )}
           <FocusSwitch />
-          <SettingsMenu onRecentErrors={() => setErrorsDialog(true)} />
+          <SettingsMenu onRecentErrors={() => setErrorsDialog(true)} onPhoneAccess={() => setPhoneDialog(true)} />
         </header>
         {connection !== 'open' && (
           <div className="banner" role="status">
@@ -126,7 +168,30 @@ export function App(): React.JSX.Element {
       {areaDialog && <StoryDialog onClose={() => setAreaDialog(false)} />}
       {ticketDialog && <TicketDialog onClose={() => setTicketDialog(false)} />}
       {errorsDialog && <RecentErrorsDialog onClose={() => setErrorsDialog(false)} />}
+      {phoneDialog && <PhoneDialog onClose={() => setPhoneDialog(false)} />}
       <ErrorNotices onShowAll={() => setErrorsDialog(true)} />
+      {level === 'local' && (
+        <LanNotices
+          events={lanEvents}
+          onDisconnect={(e) => {
+            dismissLanEvent(e);
+            void api.disconnectDevice(e.deviceId).catch(() => undefined);
+          }}
+          onDismiss={dismissLanEvent}
+        />
+      )}
+      {level === 'local' && lan?.pending[0] && (
+        <ApprovalPrompt
+          key={lan.pending[0].id}
+          device={lan.pending[0]}
+          busy={answering}
+          onAnswer={(allow, fullControl) => {
+            const id = lan.pending[0]!.id;
+            setAnswering(true);
+            void (allow ? api.approveDevice(id, fullControl) : api.denyDevice(id)).catch(() => undefined).finally(() => setAnswering(false));
+          }}
+        />
+      )}
       {palette && (
         <CommandPalette
           onClose={() => setPalette(false)}

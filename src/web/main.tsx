@@ -2,13 +2,13 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App.js';
 import { newlyWaiting } from './attention.js';
-import { notify, notifyError, notifyStuck, viewForSession } from './notify.js';
+import { notify, notifyConnected, notifyError, notifyStuck, viewForSession } from './notify.js';
 import { freshErrors, installPageErrorReporting } from './page-errors.js';
 import { PageErrorBoundary } from './components/ErrorNotices.js';
 import { newlyStuck, spanLabel } from './schedule-text.js';
 import { pickSound, playSound, shouldPlay } from './sounds.js';
 import type { SessionInfo } from '../shared/types.js';
-import { getState, noteDigest, onErrorsChange, onSchedulesChange, onSessionsChange, refreshSounds, setView, startStore } from './store.js';
+import { getState, noteDigest, onErrorsChange, onLanEvent, onSchedulesChange, onSessionsChange, refreshSounds, setView, startStore } from './store.js';
 import { focusOn, splitForFocus } from './focus.js';
 import { detachedIdFrom, isDetached, showDetached, startDetachedRegistry, windowHasFocus } from './detached.js';
 import { DetachedWindow } from './components/DetachedWindow.js';
@@ -45,6 +45,9 @@ function watchForNotifications(): void {
     for (const s of waiting) notify(s, () => open(s.id), getState().sound, isDetached(s.id));
     if (waiting.length > 0 && shouldPlay(document.hasFocus(), getState().sound)) void playEventSound(waiting);
   });
+
+  // A device connecting through phone access: the notice in the page has its Disconnect button.
+  onLanEvent((e) => notifyConnected(e, () => undefined));
 
   // A scheduled run that waits on the user too long is reported once, with a reminder.
   onSchedulesChange((prev, next) => {

@@ -4,7 +4,7 @@ import { api } from '../api.js';
 import { answerable, areaRuleFor, askLine, REQUEST_BADGE, requestKind, type RequestKind } from '../requests.js';
 import { selectAttention } from '../selectors.js';
 import { modelLabel, waitClock } from '../session-text.js';
-import { setView, useStore } from '../store.js';
+import { canControl, setView, useStore } from '../store.js';
 import { useNow } from './Cluster.js';
 import { StatusGlyph } from './StatusGlyph.js';
 
@@ -43,8 +43,9 @@ function PermissionCard({ session }: { session: SessionInfo }): React.JSX.Elemen
   const [error, setError] = useState<string | null>(null);
   const p = session.pending;
   const canAnswer = answerable(session);
-  const { stories } = useStore();
-  const rule = areaRuleFor(session, new Set(stories.map((s) => s.id)));
+  const { stories, level } = useStore();
+  // Adding a rule is for the computer: a phone that may only answer allows once or denies.
+  const rule = canControl(level) ? areaRuleFor(session, new Set(stories.map((s) => s.id))) : null;
   const areaName = stories.find((s) => s.id === session.storyId)?.name ?? '';
 
   const answer = async (choice: PermissionChoice): Promise<void> => {

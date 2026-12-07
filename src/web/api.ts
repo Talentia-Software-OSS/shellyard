@@ -1,4 +1,4 @@
-import type { AreaRule, ConversationItem, ErrorReport, FileDiff, WorktreeChanges, FlowSummary, CreateSessionRequest, FolderListing, Meta, PermissionChoice, Profile, Schedule, ScheduleRun, SessionInfo, SoundFile, SoundLibrary, SoundSettings, Story, TerminalBackground, TerminalFont, WorktreeListing } from '../shared/types.js';
+import type { AreaRule, ConversationItem, ErrorReport, FileDiff, WorktreeChanges, FlowSummary, CreateSessionRequest, FolderListing, LanInfo, Meta, PermissionChoice, Profile, Schedule, ScheduleRun, SessionInfo, SoundFile, SoundLibrary, SoundSettings, Story, TerminalBackground, TerminalFont, WorktreeListing } from '../shared/types.js';
 import type { SendOutcome } from './selection.js';
 import type { Recipe } from '../shared/recipes.js';
 
@@ -119,6 +119,18 @@ async function uploadSound(file: File): Promise<SoundFile> {
 
 export const api = {
   meta: (): Promise<Meta> => call('GET', '/api/meta'),
+  /** Phone access, its devices, the pairing under way and its log: on the computer only. */
+  lan: (): Promise<LanInfo> => call('GET', '/api/lan'),
+  /** On, on one of the addresses listed (the first when absent), or off. */
+  setLan: (enabled: boolean, address?: string): Promise<LanInfo> => call('PUT', '/api/lan', address ? { enabled, address } : { enabled }),
+  startPairing: (name: string): Promise<LanInfo> => call('POST', '/api/lan/pairing', { name }),
+  cancelPairing: (): Promise<LanInfo> => call('DELETE', '/api/lan/pairing'),
+  approveDevice: (id: string, fullControl: boolean): Promise<LanInfo> => call('POST', `/api/lan/devices/${encodeURIComponent(id)}/approve`, { fullControl }),
+  denyDevice: (id: string): Promise<LanInfo> => call('POST', `/api/lan/devices/${encodeURIComponent(id)}/deny`, {}),
+  disconnectDevice: (id: string): Promise<LanInfo> => call('POST', `/api/lan/devices/${encodeURIComponent(id)}/disconnect`, {}),
+  setFullControl: (id: string, fullControl: boolean): Promise<LanInfo> => call('PATCH', `/api/lan/devices/${encodeURIComponent(id)}`, { fullControl }),
+  removeDevice: (id: string): Promise<LanInfo> => call('DELETE', `/api/lan/devices/${encodeURIComponent(id)}`),
+  removeAllDevices: (): Promise<LanInfo> => call('POST', '/api/lan/revoke-all', {}),
   createSession: (req: CreateSessionRequest): Promise<SessionInfo> => call('POST', '/api/sessions', req),
   updateSession: (id: string, patch: { name?: string; color?: string; background?: TerminalBackground | null; font?: TerminalFont | null }): Promise<SessionInfo> =>
     call('PATCH', `/api/sessions/${encodeURIComponent(id)}`, patch),
