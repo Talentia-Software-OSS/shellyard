@@ -81,17 +81,39 @@ describe('AccountResolver', () => {
     expect(reads).toBe(2);
   });
 
-  it('looks into WSL at most every few seconds', async () => {
+  it('sees a /login in WSL at the very next report, however soon', async () => {
+    let mtimeMs = 1;
+    let text = config({ accountUuid: 'w1' });
+    const r = new AccountResolver({ stat: (async () => ({ mtimeMs, size: text.length })) as never, readFile: async () => text });
+    const wsl = { home: '/home/u', distro: 'Ubuntu' };
+    const first = await r.of(wsl);
+    text = config({ accountUuid: 'w2' });
+    mtimeMs = 2;
+    expect((await r.of(wsl))!.key).not.toBe(first!.key);
+  });
+
+  it('gives up on a place that does not answer in time, and does not wait for it again while it hangs', async () => {
     let now = 0;
     let stats = 0;
-    const r = new AccountResolver({ now: () => now, stat: (async () => (stats++, { mtimeMs: 1, size: 5 })) as never, readFile: async () => config({ accountUuid: 'w' }) });
+    let answer: ((s: { mtimeMs: number; size: number }) => void) | undefined;
+    const r = new AccountResolver({
+      now: () => now,
+      timeoutMs: 20,
+      stat: (() => (++stats === 1 ? new Promise((res) => (answer = res)) : Promise.resolve({ mtimeMs: 1, size: 5 }))) as never,
+      readFile: async () => config({ accountUuid: 'w' }),
+    });
     const wsl = { home: '/home/u', distro: 'Ubuntu' };
-    await r.of(wsl);
-    now += 1000;
-    await r.of(wsl);
+    expect(await r.of(wsl)).toBeNull();
+    // The look still hangs: a later report does not wait, nor start another.
+    now += 50;
+    const started = Date.now();
+    expect(await r.of(wsl)).toBeNull();
+    expect(Date.now() - started).toBeLessThan(15);
     expect(stats).toBe(1);
-    now += 10_000;
-    await r.of(wsl);
+    // Once it answers, the account is known again.
+    answer!({ mtimeMs: 1, size: 5 });
+    await new Promise((res) => setTimeout(res, 0));
+    expect((await r.of(wsl))!.key).toMatch(/^a:/);
     expect(stats).toBe(2);
   });
 
@@ -101,7 +123,7 @@ describe('AccountResolver', () => {
     const wsl = { home: '/home/u', distro: 'Ubuntu' };
     expect((await missing.of(wsl))!.key).toMatch(/^loc:/);
     expect((await missing.of(wsl))!.key).toMatch(/^loc:/);
-    expect(stats).toBe(1);
+    expect(stats).toBe(2);
     const apiKey = new AccountResolver({ stat: (async () => ({ mtimeMs: 1, size: 10 })) as never, readFile: async () => '{}' });
     expect((await apiKey.of(home))!.key).toMatch(/^loc:/);
   });

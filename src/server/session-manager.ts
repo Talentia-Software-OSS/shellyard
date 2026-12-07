@@ -37,7 +37,7 @@ export interface ManagerDeps {
   /** Looks up a saved Claude Code conversation. Defaults to reading Claude Code's own files. */
   findConversation?: (id: string) => Conversation | null;
   /** A conversation held in WSL that is known already, without reading anything (see wsl-conversations.ts). */
-  findWslConversation?: (id: string) => Conversation | null;
+  findWslConversation?: (id: string, distro?: string) => Conversation | null;
   /** Reads the git worktrees around a folder. Defaults to running git. */
   gitOf?: (folder: string) => Promise<WorktreeListing | null>;
   /** Reads the branch and commit of a worktree. Defaults to reading its HEAD file. */
@@ -260,7 +260,7 @@ export class SessionManager {
     let conversation: Conversation | null = null;
     if (req.resume !== undefined) {
       // Looked up already by a caller that could wait for it (a conversation held in WSL), or here.
-      conversation = opts.conversation !== undefined ? opts.conversation : (this.savedConversation(req.resume) ?? this.deps.findWslConversation?.(req.resume) ?? null);
+      conversation = opts.conversation !== undefined ? opts.conversation : (this.savedConversation(req.resume) ?? this.deps.findWslConversation?.(req.resume, req.resumeWsl) ?? null);
       if (!conversation) problem = 'Conversation not found. It may have been deleted, or nothing was ever asked in it.';
       else {
         problem = this.alreadyOpen(conversation.id);

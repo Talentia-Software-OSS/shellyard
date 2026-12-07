@@ -99,24 +99,41 @@ describe('clearAfterCopy', () => {
 });
 
 describe('copyText', () => {
-  it('uses the clipboard API when the page has it', () => {
+  it('uses the clipboard API when the page has it', async () => {
     const written: string[] = [];
     const clipboard = { writeText: async (t: string) => void written.push(t) } as unknown as Clipboard;
     let fellBack = false;
-    expect(copyText('hello', () => (fellBack = true), clipboard)).toBe(true);
+    expect(await copyText('hello', () => (fellBack = true), clipboard)).toBe(true);
     expect(written).toEqual(['hello']);
     expect(fellBack).toBe(false);
   });
 
-  it('falls back to the copy command without it', () => {
+  it('falls back to the copy command without it', async () => {
     let fellBack = false;
     const fallback = (): boolean => {
       fellBack = true;
       return true;
     };
-    expect(copyText('hello', fallback, null)).toBe(true);
+    expect(await copyText('hello', fallback, null)).toBe(true);
     expect(fellBack).toBe(true);
-    expect(copyText('hello', () => false, null)).toBe(false);
+    expect(await copyText('hello', () => false, null)).toBe(false);
+  });
+
+  it('tries the copy command when the clipboard is refused, and says when nothing was copied', async () => {
+    const refused = { writeText: async () => Promise.reject(new DOMException('denied', 'NotAllowedError')) } as unknown as Clipboard;
+    let fellBack = 0;
+    expect(await copyText('hello', () => (fellBack++, true), refused)).toBe(true);
+    expect(await copyText('hello', () => (fellBack++, false), refused)).toBe(false);
+    expect(
+      await copyText(
+        'hello',
+        () => {
+          throw new Error('no copy command');
+        },
+        refused,
+      ),
+    ).toBe(false);
+    expect(fellBack).toBe(2);
   });
 });
 

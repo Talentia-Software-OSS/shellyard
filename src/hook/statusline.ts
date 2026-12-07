@@ -7,7 +7,7 @@
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 const USER_LINE_TIMEOUT_MS = 3000;
 /** Set on the command this runs, so that a copy of this script reached through it stops. */
@@ -39,10 +39,24 @@ function headerPath(path: string): string | null {
  * Claude Code starts (SHELLYARD_CLAUDE_HOME); without that word nothing is said, as this Node
  * knows only Windows' folders.
  */
-function claudeHome(): string | null {
+function claudeHome(startedIn: string | null): string | null {
   if (process.env.SHELLYARD_CLAUDE_HOME) return process.env.SHELLYARD_CLAUDE_HOME;
   if (process.env.WSL_DISTRO_NAME) return null;
-  return process.env.CLAUDE_CONFIG_DIR || homedir();
+  // A relative CLAUDE_CONFIG_DIR (./cfg) is taken by Claude Code from the folder it started in
+  // (the payload's project_dir), not the one its shell has moved to since: the server is sent the
+  // whole path, and refuses a relative one.
+  const dir = process.env.CLAUDE_CONFIG_DIR;
+  return dir ? resolve(startedIn ?? process.cwd(), dir) : homedir();
+}
+
+/** The folder Claude Code started in, as its payload says. */
+function startedIn(body: Buffer): string | null {
+  try {
+    const dir = (JSON.parse(body.toString('utf8')) as { workspace?: { project_dir?: unknown } | null } | null)?.workspace?.project_dir;
+    return typeof dir === 'string' && dir ? dir : null;
+  } catch {
+    return null;
+  }
 }
 
 async function forward(body: Buffer): Promise<void> {
@@ -51,7 +65,7 @@ async function forward(body: Buffer): Promise<void> {
   const token = process.env.SHELLYARD_HOOK_TOKEN;
   if (!port || !sessionId || !token) return;
   const fresh = process.env.SHELLYARD_WSL_FRESH;
-  const home = claudeHome();
+  const home = claudeHome(startedIn(body));
   const homeHeader = home ? headerPath(home) : null;
   const distro = process.env.WSL_DISTRO_NAME;
   await fetch(`http://127.0.0.1:${port}/api/status/${encodeURIComponent(sessionId)}`, {

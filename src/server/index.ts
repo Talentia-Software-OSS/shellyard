@@ -148,7 +148,7 @@ async function serve(
   // Claude Code run in WSL keeps its conversations in Linux (see wsl-conversations.ts).
   const wslConversations = process.platform === 'win32' ? new WslConversations({ file: join(dataDir(), 'wsl-claude.json'), now: Date.now }) : undefined;
   const manager = new SessionManager({
-    findWslConversation: wslConversations ? (id) => wslConversations.find(id) : undefined,
+    findWslConversation: wslConversations ? (id, distro) => wslConversations.find(id, distro) : undefined,
     stories: () => stories.list(),
     ptyFactory: opts.ptyFactory ?? realPtyFactory,
     now: Date.now,

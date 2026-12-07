@@ -171,6 +171,20 @@ describe('WslConversations', () => {
       expect(t.s.find(ID_A)).toBeNull();
     });
 
+    it('continues a transcript held by two distributions (one cloned from the other) in the one named', async () => {
+      const ubuntu = uncPath('Ubuntu', '/home/u/.claude/projects');
+      const clone = uncPath('UbuntuCopy', '/home/u/.claude/projects');
+      const t = store({ running: ['Ubuntu', 'UbuntuCopy'], folders: { [ubuntu]: [conversation(ID_A, '/home/u/app')], [clone]: [conversation(ID_A, '/home/u/app')] } });
+      t.s.learn('Ubuntu', `/home/u/.claude/projects/p/${ID_A}.jsonl`);
+      t.s.learn('UbuntuCopy', `/home/u/.claude/projects/p/${ID_A}.jsonl`);
+      await t.s.list();
+      // The list saw the clone last; the one the user chose is still the one continued.
+      expect(await t.s.locate(ID_A, 'Ubuntu')).toMatchObject({ wsl: 'Ubuntu' });
+      expect(await t.s.locate(ID_A, 'ubuntucopy')).toMatchObject({ wsl: 'UbuntuCopy' });
+      expect(t.s.find(ID_A, 'Ubuntu')).toMatchObject({ wsl: 'Ubuntu' });
+      expect(t.s.find(ID_A, 'Debian')).toBeNull();
+    });
+
     it('looks in the folders learned for one no list showed: a page left open across a restart', async () => {
       const ubuntu = uncPath('Ubuntu', '/home/u/.claude/projects');
       const t = store({ running: [], folders: { [ubuntu]: [conversation(ID_B, '/home/u/app')] } });

@@ -419,7 +419,11 @@ export function wslShimScript(i: WslShimInput): string {
     '  { read -r SHELLYARD_RUN </proc/sys/kernel/random/uuid; } 2>/dev/null || SHELLYARD_RUN=',
     '  [ -n "$SHELLYARD_RUN" ] || SHELLYARD_RUN="$$.$(date +%s%N 2>/dev/null)"',
     '  export SHELLYARD_RUN',
-    '  export SHELLYARD_CLAUDE_HOME="${CLAUDE_CONFIG_DIR:-$HOME}"',
+    // A relative CLAUDE_CONFIG_DIR (./cfg) is taken from the folder Claude Code starts in, which is
+    // this one: the status line names the whole path, as the server refuses a relative one.
+    '  SHELLYARD_CLAUDE_HOME="${CLAUDE_CONFIG_DIR:-$HOME}"',
+    '  case "$SHELLYARD_CLAUDE_HOME" in /*) ;; *) SHELLYARD_CLAUDE_HOME="$PWD/${SHELLYARD_CLAUDE_HOME#./}" ;; esac',
+    '  export SHELLYARD_CLAUDE_HOME',
     '  if [ -n "${SHELLYARD_EXEC:-}" ]; then unset -f claude "$shellyard_prog" 2>/dev/null || :; exec env SHELLYARD_IN_CLAUDE=1 "$shellyard_prog" --settings "$SHELLYARD_CLAUDE_SETTINGS" "$@"; fi',
     '  command env SHELLYARD_IN_CLAUDE=1 "$shellyard_prog" --settings "$SHELLYARD_CLAUDE_SETTINGS" "$@"',
     '}',

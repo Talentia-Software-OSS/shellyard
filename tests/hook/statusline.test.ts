@@ -81,6 +81,14 @@ describe('status-line forwarder', () => {
       expect((await heard({ CLAUDE_CONFIG_DIR: '' })).got[0]!.home).toBe(homedir().replace(/[%\u0080-￿]+/g, encodeURIComponent));
     });
 
+    it('names a relative CLAUDE_CONFIG_DIR whole, from where Claude Code runs: the server refuses a relative path', async () => {
+      expect(decodeURIComponent((await heard({ CLAUDE_CONFIG_DIR: './cfg' })).got[0]!.home as string)).toBe(resolve('cfg'));
+      // From the folder Claude Code started in, which the payload names, whatever its shell moved to since.
+      const project = join(configDir, 'project');
+      const started = JSON.stringify({ workspace: { project_dir: project, current_dir: join(project, 'sub') } });
+      expect(decodeURIComponent((await heard({ CLAUDE_CONFIG_DIR: './cfg' }, started)).got[0]!.home as string)).toBe(join(project, 'cfg'));
+    });
+
     it('percent-encodes what a header cannot carry, so that the path comes back whole', async () => {
       const odd = join(configDir, 'Mădălina 日本 100%');
       const { got } = await heard({ CLAUDE_CONFIG_DIR: odd });

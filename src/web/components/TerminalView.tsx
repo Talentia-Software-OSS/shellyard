@@ -38,12 +38,14 @@ function clipboardReadRefused(): boolean {
 
 /**
  * Copies the terminal's selection without a browser copy to ride on (a right-click, the ^C
- * button, Ctrl+C on a Mac), then clears it. The clipboard API is used, or, on a page without it,
- * the copy command with the terminal focused, which fires the copy event the terminal fills
- * from its selection.
+ * button, Ctrl+C on a Mac), then clears it. The clipboard API is used, or, on a page without it
+ * or refused it, the copy command with the terminal focused, which fires the copy event the
+ * terminal fills from its selection. The selection is cleared only once the copy succeeded, and
+ * only if it is still the one copied: on a failure it stays, to be copied another way.
  */
 function copySelection(term: Terminal): void {
-  copyText(term.getSelection(), () => {
+  const selected = term.getSelection();
+  void copyText(selected, () => {
     const textarea = term.textarea;
     if (!textarea) return false;
     textarea.focus();
@@ -52,8 +54,9 @@ function copySelection(term: Terminal): void {
     } catch {
       return false;
     }
+  }).then((copied) => {
+    if (copied && term.getSelection() === selected) term.clearSelection();
   });
-  term.clearSelection();
 }
 
 /**

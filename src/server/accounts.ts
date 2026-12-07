@@ -28,11 +28,12 @@ const MAX_FILE_BYTES = 32 * 1024 * 1024;
 const DISTRO = /^(?!\.)[\w.-]{1,64}$/;
 const MAX_CACHED = 32;
 /**
- * Within this time of the last look, a file in WSL is not looked at again: each look crosses into
- * Linux. A file on Windows is looked at on every report, so that a /login to another account is
- * seen at once, and the readings that follow it are not put to the old one.
+ * How long a report waits for its account. The share of a distribution may stop answering, and a
+ * look at it then never ends: the report goes on without the account (its plan limits are left
+ * out) rather than holding up the status, the prompts of schedules and the usage of the session.
+ * Reports that come while that look is still out do not wait for it again.
  */
-const WSL_RECHECK_MS = 5_000;
+export const LOOKUP_TIMEOUT_MS = 1_500;
 
 const hash = (s: string): string => createHash('sha256').update(s).digest('hex').slice(0, 16);
 
@@ -94,31 +95,51 @@ interface Cached {
   mtimeMs: number;
   size: number;
   account: Account | null;
-  checkedAt: number;
 }
 
 /**
- * Reads and remembers accounts. A status report costs a stat of the file; it is parsed again
- * only when it changed (a /login to another account changes it).
+ * Reads and remembers accounts. A status report costs a stat of the file, in WSL as on Windows,
+ * so that a /login to another account is seen at the first report after it, and the readings
+ * that follow it are never put to the old one; the file is parsed again only when it changed.
  */
 export class AccountResolver {
   private readonly cache = new Map<string, Cached>();
-  private readonly reading = new Map<string, Promise<Account | null>>();
+  private readonly reading = new Map<string, { read: Promise<Account | null>; since: number }>();
 
-  constructor(private readonly deps: { now?: () => number; stat?: typeof stat; readFile?: (file: string) => Promise<string> } = {}) {}
+  constructor(private readonly deps: { now?: () => number; stat?: typeof stat; readFile?: (file: string) => Promise<string>; timeoutMs?: number } = {}) {}
 
   /**
    * The account of a place. Null when it cannot be told right now (the share of a distribution
-   * not answering): the readings of that report are then left out rather than put to a guess.
+   * not answering, or not within LOOKUP_TIMEOUT_MS): the readings of that report are then left
+   * out rather than put to a guess.
    */
   of(place: { home: string; distro: string | null }): Promise<Account | null> {
     const where = accountFile(place);
     if (!where) return Promise.resolve(null);
-    const pending = this.reading.get(where.file);
-    if (pending) return pending;
-    const read = this.read(where, place.distro !== null).finally(() => this.reading.delete(where.file));
-    this.reading.set(where.file, read);
-    return read;
+    const now = (this.deps.now ?? Date.now)();
+    let pending = this.reading.get(where.file);
+    if (!pending) {
+      const read = this.read(where).finally(() => this.reading.delete(where.file));
+      pending = { read, since: now };
+      this.reading.set(where.file, pending);
+    }
+    const left = (this.deps.timeoutMs ?? LOOKUP_TIMEOUT_MS) - (now - pending.since);
+    if (left <= 0) return Promise.resolve(null);
+    const { read } = pending;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(null), left);
+      timer.unref?.();
+      void read.then(
+        (account) => {
+          clearTimeout(timer);
+          resolve(account);
+        },
+        () => {
+          clearTimeout(timer);
+          resolve(null);
+        },
+      );
+    });
   }
 
   private remember(file: string, entry: Cached): void {
@@ -127,11 +148,9 @@ export class AccountResolver {
     this.cache.set(file, entry);
   }
 
-  private async read(where: { file: string; fallbackKey: string; fallbackLabel: string }, inWsl: boolean): Promise<Account | null> {
+  private async read(where: { file: string; fallbackKey: string; fallbackLabel: string }): Promise<Account | null> {
     const fallback = { key: where.fallbackKey, label: where.fallbackLabel };
-    const now = (this.deps.now ?? Date.now)();
     const known = this.cache.get(where.file);
-    if (known && inWsl && now - known.checkedAt < WSL_RECHECK_MS) return known.account ?? fallback;
     let s: { mtimeMs: number; size: number };
     try {
       s = await (this.deps.stat ?? stat)(where.file);
@@ -139,19 +158,16 @@ export class AccountResolver {
       // No file: never logged in there (an API key, say). The place stands for the account, which
       // may show one account twice, never two as one; remembered like a file that names none.
       if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
-        this.remember(where.file, { mtimeMs: -1, size: -1, account: null, checkedAt: now });
+        this.remember(where.file, { mtimeMs: -1, size: -1, account: null });
         return fallback;
       }
       // Not answering: what was known of it, else nothing.
       return known ? (known.account ?? fallback) : null;
     }
-    if (known && known.mtimeMs === s.mtimeMs && known.size === s.size) {
-      known.checkedAt = now;
-      return known.account ?? fallback;
-    }
+    if (known && known.mtimeMs === s.mtimeMs && known.size === s.size) return known.account ?? fallback;
     try {
       const account = s.size > MAX_FILE_BYTES ? null : accountOf(await (this.deps.readFile ?? ((f) => readFile(f, 'utf8')))(where.file));
-      this.remember(where.file, { mtimeMs: s.mtimeMs, size: s.size, account, checkedAt: now });
+      this.remember(where.file, { mtimeMs: s.mtimeMs, size: s.size, account });
       return account ?? fallback;
     } catch {
       return known ? (known.account ?? fallback) : null;

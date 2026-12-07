@@ -53,7 +53,9 @@ export function runningDistros(): Promise<string[]> {
 
 export class WslConversations {
   private known: Known[] = [];
+  /** The conversations the list showed or locate found, by id: the last one seen, and the one in each distribution. */
   private seen = new Map<string, Conversation>();
+  private seenIn = new Map<string, Conversation>();
   private locating = new Map<string, Promise<Conversation | null>>();
   private running: { at: number; names: Promise<string[]> } | null = null;
 
@@ -109,16 +111,26 @@ export class WslConversations {
       const dir = uncPath(k.distro, k.dir);
       for (const c of await (this.deps.list ?? ((d) => listConversationsAsync({ dir: d, limit })))(dir)) {
         const tagged = { ...c, wsl: k.distro, wslConfigDir: configDirOf(k.dir) };
-        this.seen.set(c.id.toLowerCase(), tagged);
+        this.remember(tagged);
         out.push(tagged);
       }
     }
     return out;
   }
 
-  /** A conversation the list showed or locate found, to continue in its distribution. Reads nothing. */
-  find(id: string): Conversation | null {
-    return this.seen.get(id.toLowerCase()) ?? null;
+  private remember(c: Conversation & { wsl: string }): void {
+    this.seen.set(c.id.toLowerCase(), c);
+    this.seenIn.set(`${c.wsl.toLowerCase()}|${c.id.toLowerCase()}`, c);
+  }
+
+  /**
+   * A conversation the list showed or locate found, to continue in its distribution. Reads
+   * nothing. With a distribution named, only the conversation seen in that one: two may hold the
+   * same transcript (one cloned or imported from the other), and each is continued in its own.
+   */
+  find(id: string, distro?: string): Conversation | null {
+    if (distro === undefined) return this.seen.get(id.toLowerCase()) ?? null;
+    return this.seenIn.get(`${distro.toLowerCase()}|${id.toLowerCase()}`) ?? null;
   }
 
   /**
@@ -132,9 +144,11 @@ export class WslConversations {
    */
   locate(id: string, distro?: string): Promise<Conversation | null> {
     const key = id.toLowerCase();
-    const shown = this.find(id);
-    if (shown || this.known.length === 0 || !isConversationId(id)) return Promise.resolve(shown);
     const hint = typeof distro === 'string' && DISTRO.test(distro) ? distro.toLowerCase() : '';
+    // Seen already: in the distribution named, when one is; seen only in another, it is looked for
+    // in the named one first, which the user chose it in.
+    const shown = this.find(id, hint || undefined);
+    if (shown || this.known.length === 0 || !isConversationId(id)) return Promise.resolve(shown);
     // Asked again while the folders are being read (an impatient second click): the same answer.
     const searchKey = `${key}|${hint}`;
     let search = this.locating.get(searchKey);
@@ -154,7 +168,7 @@ export class WslConversations {
       const found = await (this.deps.find ?? findConversationAsync)(id, uncPath(k.distro, k.dir));
       if (!found) continue;
       const tagged = { ...found, wsl: k.distro, wslConfigDir: configDirOf(k.dir) };
-      this.seen.set(found.id.toLowerCase(), tagged);
+      this.remember(tagged);
       return tagged;
     }
     return null;

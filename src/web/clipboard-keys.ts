@@ -70,15 +70,25 @@ export function clearAfterCopy(target: EventTarget | undefined, clear: () => voi
  * Copies text without a key press to ride on (the ^C button of a touch screen). The clipboard
  * API needs a secure page (https or localhost); over plain http on a LAN address it is absent,
  * and the old copy command is used instead: with the terminal focused it fires a copy event,
- * which the terminal answers with its selection. Returns whether a copy was attempted.
+ * which the terminal answers with its selection. The copy command is also tried when the
+ * clipboard API refuses (the user blocked the clipboard for the page): the refusal comes at once,
+ * while the click or key that asked for the copy still counts. Resolves to whether the text
+ * reached the clipboard, so that what was copied is let go only then.
  */
-export function copyText(text: string, fallback: () => boolean, clipboard: Clipboard | null | undefined = navigator.clipboard): boolean {
+export async function copyText(text: string, fallback: () => boolean, clipboard: Clipboard | null | undefined = navigator.clipboard): Promise<boolean> {
   if (clipboard?.writeText) {
-    // A refusal comes too late for the copy command, which only works during the click itself.
-    clipboard.writeText(text).catch(() => undefined);
-    return true;
+    try {
+      await clipboard.writeText(text);
+      return true;
+    } catch {
+      // Refused: the copy command below.
+    }
   }
-  return fallback();
+  try {
+    return fallback();
+  } catch {
+    return false;
+  }
 }
 
 /**

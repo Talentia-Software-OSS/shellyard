@@ -515,6 +515,10 @@ describe.skipIf(!sh)('the scripts of a session in WSL, run in sh', () => {
       s.write('bin/claude', '#!/bin/sh\necho "home=[$SHELLYARD_CLAUDE_HOME]"\n');
       expect(s.sh('claude')).toBe(`home=[${s.sh('printf %s "$HOME"')}]`);
       expect(s.sh('CLAUDE_CONFIG_DIR=/x/cfg; export CLAUDE_CONFIG_DIR; claude')).toBe('home=[/x/cfg]');
+      // A relative one, from the folder Claude Code starts in: the server takes whole paths only.
+      const here = s.sh('printf %s "$PWD"');
+      expect(s.sh('CLAUDE_CONFIG_DIR=./cfg; export CLAUDE_CONFIG_DIR; claude')).toBe(`home=[${here}/cfg]`);
+      expect(s.sh('CLAUDE_CONFIG_DIR=cfg; export CLAUDE_CONFIG_DIR; claude')).toBe(`home=[${here}/cfg]`);
     } finally {
       removeDir(s.dir);
     }
