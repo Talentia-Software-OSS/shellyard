@@ -98,6 +98,8 @@ interface Entry {
   claudeEnded: boolean;
   /** When the last SessionEnd came (see ENDED_GRACE_MS). */
   endedAt: number;
+  /** The conversation the Claude Code that ended was holding: its late reports name it. */
+  endedConversation: string | null;
   /**
    * Claude Code in WSL, brought back after a restart: it continues its conversation if Linux
    * holds the transcript, else starts it (the server cannot look there; see wsl.ts).
@@ -316,6 +318,7 @@ export class SessionManager {
       ready: false,
       claudeEnded: false,
       endedAt: 0,
+      endedConversation: null,
       resumeIfPresent: kind === 'claude' && opts.continueConversation !== undefined && !conversation,
       // Given by the server (never by a request): for Claude Code, not for the launcher's command,
       // which in WSL is wsl.exe's (see prepareClaudeLaunch).
@@ -638,18 +641,23 @@ export class SessionManager {
     this.emitChange();
   }
 
-  /** A report arriving within ENDED_GRACE_MS of SessionEnd: a late one from the Claude Code that ended. */
-  private lateReport(e: Entry): boolean {
-    return e.claudeEnded && this.deps.now() - e.endedAt < ENDED_GRACE_MS;
+  /**
+   * A report arriving within ENDED_GRACE_MS of SessionEnd: a late one from the Claude Code that
+   * ended. One naming another conversation (`conversationId`, as reported) comes from a new
+   * Claude Code started in the same shell.
+   */
+  private lateReport(e: Entry, conversationId: unknown): boolean {
+    if (!e.claudeEnded || this.deps.now() - e.endedAt >= ENDED_GRACE_MS) return false;
+    return typeof conversationId !== 'string' || e.endedConversation === null || conversationId === e.endedConversation;
   }
 
   /**
    * Whether a report (other than SessionEnd) for a live session comes late from the Claude Code
    * that ended there: it says nothing about the session now, and is acknowledged without effect.
    */
-  isLateReport(id: string): boolean {
+  isLateReport(id: string, conversationId?: unknown): boolean {
     const e = this.entries.get(id);
-    return !!e && e.info.status !== 'exited' && this.lateReport(e);
+    return !!e && e.info.status !== 'exited' && this.lateReport(e, conversationId);
   }
 
   /** The conversation a session holds, as far as is known. */
@@ -788,12 +796,14 @@ export class SessionManager {
   /**
    * `request`: what the hook says the session asks for, if it says (see parseHookRequest).
    * `command`: for a Bash permission, the command exactly as sent (see permissionCommand).
+   * `conversationId`: the conversation the hook names (its session_id), if it names one.
    */
-  hook(id: string, name: HookName, idleReminder: boolean, request: HookRequest | null = null, command: string | null = null): boolean {
+  hook(id: string, name: HookName, idleReminder: boolean, request: HookRequest | null = null, command: string | null = null, conversationId?: unknown): boolean {
     const e = this.entries.get(id);
     if (!e || e.info.status === 'exited') return false;
     // Sent by the Claude Code that ended, after its SessionEnd: neither status nor request changes.
-    if (name !== 'SessionEnd' && this.lateReport(e)) return true;
+    if (name !== 'SessionEnd' && this.lateReport(e, conversationId)) return true;
+    if (name === 'SessionEnd') e.endedConversation = typeof conversationId === 'string' ? conversationId : e.conversationId;
     if (name === 'PreToolUse' && request) e.asked = request;
     else if (name === 'PostToolUse' || name === 'UserPromptSubmit' || name === 'Stop' || name === 'SessionEnd') e.asked = null;
     // Claude Code is gone: until another one draws its screen, nothing typed would reach it, and
@@ -816,10 +826,10 @@ export class SessionManager {
     return true;
   }
 
-  /** A Claude session reported a status line: its main screen is up. */
-  noteStatusLine(id: string): void {
+  /** A Claude session reported a status line (naming `conversationId`): its main screen is up. */
+  noteStatusLine(id: string, conversationId?: unknown): void {
     const e = this.entries.get(id);
-    if (!e || this.lateReport(e)) return;
+    if (!e || this.lateReport(e, conversationId)) return;
     e.ready = true;
     this.setClaudeEnded(e, false);
   }

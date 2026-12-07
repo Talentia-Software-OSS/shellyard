@@ -186,6 +186,34 @@ describe('sessions and conversations', () => {
     expect(mgr.isLateReport(s.id)).toBe(false);
   });
 
+  it('a new Claude Code started in the same shell just after SessionEnd holds its conversation at once', () => {
+    const s = mgr.create({ resume: CONV });
+    mgr.hook(s.id, 'SessionEnd', false, null, null, CONV);
+    clock += 1000;
+    // Late reports from the one that ended name its conversation, or none.
+    expect(mgr.isLateReport(s.id, CONV)).toBe(true);
+    expect(mgr.isLateReport(s.id)).toBe(true);
+    mgr.noteStatusLine(s.id, CONV);
+    expect(mgr.get(s.id)!.claudeEnded).toBe(true);
+    // The new one names another.
+    expect(mgr.isLateReport(s.id, OTHER)).toBe(false);
+    mgr.setConversation(s.id, OTHER);
+    mgr.noteStatusLine(s.id, OTHER);
+    expect(mgr.get(s.id)!.claudeEnded).toBeUndefined();
+    expect(mgr.openConversations().get(OTHER)).toBe(s.id);
+  });
+
+  it('a hook of a new Claude Code just after SessionEnd moves the session, one of the ended one does not', () => {
+    const s = mgr.create({ resume: CONV });
+    mgr.hook(s.id, 'SessionEnd', false, null, null, CONV);
+    clock += 1000;
+    mgr.hook(s.id, 'UserPromptSubmit', false, null, null, CONV);
+    expect(mgr.get(s.id)!.status).not.toBe('working');
+    mgr.hook(s.id, 'UserPromptSubmit', false, null, null, OTHER);
+    expect(mgr.get(s.id)!.status).toBe('working');
+    expect(mgr.get(s.id)!.claudeEnded).toBeUndefined();
+  });
+
   it('a new Claude session is not marked as resumed, and its conversation is its own id', () => {
     const s = mgr.create({ profileId: 'builtin-claude', cwd: work });
     expect(s.resumed).toBe(false);

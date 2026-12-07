@@ -440,7 +440,7 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
         return;
       }
       // A late report from the Claude Code that ended in a shell kept open: no notification either.
-      if (parsed.name !== 'SessionEnd' && manager.isLateReport(hookedId)) {
+      if (parsed.name !== 'SessionEnd' && manager.isLateReport(hookedId, reportedConversation(raw))) {
         send(res, 204);
         return;
       }
@@ -456,7 +456,7 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
           return send(res, 200, ALLOW_BY_RULE);
         }
       }
-      if (!manager.hook(hookedId, parsed.name, parsed.idleReminder, parseHookRequest(raw), command)) throw new HttpError(404, 'No such live session');
+      if (!manager.hook(hookedId, parsed.name, parsed.idleReminder, parseHookRequest(raw), command, reportedConversation(raw))) throw new HttpError(404, 'No such live session');
       noteConversation(hookedId, raw);
       noteWslTranscript(hookedId, raw, req.headers['x-shellyard-wsl-distro']);
       manager.setLiveCwd(hookedId, (raw as { cwd?: unknown }).cwd);
@@ -519,7 +519,7 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
       if (payload.modelName) manager.setModel(id, payload.modelName);
       const reported = rawStatus as { cwd?: unknown; workspace?: { current_dir?: unknown } | null };
       manager.setLiveCwd(id, reported.workspace?.current_dir ?? reported.cwd);
-      manager.noteStatusLine(id);
+      manager.noteStatusLine(id, reportedConversation(rawStatus));
       deps.onClaudeStatus?.(id);
       send(res, 204);
       return;

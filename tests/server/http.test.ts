@@ -376,6 +376,21 @@ describe('http api', () => {
       expect(mgr.get(c.id)!.status).toBe('working');
     });
 
+    it('ignores late hooks of a Claude Code that ended, not those of a new one in the same shell', async () => {
+      const c = await newSession('claude');
+      const ended = '33333333-3333-4333-8333-333333333333';
+      const fresh = '44444444-4444-4444-8444-444444444444';
+      const post = (body: object) => call('POST', `/api/hooks/${c.id}`, { auth: 'hook', body: JSON.stringify(body) });
+      expect((await post({ hook_event_name: 'SessionEnd', reason: 'prompt_input_exit', session_id: ended })).status).toBe(204);
+      expect(mgr.get(c.id)!.status).not.toBe('working');
+      expect((await post({ hook_event_name: 'UserPromptSubmit', session_id: ended })).status).toBe(204);
+      expect(mgr.get(c.id)!.status).not.toBe('working');
+      expect((await post({ hook_event_name: 'UserPromptSubmit', session_id: fresh })).status).toBe(204);
+      expect(mgr.get(c.id)).toMatchObject({ status: 'working' });
+      expect(mgr.get(c.id)!.claudeEnded).toBeUndefined();
+      expect(mgr.conversationOf(c.id)).toBe(fresh);
+    });
+
     it('passes the idle-reminder flag through', async () => {
       const c = await newSession('claude');
       await call('POST', `/api/hooks/${c.id}`, { auth: 'hook', body: JSON.stringify({ hook_event_name: 'Notification', notification_type: 'idle_prompt' }) });
