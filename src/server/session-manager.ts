@@ -421,7 +421,9 @@ export class SessionManager {
     info.pending = null;
     entry.asked = null;
     entry.ready = false;
-    this.setClaudeEnded(entry, false);
+    // Told to the page with the rest of the new state, by the emitChange below.
+    entry.claudeEnded = false;
+    delete info.claudeEnded;
     info.cwd = cwd;
     if (info.kind === 'claude') {
       if (entry.conversationId) entry.retired.add(entry.conversationId);
@@ -618,9 +620,11 @@ export class SessionManager {
    */
   heldConversations(): Map<string, string> {
     const held = new Map<string, string>();
+    for (const e of this.entries.values()) {
+      if (e.conversationId && e.info.status !== 'exited' && e.claudeEnded) held.set(e.conversationId, e.info.id);
+    }
     // A session whose Claude Code runs wins over one where it ended on the same conversation.
-    const live = [...this.entries.values()].filter((e) => e.conversationId && e.info.status !== 'exited');
-    for (const e of [...live.filter((x) => x.claudeEnded), ...live.filter((x) => !x.claudeEnded)]) held.set(e.conversationId!, e.info.id);
+    for (const [conversationId, id] of this.openConversations()) held.set(conversationId, id);
     return held;
   }
 
@@ -634,9 +638,18 @@ export class SessionManager {
     this.emitChange();
   }
 
-  /** A report other than SessionEnd: Claude Code runs again, unless it is a late one from the one that ended. */
-  private noteClaudeRunning(e: Entry): void {
-    if (e.claudeEnded && this.deps.now() - e.endedAt >= ENDED_GRACE_MS) this.setClaudeEnded(e, false);
+  /** A report arriving within ENDED_GRACE_MS of SessionEnd: a late one from the Claude Code that ended. */
+  private lateReport(e: Entry): boolean {
+    return e.claudeEnded && this.deps.now() - e.endedAt < ENDED_GRACE_MS;
+  }
+
+  /**
+   * Whether a report (other than SessionEnd) for a live session comes late from the Claude Code
+   * that ended there: it says nothing about the session now, and is acknowledged without effect.
+   */
+  isLateReport(id: string): boolean {
+    const e = this.entries.get(id);
+    return !!e && e.info.status !== 'exited' && this.lateReport(e);
   }
 
   /** The conversation a session holds, as far as is known. */
@@ -708,19 +721,22 @@ export class SessionManager {
 
   /** What would be needed to start the running sessions again after a restart. */
   restorable(): RestoreEntry[] {
-    const open = this.openConversations();
-    return [...this.entries.values()]
-      .filter((e) => e.info.status !== 'exited')
-      .map((e) => {
-        const entry = this.describe(e);
-        // Claude Code ended here and the conversation went on in another session: it is that one's.
-        if (e.claudeEnded && e.conversationId && open.has(e.conversationId)) entry.conversationId = null;
-        return entry;
-      });
+    const held = this.heldConversations();
+    return [...this.entries.values()].filter((e) => e.info.status !== 'exited').map((e) => this.describeHolding(e, held));
+  }
+
+  /**
+   * describe, for a session not exited: where Claude Code ended and the conversation belongs to
+   * another session (one running it, or another where it ended too), it is that one's to resume.
+   */
+  private describeHolding(e: Entry, held = this.heldConversations()): RestoreEntry {
+    const entry = this.describe(e);
+    if (e.claudeEnded && e.conversationId && held.get(e.conversationId) !== e.info.id) entry.conversationId = null;
+    return entry;
   }
 
   private emitClosed(e: Entry): void {
-    const entry = this.describe(e);
+    const entry = this.describeHolding(e);
     for (const cb of this.closedCbs) cb(entry, e.info.id);
   }
 
@@ -776,13 +792,14 @@ export class SessionManager {
   hook(id: string, name: HookName, idleReminder: boolean, request: HookRequest | null = null, command: string | null = null): boolean {
     const e = this.entries.get(id);
     if (!e || e.info.status === 'exited') return false;
+    // Sent by the Claude Code that ended, after its SessionEnd: neither status nor request changes.
+    if (name !== 'SessionEnd' && this.lateReport(e)) return true;
     if (name === 'PreToolUse' && request) e.asked = request;
     else if (name === 'PostToolUse' || name === 'UserPromptSubmit' || name === 'Stop' || name === 'SessionEnd') e.asked = null;
-    // Claude Code is gone: until another one draws its screen, nothing typed would reach it.
+    // Claude Code is gone: until another one draws its screen, nothing typed would reach it, and
+    // its conversation may be resumed elsewhere. Any other hook means one runs here again.
     if (name === 'SessionEnd') e.ready = false;
-    // Gone, its conversation may be resumed elsewhere; any other hook means one runs here again.
-    if (name === 'SessionEnd') this.setClaudeEnded(e, true);
-    else this.noteClaudeRunning(e);
+    this.setClaudeEnded(e, name === 'SessionEnd');
     this.dispatch(e, { type: 'hook', name, idleReminder });
     // A request that never blocked the session was settled without the user (another hook,
     // the permission mode): the session has moved on, and the request with it. While blocked,
@@ -802,10 +819,9 @@ export class SessionManager {
   /** A Claude session reported a status line: its main screen is up. */
   noteStatusLine(id: string): void {
     const e = this.entries.get(id);
-    if (!e) return;
-    if (e.claudeEnded && this.deps.now() - e.endedAt < ENDED_GRACE_MS) return;
+    if (!e || this.lateReport(e)) return;
     e.ready = true;
-    this.noteClaudeRunning(e);
+    this.setClaudeEnded(e, false);
   }
 
   /** The Bash command of the request on screen, as Claude Code sent it; null once it is gone. */

@@ -439,6 +439,11 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
         send(res, 204);
         return;
       }
+      // A late report from the Claude Code that ended in a shell kept open: no notification either.
+      if (parsed.name !== 'SessionEnd' && manager.isLateReport(hookedId)) {
+        send(res, 204);
+        return;
+      }
       // A command an area rule allows is answered here, and the session never stops: the hook
       // hands the decision to Claude Code, which then shows no question at all.
       const command = permissionCommand(raw);

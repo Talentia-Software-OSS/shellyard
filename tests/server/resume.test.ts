@@ -154,6 +154,38 @@ describe('sessions and conversations', () => {
     expect(mgr.restorable().map((e) => e.conversationId)).toEqual([CONV]);
   });
 
+  it('after a restart, gives a conversation that ended in two sessions to one of them only', () => {
+    const first = mgr.create({ resume: CONV });
+    mgr.hook(first.id, 'SessionEnd', false);
+    const second = mgr.create({ resume: CONV });
+    mgr.hook(second.id, 'SessionEnd', false);
+    expect(mgr.restorable().map((e) => e.conversationId)).toEqual([null, CONV]);
+  });
+
+  it('a session closed where Claude Code ended does not take the conversation running in another', () => {
+    const closed: Array<string | null> = [];
+    mgr.onClosed((entry) => closed.push(entry.conversationId));
+    const first = mgr.create({ resume: CONV });
+    mgr.hook(first.id, 'SessionEnd', false);
+    mgr.create({ resume: CONV });
+    mgr.remove(first.id);
+    expect(closed).toEqual([null]);
+  });
+
+  it('a hook arriving late from the Claude Code that ended changes neither status nor request', () => {
+    const s = mgr.create({ resume: CONV });
+    mgr.hook(s.id, 'SessionEnd', false);
+    const after = mgr.get(s.id)!.status;
+    clock += 1000;
+    expect(mgr.isLateReport(s.id)).toBe(true);
+    mgr.hook(s.id, 'Stop', false);
+    mgr.hook(s.id, 'Notification', false, { kind: 'question', tool: null, detail: null, message: 'Proceed?' });
+    expect(mgr.get(s.id)!.status).toBe(after);
+    expect(mgr.get(s.id)!.pending).toBeNull();
+    clock += 5000;
+    expect(mgr.isLateReport(s.id)).toBe(false);
+  });
+
   it('a new Claude session is not marked as resumed, and its conversation is its own id', () => {
     const s = mgr.create({ profileId: 'builtin-claude', cwd: work });
     expect(s.resumed).toBe(false);
