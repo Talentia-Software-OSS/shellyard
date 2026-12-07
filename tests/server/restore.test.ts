@@ -1,7 +1,11 @@
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { reopenEntry, type RestoreEntry } from '../../src/server/restore.js';
+import { loadRestorable, reopenEntry, saveRestorable, type RestoreEntry } from '../../src/server/restore.js';
 import type { SessionManager } from '../../src/server/session-manager.js';
 import type { Conversation, SessionInfo } from '../../src/shared/types.js';
+import { removeDir } from '../helpers.js';
 
 const ID = '0f0e0d0c-0b0a-4908-8706-050403020100';
 
@@ -43,6 +47,25 @@ describe('reopenEntry', () => {
     reopenEntry(manager, entry({ command: 'C:\\Windows\\System32\\wsl.exe', conversationId: null }), find);
     expect(find).not.toHaveBeenCalled();
     expect(create.mock.calls[0]![1]).toEqual({});
+  });
+
+  it('gives back the arguments the server gave Claude Code, and reads them from the saved list', () => {
+    const { manager, create } = recorder();
+    reopenEntry(manager, entry({ claudeArgs: ['--permission-mode', 'plan'] }), () => null);
+    expect(create.mock.calls[0]![1]).toEqual({ continueConversation: ID, claudeArgs: ['--permission-mode', 'plan'] });
+    reopenEntry(manager, entry({ command: 'claude', args: [], claudeArgs: ['--permission-mode', 'plan'] }), () => null);
+    expect(create.mock.calls[1]![1]).toEqual({ claudeArgs: ['--permission-mode', 'plan'] });
+    const file = join(mkdtempSync(join(tmpdir(), 'sy-restore-')), 'open.json');
+    try {
+      saveRestorable(file, [entry({ claudeArgs: ['--permission-mode', 'plan'] }), entry({})]);
+      const [withArgs, without] = loadRestorable(file);
+      expect(withArgs!.claudeArgs).toEqual(['--permission-mode', 'plan']);
+      expect(without).not.toHaveProperty('claudeArgs');
+      writeFileSync(file, JSON.stringify({ version: 1, sessions: [{ ...entry({}), claudeArgs: ['--x', 7, null] }] }));
+      expect(loadRestorable(file)[0]!.claudeArgs).toEqual(['--x']);
+    } finally {
+      removeDir(join(file, '..'));
+    }
   });
 
   it('resumes a Claude session in Windows only when its transcript is found there', () => {

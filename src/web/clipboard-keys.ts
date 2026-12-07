@@ -106,6 +106,16 @@ export function rightClickAction(o: {
 }
 
 /**
+ * Whether the press of a right button must be kept from the program in the terminal. Shift and a
+ * right-click open the menu (see rightClickAction), so the program must not get the click too.
+ * xterm already keeps a Shift press from the program on Windows and Linux, but on macOS it does
+ * so only for Option: there the press would reach vim or tmux while the menu opens over them.
+ */
+export function rightClickKeptFromProgram(o: { button: number; shiftKey: boolean; programHasMouse: boolean }): boolean {
+  return o.button === 2 && o.shiftKey && o.programHasMouse;
+}
+
+/**
  * Follows whether the browser refuses this page the clipboard (the user answered "Block" when a
  * right-click first pasted): reading it would then do nothing, and the menu is the way left to
  * paste. A browser that does not say (Firefox and Safari know no such permission) counts as not

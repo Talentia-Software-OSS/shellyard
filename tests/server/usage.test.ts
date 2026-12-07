@@ -10,7 +10,9 @@ const at = (y: number, m: number, d: number, h = 12, min = 0): number => new Dat
 function payload(over: Partial<StatusPayload> = {}): StatusPayload {
   return { modelId: 'claude-opus', modelName: 'Opus', costUsd: 0, tokensIn: 0, tokensOut: 0, fiveHour: null, sevenDay: null, ...over };
 }
-const noStory = { storyId: null, storyName: null };
+// Reports name the account of their session, as the status line makes them do.
+const noStory = { storyId: null, storyName: null, account: { key: 'a:1111111111111111', label: 'Me' } };
+const anonymous = { storyId: null, storyName: null };
 
 describe('parseStatusPayload', () => {
   it('reads what Claude Code sends', () => {
@@ -108,7 +110,8 @@ describe('UsageStore', () => {
 
   it('starts with nothing: no limits, zero cost, empty tables', () => {
     expect(store.summary()).toEqual({
-      limits: { fiveHour: null, sevenDay: null, readAt: null },
+      accounts: [],
+      sessionAccounts: {},
       today: { costUsd: 0, byModel: [], byStory: [] },
       week: { costUsd: 0, byModel: [], byStory: [] },
       month: { costUsd: 0, byModel: [], byStory: [] },
@@ -269,7 +272,7 @@ describe('UsageStore', () => {
     store.record('s1', payload({ fiveHour: { usedPercentage: 58, resetsAt: r5 }, sevenDay: { usedPercentage: 31, resetsAt: r7 } }), noStory);
     now += 60_000;
     store.record('s2', payload({ fiveHour: { usedPercentage: 60, resetsAt: r5 }, sevenDay: { usedPercentage: 31, resetsAt: r7 } }), noStory);
-    expect(store.summary().limits).toEqual({ fiveHour: { usedPercentage: 60, resetsAt: r5 }, sevenDay: { usedPercentage: 31, resetsAt: r7 }, readAt: now });
+    expect(store.summary().accounts[0]).toMatchObject({ fiveHour: { usedPercentage: 60, resetsAt: r5 }, sevenDay: { usedPercentage: 31, resetsAt: r7 }, readAt: now });
   });
 
   it('keeps a Fable limit reading apart, through payloads without it and a restart', () => {
@@ -277,15 +280,15 @@ describe('UsageStore', () => {
     store.record('s1', payload({ fable }), noStory);
     now += 5000;
     store.record('s1', payload({ costUsd: 1, fiveHour: { usedPercentage: 10, resetsAt: now + 3_600_000 } }), noStory);
-    expect(store.summary().limits.fable).toEqual(fable);
-    expect(store.summary().limits.readAt).toBe(now);
+    expect(store.summary().accounts[0]!.fable).toEqual(fable);
+    expect(store.summary().accounts[0]!.readAt).toBe(now);
     store.flush();
-    expect(make().summary().limits.fable).toEqual(fable);
+    expect(make().summary().accounts[0]!.fable).toEqual(fable);
   });
 
   it('a summary without a Fable reading has no Fable limit at all', () => {
     store.record('s1', payload({ fiveHour: { usedPercentage: 10, resetsAt: now + 3_600_000 } }), noStory);
-    expect(store.summary().limits).not.toHaveProperty('fable');
+    expect(store.summary().accounts[0]).not.toHaveProperty('fable');
   });
 
   it('a payload without limits does not erase the reading it had', () => {
@@ -294,7 +297,7 @@ describe('UsageStore', () => {
     const readAt = now;
     now += 5000;
     store.record('s1', payload({ costUsd: 1 }), noStory);
-    expect(store.summary().limits).toEqual({ fiveHour: { usedPercentage: 58, resetsAt: r5 }, sevenDay: null, readAt });
+    expect(store.summary().accounts[0]).toMatchObject({ fiveHour: { usedPercentage: 58, resetsAt: r5 }, sevenDay: null, readAt });
   });
 
   it('is not fooled by a reading for a limit window that has already ended', () => {
@@ -304,14 +307,14 @@ describe('UsageStore', () => {
     now += 60_000;
     // An idle session re-sends what it knew an hour ago.
     store.record('idle', payload({ fiveHour: { usedPercentage: 95, resetsAt: now - 3_600_000 } }), noStory);
-    expect(store.summary().limits).toEqual({ fiveHour: live, sevenDay: null, readAt });
+    expect(store.summary().accounts[0]).toMatchObject({ fiveHour: live, sevenDay: null, readAt });
   });
 
   it('prefers the reading of the later window over an earlier one', () => {
     const later = { usedPercentage: 5, resetsAt: now + 5 * 3_600_000 };
     store.record('a', payload({ fiveHour: later }), noStory);
     store.record('b', payload({ fiveHour: { usedPercentage: 90, resetsAt: now + 1 * 3_600_000 } }), noStory);
-    expect(store.summary().limits.fiveHour).toEqual(later);
+    expect(store.summary().accounts[0]!.fiveHour).toEqual(later);
   });
 
   it('takes a new window once the stored one has ended', () => {
@@ -319,7 +322,7 @@ describe('UsageStore', () => {
     now += 2000;
     const fresh = { usedPercentage: 3, resetsAt: now + 5 * 3_600_000 };
     store.record('a', payload({ fiveHour: fresh }), noStory);
-    expect(store.summary().limits.fiveHour).toEqual(fresh);
+    expect(store.summary().accounts[0]!.fiveHour).toEqual(fresh);
   });
 
   it('cannot be made to alter every object in the process through a model or story name', () => {
@@ -356,14 +359,99 @@ describe('UsageStore', () => {
     expect(changes).toBe(2);
   });
 
+  describe('per Claude account', () => {
+    const work = { key: 'a:0123456789abcdef', label: 'Work' };
+    const home = { key: 'a:fedcba9876543210', label: 'h…@example.com' };
+
+    it('never mixes the limits of two accounts, whatever their reset times', () => {
+      const w5 = { usedPercentage: 80, resetsAt: now + 1 * 3_600_000 };
+      const h5 = { usedPercentage: 10, resetsAt: now + 4 * 3_600_000 };
+      store.record('win', payload({ fiveHour: w5 }), { ...noStory, account: work });
+      store.record('lin', payload({ fiveHour: h5 }), { ...noStory, account: home, wsl: true });
+      const u = store.summary();
+      expect(u.accounts.map((a) => [a.key, a.fiveHour])).toEqual(
+        expect.arrayContaining([
+          [work.key, w5],
+          [home.key, h5],
+        ]),
+      );
+      expect(u.sessionAccounts).toEqual({ win: work.key, lin: home.key });
+    });
+
+    it('reads limits from a WSL session alone, and keeps them across a restart', () => {
+      const r5 = { usedPercentage: 42, resetsAt: now + 2 * 3_600_000 };
+      store.record('lin', payload({ costUsd: 1, fiveHour: r5 }), { ...noStory, wsl: true, account: home });
+      store.flush();
+      const again = make().summary();
+      expect(again.accounts).toEqual([{ key: home.key, label: home.label, fiveHour: r5, sevenDay: null, readAt: now }]);
+      expect(again.today.wsl!.costUsd).toBeCloseTo(1);
+    });
+
+    it('keeps no limits for a session that cannot say its account, nor for a key of the wrong shape', () => {
+      store.record('s1', payload({ costUsd: 1, fiveHour: { usedPercentage: 5, resetsAt: now + 3_600_000 } }), anonymous);
+      store.record('s2', payload({ fiveHour: { usedPercentage: 9, resetsAt: now + 3_600_000 } }), { ...noStory, account: { key: '__proto__', label: 'x' } });
+      expect(store.summary().accounts).toEqual([]);
+      expect(store.summary().sessionAccounts).toEqual({});
+      // What it spent is counted all the same.
+      expect(store.summary().today.costUsd).toBeCloseTo(1);
+    });
+
+    it('keeps what a session spent when it goes on in a new process', () => {
+      store.record('s', payload({ costUsd: 2 }), noStory);
+      store.forgetSession('s', { keepSpent: true });
+      expect(store.spent('s')).toBeCloseTo(2);
+      store.record('s', payload({ costUsd: 0.5 }), noStory);
+      expect(store.spent('s')).toBeCloseTo(2.5);
+      store.forgetSession('s');
+      expect(store.spent('s')).toBeNull();
+    });
+
+    it('drops limits saved before accounts were kept: whose they were is not known', () => {
+      writeFileSync(file, JSON.stringify({ version: 2, days: {}, limits: { fiveHour: { usedPercentage: 50, resetsAt: now + 3_600_000 }, sevenDay: null, readAt: now } }));
+      expect(make().summary().accounts).toEqual([]);
+    });
+
+    it('forgets a session with its account', () => {
+      store.record('s1', payload({ fiveHour: { usedPercentage: 5, resetsAt: now + 3_600_000 } }), { ...noStory, account: work });
+      store.forgetSession('s1');
+      expect(store.summary().sessionAccounts).toEqual({});
+      expect(store.summary().accounts).toHaveLength(1);
+    });
+  });
+
+  describe('what a session spent', () => {
+    it('counts from where a continued conversation was, not its earlier runs', () => {
+      store.record('s', payload({ costUsd: 5 }), { ...noStory, resumed: true });
+      expect(store.spent('s')).toBe(0);
+      store.record('s', payload({ costUsd: 5.4 }), { ...noStory, resumed: true });
+      expect(store.spent('s')).toBeCloseTo(0.4);
+    });
+
+    it('is the running total for a new session, and nothing before its first report', () => {
+      expect(store.spent('n')).toBeNull();
+      store.record('n', payload({ costUsd: 1.5 }), noStory);
+      expect(store.spent('n')).toBeCloseTo(1.5);
+    });
+  });
+
+  it('stops guarding a stretch counted live once no transcript that old is read', () => {
+    store.record('s', payload({ costUsd: 1 }), { ...noStory, conversationId: 'c1' });
+    store.flush();
+    now += 32 * 86_400_000;
+    store.record('t', payload({ costUsd: 1 }), noStory);
+    store.flush();
+    expect(JSON.parse(readFileSync(file, 'utf8')).live).toEqual({});
+  });
+
+
   describe('on disk', () => {
     it('remembers amounts and limits across a restart', () => {
-      store.record('s1', payload({ costUsd: 2, fiveHour: { usedPercentage: 58, resetsAt: now + 3_600_000 } }), { storyId: 'a', storyName: 'Payroll' });
+      store.record('s1', payload({ costUsd: 2, fiveHour: { usedPercentage: 58, resetsAt: now + 3_600_000 } }), { ...noStory, storyId: 'a', storyName: 'Payroll' });
       store.flush();
       const again = make();
       expect(again.summary().today.costUsd).toBeCloseTo(2);
       expect(again.summary().today.byStory[0]!.label).toBe('Payroll');
-      expect(again.summary().limits.fiveHour).toEqual({ usedPercentage: 58, resetsAt: now + 3_600_000 });
+      expect(again.summary().accounts[0]!.fiveHour).toEqual({ usedPercentage: 58, resetsAt: now + 3_600_000 });
     });
 
     it('starts from nothing and keeps a corrupt file aside', () => {
@@ -462,4 +550,5 @@ describe('ActivityMeter', () => {
     m.forget('a');
     expect(m.rates()).toEqual({});
   });
+
 });

@@ -38,7 +38,7 @@ export function ConversationsView(): React.JSX.Element {
     try {
       requestPermissionOnce();
       const area = stories.find((s) => s.id === areaId);
-      const session = await api.createSession(area ? { resume: c.id, storyId: area.id } : { resume: c.id });
+      const session = await api.createSession({ resume: c.id, ...(c.wsl && { resumeWsl: c.wsl }), ...(area && { storyId: area.id }) });
       if (session.error) setError(session.error);
       else setView({ kind: 'single', id: session.id });
     } catch (e) {

@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { cleanupClaudeLaunch, parseHookBody, parseHookRequest, permissionCommand, plainYesMenu, prepareClaudeLaunch, withoutClaudeSessionMarkers } from '../../src/server/claude-launch.js';
+import { cleanupClaudeLaunch, parseHookBody, parseHookRequest, permissionCommand, plainYesMenu, prepareClaudeLaunch, withOwnArgs, withoutClaudeSessionMarkers } from '../../src/server/claude-launch.js';
 import { useTempHome } from '../helpers.js';
 
 const base = { sessionId: 'sess-1', port: 7717, hookToken: 'hook-token', hookScriptPath: 'C:\\pkg\\dist\\hook\\hook.js', statusScriptPath: 'C:\\pkg\\dist\\hook\\statusline.js', extraArgs: [] };
@@ -17,6 +17,21 @@ describe('prepareClaudeLaunch', () => {
   it('passes the chosen model after the session id, then any extra arguments', () => {
     const out = prepareClaudeLaunch({ ...base, model: 'opus', extraArgs: ['--verbose'] });
     expect(out.args).toEqual(['--settings', out.settingsPath, '--session-id', 'sess-1', '--model', 'opus', '--verbose']);
+  });
+
+  it('puts the server’s own arguments after the launcher’s, so that they win, when resuming too', () => {
+    const out = prepareClaudeLaunch({ ...base, model: null, extraArgs: ['--permission-mode', 'default'], claudeArgs: ['--permission-mode', 'plan'] });
+    expect(out.args).toEqual(['--settings', out.settingsPath, '--session-id', 'sess-1', '--permission-mode', 'default', '--permission-mode', 'plan']);
+    const resumed = prepareClaudeLaunch({ ...base, model: null, resumeId: 'conv-1', claudeArgs: ['--permission-mode', 'plan'] });
+    expect(resumed.args).toEqual(['--settings', resumed.settingsPath, '--resume', 'conv-1', '--permission-mode', 'plan']);
+  });
+
+  it('puts the server’s own arguments before a `--` of the launcher’s, past which come words of the prompt', () => {
+    const out = prepareClaudeLaunch({ ...base, model: null, extraArgs: ['--verbose', '--', 'fix it', '--', 'x'], claudeArgs: ['--permission-mode', 'plan'] });
+    expect(out.args).toEqual(['--settings', out.settingsPath, '--session-id', 'sess-1', '--verbose', '--permission-mode', 'plan', '--', 'fix it', '--', 'x']);
+    expect(withOwnArgs(['--', 'a'], ['--x'])).toEqual(['--x', '--', 'a']);
+    expect(withOwnArgs(['a'], ['--x'])).toEqual(['a', '--x']);
+    expect(withOwnArgs(['--', 'a'], [])).toEqual(['--', 'a']);
   });
 
   it('uses the given conversation id for --session-id', () => {

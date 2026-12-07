@@ -3,6 +3,7 @@ import { createServer, request, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { delimiter, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { hookPingProof } from '../../src/server/auth.js';
 import { loadConfig } from '../../src/server/config.js';
 import { ClosedStore } from '../../src/server/closed.js';
 import { createRequestHandler } from '../../src/server/http.js';
@@ -133,7 +134,7 @@ describe('http api: Claude Code in WSL', () => {
     wsl.learn('Ubuntu', `/home/u/.claude/projects/p/${ID}.jsonl`);
     const r = await call('GET', '/api/conversations');
     expect(r.status).toBe(200);
-    expect(r.json()).toEqual([{ id: ID, title: 'In Linux', cwd: '/home/u/p', updatedAt: 5, wsl: 'Ubuntu', openIn: null }]);
+    expect(r.json()).toEqual([{ id: ID, title: 'In Linux', cwd: '/home/u/p', updatedAt: 5, wsl: 'Ubuntu', wslConfigDir: '/home/u/.claude', openIn: null }]);
   });
 
   it('continues a conversation held in WSL that no list showed: a page left open across a restart', async () => {
@@ -149,6 +150,36 @@ describe('http api: Claude Code in WSL', () => {
     expect(missing.json().error).toMatch(/Conversation not found/);
     const again = await call('POST', '/api/sessions', { body: JSON.stringify({ resume: ID }) });
     expect(again.json().error).toBeTruthy();
+  });
+
+  describe('the hook ping a shim in WSL asks before its hooks use curl', () => {
+    const raw = (method: string, path: string, host = `127.0.0.1:${port}`): Promise<{ status: number; type: string; text: string }> =>
+      new Promise((resolve, reject) => {
+        const req = request({ host: '127.0.0.1', port, method, path, headers: { host } }, (res) => {
+          let text = '';
+          res.on('data', (d) => (text += d));
+          res.on('end', () => resolve({ status: res.statusCode ?? 0, type: String(res.headers['content-type']), text }));
+        });
+        req.on('error', reject);
+        req.end();
+      });
+    const PING = '0123456789abcdef0123456789abcdef';
+
+    it('answers, without any token, what only the holder of the hook token can', async () => {
+      const r = await raw('GET', `/api/hook-ping/${PING}`);
+      expect(r).toMatchObject({ status: 200, text: hookPingProof(HOOK_TOKEN, PING) });
+      expect(r.type).toMatch(/^text\/plain/);
+      expect(r.text).not.toContain(HOOK_TOKEN);
+      expect(r.text).not.toBe(hookPingProof(TOKEN, PING));
+      expect((await raw('GET', `/api/hook-ping/${'f'.repeat(32)}`)).text).not.toBe(r.text);
+    });
+
+    it('takes nothing but a ping of the expected shape, read, and from the expected host', async () => {
+      expect((await raw('POST', `/api/hook-ping/${PING}`)).status).toBe(405);
+      expect((await raw('GET', `/api/hook-ping/${PING}0`)).status).toBe(400);
+      expect((await raw('GET', '/api/hook-ping/ABCDEF0123456789ABCDEF0123456789')).status).toBe(400);
+      expect((await raw('GET', `/api/hook-ping/${PING}`, `evil.example:${port}`)).status).toBe(403);
+    });
   });
 
   describe('a session brought back after a restart', () => {

@@ -13,8 +13,13 @@ import { basename } from 'node:path';
 //   started by its path or through `exec`, which no function is run for, is led to the shim's
 //   function (see claudeByPath). Everything that needs quoting stays in that file, out of reach
 //   of the shells in between.
-// - The hooks run in Linux, where the server (listening on Windows' 127.0.0.1) cannot be
-//   reached. They run the Windows Node instead, through WSL's interop, which is on Windows.
+// - The hooks run in Linux, where the server (listening on Windows' 127.0.0.1) may not be
+//   reachable. They run the Windows Node instead, through WSL's interop, which is on Windows;
+//   where Linux shares Windows' loopback (mirrored networking), they talk to it with curl, which
+//   starts in a fraction of the time (see wslHookScript).
+// - A program the launcher's line runs (a script of the user's) is a process of its own, where
+//   the shim's function is not defined: it finds ShellYard's own `claude` first on PATH instead
+//   (see wslClaudeWrapper).
 // - Paths: WSL translates the Windows paths ShellYard hands over (WSLENV's /p flag), so the
 //   folder where Windows drives are mounted inside Linux need not be known.
 
@@ -23,16 +28,50 @@ export const WSL_VARIABLES: readonly string[] = [
   'SHELLYARD_SESSION_ID',
   'SHELLYARD_PORT',
   'SHELLYARD_HOOK_TOKEN',
-  'SHELLYARD_STATUS_FORWARD_ONLY',
   // Set by WSL in Linux: the hooks tell the server which distribution holds the transcript.
   'WSL_DISTRO_NAME',
   // Set by the shim in Linux, where only the shell can tell: 1 when a session brought back starts
   // a new conversation after all, 0 when the launcher itself continues one (`claude --continue`).
   'SHELLYARD_WSL_FRESH',
+  // Set by the shim as Claude Code starts: the folder holding its configuration (CLAUDE_CONFIG_DIR,
+  // else the home folder), which the status line names. A path in Linux, handed over as it is.
+  'SHELLYARD_CLAUDE_HOME',
+  // Set on the user's own status line as it runs, so that a copy of ShellYard's reached through it
+  // stops, the Windows Node included.
+  'SHELLYARD_STATUSLINE',
+  // What the shim asks the server, and the answer only the server holding the hook token gives
+  // (see wslHookScript): until it is heard, the hooks do not talk to the port from Linux.
+  'SHELLYARD_HOOK_PING',
+  'SHELLYARD_HOOK_PROOF',
   // Paths of Windows files: translated to their place in Linux, and back for the Windows Node.
   'SHELLYARD_WSL_SH/p',
+  'SHELLYARD_WSL_HOOK/p',
+  'SHELLYARD_WSL_STATUS/p',
+  'SHELLYARD_WSL_BIN/p',
   'SHELLYARD_CLAUDE_SETTINGS/p',
   'SHELLYARD_NODE/p',
+];
+
+/**
+ * A shell function printing the path of the program named $1 found on PATH past ShellYard's own
+ * `claude`, as the shell would find it; fails when there is none. That `claude` is in ShellYard's
+ * folder (SHELLYARD_WSL_BIN), in the copy of it the shim made in Linux (SHELLYARD_WSL_COPY), or,
+ * in ShellYard's `claude` itself, wherever that one was started from (shellyard_self). Walked by
+ * hand: zsh does not split $PATH into words.
+ */
+const REAL_FUNCTION = [
+  'shellyard_real() {',
+  '  shellyard_path_rest=$PATH:',
+  '  while [ -n "$shellyard_path_rest" ]; do',
+  '    shellyard_path_dir=${shellyard_path_rest%%:*}',
+  '    shellyard_path_rest=${shellyard_path_rest#*:}',
+  '    for shellyard_path_own in "${SHELLYARD_WSL_BIN:-}" "${SHELLYARD_WSL_COPY:-}" "${shellyard_self:-}"; do',
+  '      if [ -n "$shellyard_path_own" ] && [ "$shellyard_path_dir" = "$shellyard_path_own" ]; then continue 2; fi',
+  '    done',
+  '    if [ -f "${shellyard_path_dir:-.}/$1" ] && [ -x "${shellyard_path_dir:-.}/$1" ]; then printf "%s\\n" "${shellyard_path_dir:-.}/$1"; return 0; fi',
+  '  done',
+  '  return 1',
+  '}',
 ];
 
 /** wsl.exe options that take a value: what follows them is not the command run inside. */
@@ -204,6 +243,24 @@ export function wslClaudeArgs(args: string[]): { args: string[] } | { error: str
   };
 }
 
+/** The folder Claude Code keeps its configuration in when nothing says otherwise, as it usually is. */
+const DEFAULT_CONFIG_DIR = /^(\/home\/[^/]+|\/root)\/\.claude$/;
+
+/**
+ * The wsl.exe arguments that continue a conversation held in WSL in its folder (Claude Code is
+ * then told which one by the shim). One kept in a configuration folder other than ~/.claude
+ * (a CLAUDE_CONFIG_DIR of the user's) is continued with that folder named: the shell checks
+ * that it is not the home's own, which only Linux can tell, so the variable is set only when it
+ * means something. A command line of the form wslClaudeArgs reads, so that a session brought
+ * back after a restart starts the same way.
+ */
+export function wslResumeArgs(distro: string, cwd: string, configDir?: string): string[] {
+  const base = ['-d', distro, '--cd', cwd];
+  if (!configDir || DEFAULT_CONFIG_DIR.test(configDir)) return base;
+  const q = shellQuote(configDir);
+  return [...base, '--exec', 'sh', '-lc', `[ ${q} = "$HOME/.claude" ] || export CLAUDE_CONFIG_DIR=${q}; claude`];
+}
+
 /** WSLENV with the names added, keeping what was there (and the flags given to it). */
 export function mergeWslenv(existing: string | undefined, names: readonly string[]): string {
   const parts = (existing ?? '').split(':').filter(Boolean);
@@ -224,6 +281,11 @@ export interface WslShimInput {
   /** Continue that conversation: always, if it exists, or never (a new one under that id). */
   resume: 'always' | 'if-present' | 'never';
   model: string | null;
+  /**
+   * Arguments of ShellYard's own for the first start only, after the launcher's (a schedule's
+   * `--permission-mode`): the last of an option given twice is the one Claude Code keeps.
+   */
+  extra?: string[];
 }
 
 /**
@@ -234,10 +296,46 @@ export interface WslShimInput {
  * continue a conversation says so through the status line (SHELLYARD_WSL_FRESH=0): its first
  * figures are the totals of earlier runs, which are not to be counted again. That is said for
  * that one run: a `claude` after it (`claude --continue || claude`) starts a conversation of its own.
+ * Brought back after a restart, a launcher continuing a conversation itself (`claude --continue`)
+ * is given the one the session held instead, if Linux still has it: the newest in the folder may
+ * be another session's.
  */
 export function wslShimScript(i: WslShimInput): string {
   const id = shellQuote(i.conversationId);
   const transcript = `"\${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/*/${id}.jsonl`;
+  const extra = (i.extra ?? []).map((a) => ` ${shellQuote(a)}`).join('');
+  // What starts Claude Code with ShellYard's own arguments, when there are any (see shellyard_extra).
+  const runFirst = extra ? 'shellyard_extra' : 'shellyard_run';
+  // The launcher's own choice of conversation taken out, word by word (no arrays in sh): -r and
+  // --resume take the next word too, unless it is an option (Claude Code's value is optional).
+  const told =
+    i.resume === 'if-present'
+      ? [
+          `    if (ls ${transcript}) >/dev/null 2>&1; then`,
+          '      shellyard_left=$#',
+          '      shellyard_skip=',
+          '      shellyard_past=',
+          '      while [ "$shellyard_left" -gt 0 ]; do',
+          '        shellyard_arg=$1',
+          '        shift',
+          '        shellyard_left=$((shellyard_left - 1))',
+          // Past `--`, the prompt is kept as it is.
+          '        if [ -n "$shellyard_past" ]; then set -- "$@" "$shellyard_arg"; continue; fi',
+          '        if [ "$shellyard_arg" = -- ]; then shellyard_past=1; set -- "$@" --; continue; fi',
+          '        if [ -n "$shellyard_skip" ]; then',
+          '          shellyard_skip=',
+          '          case "$shellyard_arg" in -*) ;; *) continue ;; esac',
+          '        fi',
+          '        case "$shellyard_arg" in',
+          '          -c|--continue|--resume=*|--fork-session) ;;',
+          '          -r|--resume) shellyard_skip=1 ;;',
+          '          *) set -- "$@" "$shellyard_arg" ;;',
+          '        esac',
+          '      done',
+          `      set -- --resume ${id} "$@"`,
+          '    fi',
+        ]
+      : [];
   const conversation =
     i.resume === 'always'
       ? `set -- --resume ${id} "$@"`
@@ -255,23 +353,120 @@ export function wslShimScript(i: WslShimInput): string {
     '# place of the name below, and the function would not be defined at all.',
     'shellyard_alias=$(alias claude 2>/dev/null) || shellyard_alias=',
     'unalias claude 2>/dev/null || :',
+    // ShellYard's own `claude` (see wslClaudeWrapper) first on PATH, once: what the launcher's
+    // line runs finds it there, a script of the user's included. Not from ShellYard's folder
+    // itself, which is on a Windows drive: the shell looks there first for every command it runs
+    // that is not a builtin, and each look into a Windows drive takes a millisecond or more. So
+    // the program is copied once into a folder of Linux's own that only the user can write: the
+    // user's runtime folder (in memory) when there is one of theirs, else a new folder made by
+    // mktemp under /tmp (which never removes it: one small file per session started, until
+    // Linux empties /tmp). Where the copy cannot be made, ShellYard's folder goes on PATH as it
+    // is. Read again in the same shell or a child of it (ShellYard's `claude` reads it too), the
+    // file finds one of the two on PATH already and adds nothing.
+    'if [ -n "${SHELLYARD_WSL_BIN:-}" ]; then',
+    '  case ":$PATH:" in',
+    '    *":$SHELLYARD_WSL_BIN:"*) ;;',
+    // A copy gone since (its folder emptied under a long session) leaves ShellYard's folder to it.
+    '    *":${SHELLYARD_WSL_COPY:-$SHELLYARD_WSL_BIN}:"*) [ -x "$SHELLYARD_WSL_COPY/claude" ] || { PATH="$SHELLYARD_WSL_BIN:$PATH"; export PATH; } ;;',
+    '    *)',
+    '      shellyard_copy=',
+    '      if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "$XDG_RUNTIME_DIR" ] && [ -O "$XDG_RUNTIME_DIR" ] && [ -w "$XDG_RUNTIME_DIR" ]; then',
+    '        shellyard_copy=$(mktemp -d "${XDG_RUNTIME_DIR%/}/shellyard.XXXXXX" 2>/dev/null) || shellyard_copy=',
+    '      fi',
+    '      if [ -z "$shellyard_copy" ]; then shellyard_copy=$(mktemp -d "${TMPDIR:-/tmp}/shellyard.XXXXXX" 2>/dev/null) || shellyard_copy=; fi',
+    '      if [ -n "$shellyard_copy" ] && cp "$SHELLYARD_WSL_BIN/claude" "$shellyard_copy/claude" 2>/dev/null && chmod 700 "$shellyard_copy/claude" 2>/dev/null; then',
+    '        SHELLYARD_WSL_COPY=$shellyard_copy',
+    '        export SHELLYARD_WSL_COPY',
+    '        PATH="$shellyard_copy:$PATH"',
+    '      else',
+    '        if [ -n "$shellyard_copy" ]; then rm -rf "$shellyard_copy"; fi',
+    '        unset SHELLYARD_WSL_COPY',
+    '        PATH="$SHELLYARD_WSL_BIN:$PATH"',
+    '      fi',
+    '      export PATH',
+    '      unset shellyard_copy ;;',
+    '  esac',
+    'fi',
+    ...REAL_FUNCTION,
+    // Whether the server answers on Linux's own loopback (mirrored networking): asked once, and
+    // believed only from the server holding the hook token, whose answer the shim was handed.
+    // The token itself is never sent to find out (see wslHookScript). A loopback of Linux's own
+    // refuses at once; the short limit is for one that drops what it is sent.
+    'shellyard_ping() {',
+    '  [ -z "${SHELLYARD_LINUX_FWD:-}" ] && [ -n "${SHELLYARD_HOOK_PROOF:-}" ] && command -v curl >/dev/null 2>&1 || return 0',
+    `  shellyard_heard=$(curl -q -s --noproxy '*' --connect-timeout 0.3 --max-time 1 "http://127.0.0.1:$SHELLYARD_PORT/api/hook-ping/$SHELLYARD_HOOK_PING" 2>/dev/null) || shellyard_heard=`,
+    '  if [ "$shellyard_heard" = "$SHELLYARD_HOOK_PROOF" ]; then SHELLYARD_LINUX_FWD=1; export SHELLYARD_LINUX_FWD; fi',
+    '  unset shellyard_heard',
+    '}',
     // The one place Claude Code is started from. "exec claude" in the launcher's line reaches it
     // with SHELLYARD_EXEC set (see shellyard_at): exec runs no function, so it is done here.
+    // A program named without a folder is looked for past ShellYard's own `claude`, which would
+    // add the settings a second time. What starts here is marked (SHELLYARD_IN_CLAUDE), so that a
+    // program of the user's named claude that starts the real one through PATH passes through
+    // ShellYard's untouched. The folder of Claude Code's configuration is said for the status
+    // line (SHELLYARD_CLAUDE_HOME): the account it uses is read from there.
     'shellyard_run() {',
-    '  if [ -n "${SHELLYARD_EXEC:-}" ]; then unset -f claude "${SHELLYARD_CLAUDE_BIN:-claude}" 2>/dev/null || :; exec "${SHELLYARD_CLAUDE_BIN:-claude}" --settings "$SHELLYARD_CLAUDE_SETTINGS" "$@"; fi',
-    '  command "${SHELLYARD_CLAUDE_BIN:-claude}" --settings "$SHELLYARD_CLAUDE_SETTINGS" "$@"',
+    '  shellyard_prog=${SHELLYARD_CLAUDE_BIN:-claude}',
+    '  case "$shellyard_prog" in',
+    '    */*) ;;',
+    '    *) if [ -n "${SHELLYARD_WSL_BIN:-}" ]; then shellyard_prog=$(shellyard_real "$shellyard_prog") || shellyard_prog=${SHELLYARD_CLAUDE_BIN:-claude}; fi ;;',
+    '  esac',
+    '  shellyard_ping',
+    '  export SHELLYARD_CLAUDE_HOME="${CLAUDE_CONFIG_DIR:-$HOME}"',
+    '  if [ -n "${SHELLYARD_EXEC:-}" ]; then unset -f claude "$shellyard_prog" 2>/dev/null || :; exec env SHELLYARD_IN_CLAUDE=1 "$shellyard_prog" --settings "$SHELLYARD_CLAUDE_SETTINGS" "$@"; fi',
+    '  command env SHELLYARD_IN_CLAUDE=1 "$shellyard_prog" --settings "$SHELLYARD_CLAUDE_SETTINGS" "$@"',
     '}',
-    'shellyard_claude() {',
-    '  if [ -n "${SHELLYARD_CLAUDE_STARTED:-}" ]; then shellyard_run "$@"; return; fi',
+    // The first start of Claude Code in the session takes its conversation. Kept in the shell,
+    // and in ShellYard's folder where there is one, shared with the `claude` on PATH: a program
+    // the launcher's line runs may start it too.
+    'shellyard_first() {',
+    '  [ -z "${SHELLYARD_CLAUDE_STARTED:-}" ] || return 1',
     '  SHELLYARD_CLAUDE_STARTED=1',
+    '  if [ -n "${SHELLYARD_WSL_BIN:-}" ] && [ -d "$SHELLYARD_WSL_BIN" ]; then mkdir "$SHELLYARD_WSL_BIN/started" 2>/dev/null || return 1; fi',
+    '}',
+    // ShellYard's own arguments (extra) go to the first start only: a later claude in the shell
+    // is the user's own. They go after the launcher's options, so that they win, but before a
+    // `--` of the launcher's: what follows it is the prompt, where they would be read as words of
+    // it. The arguments are taken round one by one (no arrays in sh), each kept as one word.
+    ...(extra
+      ? [
+          'shellyard_extra() {',
+          '  shellyard_extra_left=$#',
+          '  shellyard_extra_put=',
+          '  while [ "$shellyard_extra_left" -gt 0 ]; do',
+          '    shellyard_arg=$1',
+          '    shift',
+          '    shellyard_extra_left=$((shellyard_extra_left - 1))',
+          '    if [ -z "$shellyard_extra_put" ] && [ "$shellyard_arg" = -- ]; then',
+          '      shellyard_extra_put=1',
+          `      set -- "$@"${extra} --`,
+          '    else',
+          '      set -- "$@" "$shellyard_arg"',
+          '    fi',
+          '  done',
+          `  if [ -z "$shellyard_extra_put" ]; then set -- "$@"${extra}; fi`,
+          '  unset shellyard_extra_left shellyard_extra_put',
+          '  shellyard_run "$@"',
+          '}',
+        ]
+      : []),
+    'shellyard_claude() {',
+    '  if ! shellyard_first; then shellyard_run "$@"; return; fi',
+    '  shellyard_told=',
     '  for shellyard_arg in "$@"; do',
     '    case "$shellyard_arg" in',
-    '      -c|--continue|-r|--resume|--resume=*|--fork-session) export SHELLYARD_WSL_FRESH=0; shellyard_run "$@"; set -- "$?"; unset SHELLYARD_WSL_FRESH; return "$1" ;;',
-    '      --session-id|--session-id=*) shellyard_run "$@"; return ;;',
+    // Past `--` come words of the prompt, not options.
+    '      --) break ;;',
+    '      -c|--continue|-r|--resume|--resume=*|--fork-session) shellyard_told=1; break ;;',
+    `      --session-id|--session-id=*) ${runFirst} "$@"; return ;;`,
     '    esac',
     '  done',
+    '  if [ -n "$shellyard_told" ]; then',
+    ...told,
+    `    export SHELLYARD_WSL_FRESH=0; ${runFirst} "$@"; set -- "$?"; unset SHELLYARD_WSL_FRESH shellyard_told; return "$1"`,
+    '  fi',
     `  ${conversation}`,
-    `  shellyard_run${model} "$@"`,
+    `  ${runFirst}${model} "$@"`,
     '}',
     // The name the user types. The launcher's line is led to the name above where it starts the
     // program by its path or through exec: no alias of the user's applies to those.
@@ -330,6 +525,102 @@ export function wslShimScript(i: WslShimInput): string {
     `  [ "$shellyard_alias" = claude ] || alias claude="$shellyard_alias"`,
     'fi',
     'unset shellyard_alias shellyard_word shellyard_bin shellyard_lead shellyard_rest',
+    '',
+  ].join('\n');
+}
+
+/**
+ * ShellYard's own `claude`, first on PATH in the session (in SHELLYARD_WSL_BIN, a folder of the
+ * server's, removed with the session): a program the launcher's line runs, which knows nothing
+ * of the shim's function, starts Claude Code through it the same way, the first start taking the
+ * conversation. Claude Code's own children (CLAUDECODE), and a claude started by the shim itself
+ * or by a program of the user's that it started (SHELLYARD_IN_CLAUDE), get the program as it
+ * is. Where the folder cannot hold a program (a Windows drive mounted without it), PATH goes on
+ * to the real one, as before.
+ */
+export function wslClaudeWrapper(): string {
+  return [
+    '#!/bin/sh',
+    '# Written by ShellYard for one session, and removed with it: see the shim ($SHELLYARD_WSL_SH).',
+    // The folder this was started from, as PATH named it: never the one to run. That may be
+    // ShellYard's folder or the shim's copy of it in Linux; nothing else is looked for beside it
+    // (the first start is marked in ShellYard's folder, SHELLYARD_WSL_BIN, wherever this runs).
+    'shellyard_self=${0%/*}',
+    ...REAL_FUNCTION,
+    'if [ -z "${CLAUDECODE:-}${SHELLYARD_IN_CLAUDE:-}" ] && [ -r "${SHELLYARD_WSL_SH:-}" ] && [ -n "${SHELLYARD_CLAUDE_SETTINGS:-}" ]; then',
+    '  . "$SHELLYARD_WSL_SH"',
+    '  if SHELLYARD_CLAUDE_BIN=$(shellyard_real claude); then',
+    '    SHELLYARD_EXEC=1',
+    '    shellyard_claude "$@"',
+    '  fi',
+    'elif shellyard_prog=$(shellyard_real claude); then',
+    '  exec "$shellyard_prog" "$@"',
+    'fi',
+    'echo "claude: not found" >&2',
+    'exit 127',
+    '',
+  ].join('\n');
+}
+
+export interface WslHookInput {
+  /** The Windows path of hook.js, run by the Windows Node when curl cannot be used. */
+  hookScript: string;
+  /** Where the server takes the session's hook events. */
+  url: string;
+}
+
+/**
+ * Run by Claude Code in Linux for each hook event whose answer it does not read (all but
+ * PermissionRequest, whose decision hook.js prints). Where the shim heard the server on Linux's
+ * own loopback (SHELLYARD_LINUX_FWD), the event goes with curl, as hook.js would send it:
+ * starting the Windows Node through interop takes a tenth of a second or more, for every event.
+ * The token goes in through a here-document, not on the command line, where any user of Linux
+ * could read it; curl reads no configuration of the user's (-q) and goes through no proxy.
+ * Exit 0 whatever happens, as hook.js does: a failed report is not Claude Code's problem.
+ */
+export function wslHookScript(i: WslHookInput): string {
+  return [
+    '# Written by ShellYard for one session, and removed with it.',
+    'if [ -n "${SHELLYARD_LINUX_FWD:-}" ] && command -v curl >/dev/null 2>&1; then',
+    `  curl -q -s -o /dev/null --noproxy '*' --max-time 2 -K /dev/fd/3 -H 'content-type: application/json' -H "x-shellyard-wsl-distro: \${WSL_DISTRO_NAME:-}" --data-binary @- ${shellQuote(i.url)} 3<<SHELLYARD_END >/dev/null 2>&1`,
+    'header = "x-shellyard-hook-token: ${SHELLYARD_HOOK_TOKEN:-}"',
+    'SHELLYARD_END',
+    '  exit 0',
+    'fi',
+    `exec "$SHELLYARD_NODE" ${shellQuote(i.hookScript)}`,
+    '',
+  ].join('\n');
+}
+
+/**
+ * Run by Claude Code in Linux as the status line. statusline.js, run by the Windows Node, forwards
+ * the payload and answers with the status-line command of the user's Claude settings in Linux,
+ * which it is handed in front of the payload (a NUL between: neither JSON can hold one). That
+ * command is run here, in Linux, as Claude Code would: by /bin/sh, the payload on its
+ * input, marked so that a copy of this reached through it stops, given up on after 3 seconds,
+ * and its output printed only when it succeeds. The payload is kept in a variable: JSON holds no
+ * NUL, and the trailing newlines a variable loses mean nothing to it.
+ */
+export function wslStatusScript(statusScript: string): string {
+  return [
+    '# Written by ShellYard for one session, and removed with it.',
+    '[ -z "${SHELLYARD_STATUSLINE:-}" ] || exit 0',
+    'shellyard_input=$(cat)',
+    `shellyard_cmd=$({ cat "\${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" 2>/dev/null; printf '\\0'; printf '%s' "$shellyard_input"; } | "$SHELLYARD_NODE" ${shellQuote(statusScript)} --wsl 2>/dev/null)`,
+    '[ -n "$shellyard_cmd" ] || exit 0',
+    'SHELLYARD_STATUSLINE=1',
+    'export SHELLYARD_STATUSLINE',
+    // timeout ends the whole group the command started, not only its shell.
+    'shellyard_line() {',
+    '  if command -v timeout >/dev/null 2>&1; then timeout 3 "$@"; else "$@"; fi',
+    '}',
+    // Through /bin/sh, as Claude Code itself runs a status line in Linux (a command run with a
+    // shell, which is /bin/sh there): the command the user wrote works there already. Not the
+    // login shell ($SHELL), which may not be a POSIX shell at all (fish, nushell, tcsh), and not
+    // bash, which would change what works under dash, Ubuntu's /bin/sh: its echo, for one, turns
+    // "\\033[32m" into a colour where bash prints it as written.
+    `if shellyard_out=$(printf '%s' "$shellyard_input" | shellyard_line /bin/sh -c "$shellyard_cmd" 2>/dev/null); then printf '%s' "$shellyard_out"; fi`,
+    'exit 0',
     '',
   ].join('\n');
 }

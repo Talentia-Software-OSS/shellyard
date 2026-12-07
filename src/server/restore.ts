@@ -22,6 +22,11 @@ export interface RestoreEntry {
   model: string | null;
   /** For a Claude session, the conversation it was holding. */
   conversationId: string | null;
+  /**
+   * Arguments for Claude Code the server gave it (a schedule's permission mode), apart from the
+   * launcher's own; absent when there were none.
+   */
+  claudeArgs?: string[];
   /** The terminal background it had; absent in lists saved before backgrounds existed. */
   background?: TerminalBackground | null;
   /** The font it had; absent in lists saved before fonts could be chosen. */
@@ -50,6 +55,7 @@ function toEntry(v: unknown): RestoreEntry | null {
     storyId: str(o.storyId),
     model: str(o.model),
     conversationId: str(o.conversationId),
+    ...(Array.isArray(o.claudeArgs) && o.claudeArgs.length > 0 ? { claudeArgs: o.claudeArgs.filter((a): a is string => typeof a === 'string') } : {}),
     background: normalizeBackground(o.background),
     font: normalizeFont(o.font),
   };
@@ -87,7 +93,10 @@ export function reopenEntry(manager: SessionManager, e: RestoreEntry, findConver
   const inWsl = e.kind === 'claude' && isWslCommand(e.command);
   const resume = !inWsl && e.kind === 'claude' && e.conversationId && findConversation(e.conversationId) ? e.conversationId : undefined;
   const known = manager.profiles().some((p) => p.id === e.profileId);
-  const options = inWsl && e.conversationId ? { continueConversation: e.conversationId } : {};
+  const options = {
+    ...(inWsl && e.conversationId ? { continueConversation: e.conversationId } : {}),
+    ...(e.kind === 'claude' && e.claudeArgs?.length ? { claudeArgs: e.claudeArgs } : {}),
+  };
   return manager.create({
     kind: e.kind,
     // A profile deleted in the meantime is not a reason to lose the session.

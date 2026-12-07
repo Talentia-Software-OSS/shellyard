@@ -81,6 +81,10 @@ describe('WslConversations', () => {
       s.learn('bad name', `/home/u/.claude/projects/a/${ID_A}.jsonl`);
       s.learn('', `/home/u/.claude/projects/a/${ID_A}.jsonl`);
       s.learn('x'.repeat(65), `/home/u/.claude/projects/a/${ID_A}.jsonl`);
+      // Made of dots, or starting with one: \\wsl$\.. is not a distribution.
+      s.learn('..', `/home/u/.claude/projects/a/${ID_A}.jsonl`);
+      s.learn('.', `/home/u/.claude/projects/a/${ID_A}.jsonl`);
+      s.learn('.hidden', `/home/u/.claude/projects/a/${ID_A}.jsonl`);
       s.learn('Ubuntu', `C:\\Users\\u\\.claude\\projects\\a\\${ID_A}.jsonl`);
       s.learn('Ubuntu', 'relative/projects/a/x.jsonl');
       expect(existsSync(file())).toBe(false);
@@ -98,6 +102,7 @@ describe('WslConversations', () => {
           known: [
             { distro: 'Ubuntu', dir: '/home/u/.claude/projects' },
             { distro: '..\\x', dir: '/home/u/.claude/projects' },
+            { distro: '..', dir: '/home/u/.claude/projects' },
             { distro: 'Ubuntu', dir: 'C:\\x\\projects' },
             { distro: 'Ubuntu', dir: '/home/u/.claude' },
             { distro: 7, dir: '/home/u/.claude/projects' },
@@ -131,9 +136,19 @@ describe('WslConversations', () => {
       t.s.learn('Debian', `/home/d/.claude/projects/p/${ID_B}.jsonl`);
 
       const listed = await t.s.list();
-      expect(listed).toEqual([{ ...conversation(ID_A, '/home/u/app', 5), wsl: 'Ubuntu' }]);
+      expect(listed).toEqual([{ ...conversation(ID_A, '/home/u/app', 5), wsl: 'Ubuntu', wslConfigDir: '/home/u/.claude' }]);
       // A stopped distribution is not touched: reading it would start it.
       expect(t.asked).toEqual([ubuntu]);
+    });
+
+    it('says which configuration folder holds each conversation, a CLAUDE_CONFIG_DIR of the user’s included', async () => {
+      const work = uncPath('Ubuntu', '/home/u/.claude-work/projects');
+      const t = store({ running: ['Ubuntu'], folders: { [work]: [conversation(ID_A, '/home/u/app')] } });
+      t.s.learn('Ubuntu', `/home/u/.claude-work/projects/p/${ID_A}.jsonl`);
+      expect(await t.s.list()).toMatchObject([{ id: ID_A, wsl: 'Ubuntu', wslConfigDir: '/home/u/.claude-work' }]);
+      // Found by locate (nothing listed it) the same way.
+      const s = new WslConversations({ file: file(), now: new FakeClock().now, running: async () => ['Ubuntu'], find: (id, dir) => (dir === work ? conversation(id, '/home/u/app') : null) });
+      expect(await s.locate(ID_B)).toMatchObject({ id: ID_B, wsl: 'Ubuntu', wslConfigDir: '/home/u/.claude-work' });
     });
 
     it('asks which distributions run at most every ten seconds', async () => {
@@ -162,14 +177,18 @@ describe('WslConversations', () => {
       t.s.learn('Ubuntu', `/home/u/.claude/projects/p/${ID_B}.jsonl`);
       // Reading nothing, find does not know it; locate reads the folders, and find knows it after.
       expect(t.s.find(ID_B)).toBeNull();
-      expect(await t.s.locate(ID_B.toUpperCase())).toMatchObject({ id: ID_B, cwd: '/home/u/app', wsl: 'Ubuntu' });
+      // Nothing runs and no distribution is named: none is started, so it is not found.
+      expect(await t.s.locate(ID_B)).toBeNull();
+      // Named by the page that listed it: that one distribution is read, started if need be.
+      expect(await t.s.locate(ID_B.toUpperCase(), 'ubuntu')).toMatchObject({ id: ID_B, cwd: '/home/u/app', wsl: 'Ubuntu' });
       expect(t.s.find(ID_B)).toMatchObject({ id: ID_B, wsl: 'Ubuntu' });
       expect(await t.s.locate(ID_A)).toBeNull();
     });
 
-    it('locates in the running distributions first, and starts a stopped one only when they do not hold it', async () => {
+    it('starts only the distribution named, and never another stopped one', async () => {
       const ubuntu = uncPath('Ubuntu', '/home/u/.claude/projects');
       const debian = uncPath('Debian', '/home/d/.claude/projects');
+      const arch = uncPath('Arch', '/home/a/.claude/projects');
       const looked: string[] = [];
       const s = new WslConversations({
         file: file(),
@@ -182,13 +201,31 @@ describe('WslConversations', () => {
       });
       s.learn('Ubuntu', `/home/u/.claude/projects/p/${ID_A}.jsonl`);
       s.learn('Debian', `/home/d/.claude/projects/p/${ID_B}.jsonl`);
+      s.learn('Arch', `/home/a/.claude/projects/p/${ID_A}.jsonl`);
+      // No name: the running ones only.
       expect(await s.locate(ID_B)).toMatchObject({ wsl: 'Debian' });
       expect(looked).toEqual([debian]);
       // Found once, it is not looked for again.
       await s.locate(ID_B);
       expect(looked).toEqual([debian]);
-      expect(await s.locate(ID_A)).toMatchObject({ wsl: 'Ubuntu' });
-      expect(looked).toEqual([debian, debian, ubuntu]);
+      // Named, stopped: that one first; the stopped Arch is never read.
+      expect(await s.locate(ID_A, 'Ubuntu')).toMatchObject({ wsl: 'Ubuntu' });
+      expect(looked).toEqual([debian, ubuntu]);
+    });
+
+    it('reads the running ones only, for a conversation gone or a distribution never learned', async () => {
+      const ubuntu = uncPath('Ubuntu', '/home/u/.claude/projects');
+      const debian = uncPath('Debian', '/home/d/.claude/projects');
+      const looked: string[] = [];
+      const s = new WslConversations({ file: file(), now: new FakeClock().now, running: async () => ['Debian'], find: (_id, dir) => (looked.push(dir), null) });
+      s.learn('Ubuntu', `/home/u/.claude/projects/p/${ID_A}.jsonl`);
+      s.learn('Debian', `/home/d/.claude/projects/p/${ID_B}.jsonl`);
+      expect(await s.locate(ID_A, 'Ubuntu')).toBeNull();
+      expect(looked).toEqual([ubuntu, debian]);
+      looked.length = 0;
+      expect(await s.locate(ID_A, 'Gone')).toBeNull();
+      expect(await s.locate(ID_A, '..\evil')).toBeNull();
+      expect(looked).toEqual([debian, debian]);
     });
 
     it('reads the folders once for one conversation asked after twice at a time, and not at all for what is no id', async () => {

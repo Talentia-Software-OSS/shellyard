@@ -384,7 +384,12 @@ Claude Code can also run inside WSL and be followed like the Windows one (state,
 notifications, model, usage, conversations). Make a launcher whose command is `wsl` and whose type
 is **Claude Code**, for example `wsl -d Ubuntu-22.04 --cd /home/me/project -- bash -lic claude`.
 The shell in Linux first reads a small file of ShellYard's own, where `claude` gets ShellYard's
-settings; the hooks then run the Windows Node through WSL interop, so they reach the server.
+settings. The hooks reach the server straight from Linux with `curl` when Linux can reach
+Windows' `127.0.0.1` (WSL 1, or WSL 2 with mirrored networking): about 20 ms a hook. Otherwise,
+or without `curl`, they run the Windows Node through WSL interop, about 100–300 ms a hook. Before
+any hook sends ShellYard's token from Linux, the server proves it is the one listening, so a
+program of Linux's own on that port never gets the token, and the token never appears on a
+command line there.
 
 - WSL interop must be on (it is by default).
 - The command run inside must be `claude` itself, a POSIX shell given a `-c` string (`bash`, `sh`,
@@ -392,12 +397,16 @@ settings; the hooks then run the Windows Node through WSL interop, so they reach
   refused with a message.
 - In that `-c` string Claude Code may be started as `claude`, by its path (`~/.local/bin/claude`,
   quoted or not), or through `exec`, `command` or `env X=1`, and a `claude` alias of your shell
-  profile keeps working. Started from a script of yours that the string runs, Claude Code runs
-  but is not followed: Claude Code takes ShellYard's settings from its command line only.
-- Your own Linux Claude Code status line is not shown in these sessions.
+  profile keeps working. A script of yours that the string runs, and that starts `claude` by
+  that name, is followed too: a small `claude` of ShellYard's comes first on its `PATH`. One
+  that starts Claude Code by its full path is not.
+- Your own Linux Claude Code status line (from `~/.claude/settings.json` in Linux) is shown, as
+  on Windows.
 - Claude's question about trusting the folder appears as usual.
 - Conversations held in WSL are listed in **Conversations**, and resumed in their distribution,
-  only while that distribution is running.
+  only while that distribution is running. Resuming one that is not listed any more looks only in
+  the distribution it was listed in (started if need be) and in the running ones; no other
+  stopped distribution is started.
 
 A WSL launcher saved as a shell that runs `claude` says so in its dialog, with a **Make it a Claude
 Code launcher** button. Claude Code started by hand in a plain WSL shell runs, but ShellYard does
@@ -486,9 +495,12 @@ If terminal text looks small or soft, check the browser's zoom first (Ctrl+0 put
 
 ### Usage
 
-The header shows how much of your Claude plan limits is used: the 5-hour limit and the weekly
-limit, as two small dials and a row of lights that fills up and turns red near the end. The
-Usage view shows the same on large dials, with the time left before each limit resets, and
+The header shows how much of your Claude plan limits is used, named as Claude Code's `/usage`
+names them: the **current session** (the 5-hour window), with the time it resets beside it, and
+the **current week**, as small dials and a row of lights that fills up and turns red near the end.
+Which of the two the header shows (both, session or week) is a choice under **Settings → Top bar
+limits**. The Usage view shows the same on large dials, with the time of day each limit resets and
+the time left until then, and
 what the sessions started from ShellYard have cost: today, over 7 days and over 30 days, by model and
 by story.
 
@@ -503,6 +515,15 @@ What these figures are, and are not:
   model in the middle of a turn is attributed approximately.
 - The cost is Claude Code's own estimate of what the tokens would cost at API prices. On a
   subscription you are not billed that amount; it is a measure of how much you used.
+- Limits belong to a Claude account, and they are kept per account: Claude Code on Windows and
+  inside WSL can be logged in to different accounts, and so can a launcher that sets
+  `CLAUDE_CONFIG_DIR`. ShellYard reads which account a session uses from Claude Code's own config
+  (`.claude.json`, in Linux for a WSL session) and never mixes two accounts' readings. With more
+  than one, the Usage view has a row of dials per account, under the organisation's name or the
+  email shortened (`j…@example.com`); the header shows the account of the session you are looking
+  at, else the one read last. Only an opaque key and that name are stored. A session whose config
+  names no account (an API key) has its limits kept under its config folder.
+- A WSL terminal alone is enough: its sessions report limits and costs like Windows ones.
 - The limit dials update only while a Claude Code session started here is active. The header
   and the Usage view say how old the reading is, and shows "no data" instead of a number when it has none or when
   the limit has reset since the last reading. Accounts without plan limits (API keys) show
@@ -604,7 +625,8 @@ Known limits:
   click opens the menu); on macOS and Linux it opens a menu with Copy and Paste (in the desktop app
   Cut, Copy, Paste and Select all, as in its text fields). While the program in the terminal
   takes the mouse itself (vim with `mouse=a`, tmux with the mouse on), the right-click is that
-  program's and no menu opens; Shift+right-click opens the menu. Ctrl+Shift+F (Cmd+F on a Mac) opens
+  program's and no menu opens; Shift+right-click opens the menu, and the program does not get that
+  click (on a Mac too). Ctrl+Shift+F (Cmd+F on a Mac) opens
   the search instead of reaching the program.
 
 ## Where things are kept
@@ -625,7 +647,7 @@ Everything is in `~/.shellyard/`:
 | `flow.json` | Time blocked on you and answer times, per day, for two weeks |
 | `usage.json` | Usage history: cost and tokens per day, model and story (90 days), and how far each of Claude Code's conversation files has been read |
 | `open.html` | The private page `shellyard` opens in your browser (readable by you only) |
-| `run/` | Per-session settings files (and, for Claude Code in WSL, the file its shell reads), removed when a session ends |
+| `run/` | Per-session settings files (and, for Claude Code in WSL, the scripts its shell, hooks and status line run, and the folder of ShellYard's `claude`), removed when a session ends |
 | `errors/` | One report per unexpected error, the newest fifty (see [When something goes wrong](#when-something-goes-wrong)) |
 
 Set `SHELLYARD_HOME` to use another folder.

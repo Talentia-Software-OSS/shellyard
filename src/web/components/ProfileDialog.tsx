@@ -58,8 +58,8 @@ function ProfileForm({
   useEscape(onClose);
 
   const others = (): Profile[] => meta.profiles.filter((p) => meta.saved.includes(p.id) && p.id !== profile.id);
-  // A copy whose command line was left as it is keeps the parts of the original: as text, an
-  // argument holding a double quote (`sh -c 'cd "a b" && claude'`) would not be read back whole.
+  // A copy whose command line was left as it is keeps the parts of the original exactly, rather
+  // than as read back from the text (which writes a double quote inside an argument as "").
   const asCopied = template !== undefined && commandLine === templateLine;
   const [command = '', ...args] = !creating || asCopied ? [profile.command, ...profile.args] : splitCommandLine(commandLine);
   // A launcher running Claude Code in WSL, kept as a shell: nothing of its Claude is followed.

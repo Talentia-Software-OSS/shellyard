@@ -119,7 +119,7 @@ export function CommandPalette(props: { onClose: () => void; onNewSession: () =>
         run: () => {
           requestPermissionOnce();
           api
-            .createSession({ resume: c.id })
+            .createSession({ resume: c.id, ...(c.wsl && { resumeWsl: c.wsl }) })
             .then((s) => setView({ kind: 'single', id: s.id }))
             .catch(report);
         },

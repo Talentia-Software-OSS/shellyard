@@ -891,6 +891,23 @@ code {
   font-variant-numeric: tabular-nums;
 }
 
+/* With more than one Claude account, whose limits these are. */
+.cluster-account {
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+/* When the current session resets, beside its figure: the time that matters most at a glance. */
+.cluster-reset {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
 .zone-text-warn .cluster-figure {
   color: var(--warn);
 }
@@ -1143,13 +1160,33 @@ code {
 
 .usage-dials {
   display: grid;
-  grid-template-columns: 1fr 1.2fr 1fr;
+  grid-template-columns: 2.2fr 1fr;
   align-items: end;
   gap: 20px;
   padding: 22px 18px 18px;
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: 14px;
+}
+
+/* One row per Claude account: its current session (larger) and its current week. */
+.usage-accounts {
+  display: grid;
+  gap: 22px;
+}
+
+.usage-account-dials {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  align-items: end;
+  gap: 20px;
+}
+
+.section-name.usage-account-name {
+  margin: 0 0 6px;
+  /* A name or an email address, kept as written. */
+  text-transform: none;
+  letter-spacing: 0;
 }
 
 .usage-dial {
@@ -1583,7 +1620,8 @@ button.new-story {
 }
 
 @media (max-width: 900px) {
-  .usage-dials {
+  .usage-dials,
+  .usage-account-dials {
     grid-template-columns: 1fr;
     justify-items: center;
   }

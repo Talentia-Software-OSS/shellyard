@@ -19,13 +19,19 @@ interface Known {
 }
 
 const RUNNING_FRESH_MS = 10_000;
-const DISTRO = /^[\w.-]{1,64}$/;
+// Not starting with a dot: "." and ".." would name another folder of \\wsl$ than a distribution's.
+const DISTRO = /^(?!\.)[\w.-]{1,64}$/;
 
 /** The projects folder holding a transcript Claude Code named in Linux, or null. */
 export function projectsDirOf(transcriptPath: string): string | null {
   if (!transcriptPath.startsWith('/') || transcriptPath.includes('\0')) return null;
   const at = transcriptPath.lastIndexOf('/projects/');
   return at > 0 ? transcriptPath.slice(0, at + '/projects'.length) : null;
+}
+
+/** The folder of Claude Code's configuration a projects folder is in: /home/u/.claude for /home/u/.claude/projects. */
+export function configDirOf(projectsDir: string): string {
+  return projectsDir.slice(0, -'/projects'.length);
 }
 
 /**
@@ -102,7 +108,7 @@ export class WslConversations {
       if (!running.has(k.distro.toLowerCase())) continue;
       const dir = uncPath(k.distro, k.dir);
       for (const c of await (this.deps.list ?? ((d) => listConversationsAsync({ dir: d, limit })))(dir)) {
-        const tagged = { ...c, wsl: k.distro };
+        const tagged = { ...c, wsl: k.distro, wslConfigDir: configDirOf(k.dir) };
         this.seen.set(c.id.toLowerCase(), tagged);
         out.push(tagged);
       }
@@ -118,30 +124,36 @@ export class WslConversations {
   /**
    * A conversation to continue in its distribution: one the list showed, else looked for in the
    * folders learned (a page left open across a restart of the server), without blocking: the
-   * share of a distribution may take seconds to answer. The running distributions are read first;
-   * a stopped one is started only when none of those holds the conversation. Asked only when the
-   * user continues a conversation that is not on Windows, so starting one is fine.
+   * share of a distribution may take seconds to answer. `distro` is the distribution the page
+   * listed the conversation in: only that one is started if it is stopped, since the user chose a
+   * conversation there. The running distributions are read too (a conversation moved between
+   * them); any other stopped one is never started. With no distribution named, or one that was
+   * never learned, only the running ones are read: a name from a request never makes a path.
    */
-  locate(id: string): Promise<Conversation | null> {
+  locate(id: string, distro?: string): Promise<Conversation | null> {
     const key = id.toLowerCase();
     const shown = this.find(id);
     if (shown || this.known.length === 0 || !isConversationId(id)) return Promise.resolve(shown);
+    const hint = typeof distro === 'string' && DISTRO.test(distro) ? distro.toLowerCase() : '';
     // Asked again while the folders are being read (an impatient second click): the same answer.
-    let search = this.locating.get(key);
+    const searchKey = `${key}|${hint}`;
+    let search = this.locating.get(searchKey);
     if (!search) {
-      search = this.search(id).finally(() => this.locating.delete(key));
-      this.locating.set(key, search);
+      search = this.search(id, hint).finally(() => this.locating.delete(searchKey));
+      this.locating.set(searchKey, search);
     }
     return search;
   }
 
-  private async search(id: string): Promise<Conversation | null> {
+  private async search(id: string, hint: string): Promise<Conversation | null> {
     const running = new Set((await this.runningNow()).map((n) => n.toLowerCase()));
+    const named = (k: Known): boolean => hint !== '' && k.distro.toLowerCase() === hint;
     const isRunning = (k: Known): boolean => running.has(k.distro.toLowerCase());
-    for (const k of [...this.known.filter(isRunning), ...this.known.filter((k) => !isRunning(k))]) {
+    // The one named first (started if need be), then the others that run already.
+    for (const k of [...this.known.filter(named), ...this.known.filter((k) => !named(k) && isRunning(k))]) {
       const found = await (this.deps.find ?? findConversationAsync)(id, uncPath(k.distro, k.dir));
       if (!found) continue;
-      const tagged = { ...found, wsl: k.distro };
+      const tagged = { ...found, wsl: k.distro, wslConfigDir: configDirOf(k.dir) };
       this.seen.set(found.id.toLowerCase(), tagged);
       return tagged;
     }

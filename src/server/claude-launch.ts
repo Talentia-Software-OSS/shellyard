@@ -1,8 +1,10 @@
-import { rmSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HOOK_NAMES, type HookName, type PendingRequest } from '../shared/types.js';
+import { hookPingProof } from './auth.js';
 import { runDir } from './config.js';
-import { mergeWslenv, shellQuote, WSL_VARIABLES, wslClaudeArgs, wslShimScript } from './wsl.js';
+import { mergeWslenv, shellQuote, WSL_VARIABLES, wslClaudeArgs, wslClaudeWrapper, wslHookScript, wslShimScript, wslStatusScript } from './wsl.js';
 
 export interface ClaudeLaunchInput {
   sessionId: string;
@@ -12,6 +14,12 @@ export interface ClaudeLaunchInput {
   hookScriptPath: string;
   statusScriptPath: string;
   extraArgs: string[];
+  /**
+   * Arguments for Claude Code of ShellYard's own (a schedule's `--permission-mode`), never the
+   * launcher's: after the launcher's, so that they win. In WSL, where extraArgs are wsl.exe's,
+   * they go into the shim, for the first start only.
+   */
+  claudeArgs?: string[];
   /** A saved conversation to continue; without it a new one is started under sessionId. */
   resumeId?: string | null;
   /** The id of a new conversation; defaults to sessionId. The settings file and hooks still use sessionId. */
@@ -39,6 +47,19 @@ function shimPathFor(sessionId: string): string {
   return join(runDir(), `${sessionId}.wsl.sh`);
 }
 
+function wslHookPathFor(sessionId: string): string {
+  return join(runDir(), `${sessionId}.wsl-hook.sh`);
+}
+
+function wslStatusPathFor(sessionId: string): string {
+  return join(runDir(), `${sessionId}.wsl-status.sh`);
+}
+
+/** The folder first on PATH in a session in WSL, holding ShellYard's own `claude`. */
+function wslBinFor(sessionId: string): string {
+  return join(runDir(), `${sessionId}.wsl-bin`);
+}
+
 /** Thrown when a Claude session's command line cannot be prepared; the message says why. */
 export class ClaudeLaunchError extends Error {}
 
@@ -51,7 +72,8 @@ export function prepareClaudeLaunch(i: ClaudeLaunchInput): ClaudeLaunchOutput {
   if (i.wsl) return prepareWslLaunch(i, i.wsl);
   const settingsPath = settingsPathFor(i.sessionId);
   // The Node running ShellYard, by full path: "node" on PATH may be another version or absent.
-  writeSettings(settingsPath, (script) => `"${process.execPath}" "${script}"`, i);
+  const run = (script: string): string => `"${process.execPath}" "${script}"`;
+  writeSettings(settingsPath, () => run(i.hookScriptPath), run(i.statusScriptPath));
 
   return {
     settingsPath,
@@ -60,7 +82,7 @@ export function prepareClaudeLaunch(i: ClaudeLaunchInput): ClaudeLaunchOutput {
       settingsPath,
       ...(i.resumeId ? ['--resume', i.resumeId] : ['--session-id', i.conversationId ?? i.sessionId]),
       ...(i.model ? ['--model', i.model] : []),
-      ...i.extraArgs,
+      ...withOwnArgs(i.extraArgs, i.claudeArgs ?? []),
     ],
     env: {
       SHELLYARD_SESSION_ID: i.sessionId,
@@ -71,33 +93,55 @@ export function prepareClaudeLaunch(i: ClaudeLaunchInput): ClaudeLaunchOutput {
 }
 
 /**
+ * The launcher's arguments with ShellYard's own after its options, so that they win, but before a
+ * `--` of the launcher's: what follows it is the prompt, where they would be read as words of it.
+ */
+export function withOwnArgs(launcher: string[], own: string[]): string[] {
+  const end = launcher.indexOf('--');
+  return end < 0 ? [...launcher, ...own] : [...launcher.slice(0, end), ...own, ...launcher.slice(end)];
+}
+
+/**
  * The settings file: every hook, and the status line. Claude Code hands its status payload
  * (plan limits, cost, tokens, model) to the status-line command, which forwards it to ShellYard
  * and then prints what the user's own status line prints.
  */
-function writeSettings(settingsPath: string, run: (script: string) => string, i: ClaudeLaunchInput): void {
-  const command = run(i.hookScriptPath);
+function writeSettings(settingsPath: string, hookCommand: (name: HookName) => string, statusCommand: string): void {
   const hooks: Record<string, unknown> = {};
-  for (const name of HOOK_NAMES) hooks[name] = [{ hooks: [{ type: 'command', command }] }];
-  const statusLine = { type: 'command', command: run(i.statusScriptPath) };
+  for (const name of HOOK_NAMES) hooks[name] = [{ hooks: [{ type: 'command', command: hookCommand(name) }] }];
+  const statusLine = { type: 'command', command: statusCommand };
   writeFileSync(settingsPath, JSON.stringify({ hooks, statusLine }, null, 2));
 }
 
 /**
- * Claude Code inside WSL (see wsl.ts). Its hooks run in Linux, under sh: they start the Windows
- * Node through interop (its path translated by WSL into SHELLYARD_NODE), with the scripts named
- * by their Windows paths, which that Node reads. The arguments go into the shim, not the
- * command line, and the variables cross into Linux and back through WSLENV.
+ * Claude Code inside WSL (see wsl.ts). Its hooks and status line run in Linux, under sh, through
+ * small scripts of ShellYard's: they start the Windows Node through interop (its path translated
+ * by WSL into SHELLYARD_NODE), with the scripts named by their Windows paths, which that Node
+ * reads; the hooks whose answer is not read go with curl instead where Linux reaches the server
+ * (see wslHookScript). The arguments go into the shim, not the command line, and the variables
+ * cross into Linux and back through WSLENV. No file written here holds the hook token: files on
+ * Windows drives are readable by every user in Linux.
  */
 function prepareWslLaunch(i: ClaudeLaunchInput, wsl: NonNullable<ClaudeLaunchInput['wsl']>): ClaudeLaunchOutput {
   const rewritten = wslClaudeArgs(i.extraArgs);
   if ('error' in rewritten) throw new ClaudeLaunchError(rewritten.error);
   const settingsPath = settingsPathFor(i.sessionId);
-  writeSettings(settingsPath, (script) => `"$SHELLYARD_NODE" ${shellQuote(script)}`, i);
+  const node = `"$SHELLYARD_NODE" ${shellQuote(i.hookScriptPath)}`;
+  writeSettings(settingsPath, (name) => (name === 'PermissionRequest' ? node : 'sh "$SHELLYARD_WSL_HOOK"'), 'sh "$SHELLYARD_WSL_STATUS"');
+  const hookPath = wslHookPathFor(i.sessionId);
+  writeFileSync(hookPath, wslHookScript({ hookScript: i.hookScriptPath, url: `http://127.0.0.1:${i.port}/api/hooks/${encodeURIComponent(i.sessionId)}` }));
+  const statusPath = wslStatusPathFor(i.sessionId);
+  writeFileSync(statusPath, wslStatusScript(i.statusScriptPath));
+  // Emptied first: what a run before this one left there (its first start) is not this one's.
+  const bin = wslBinFor(i.sessionId);
+  rmSync(bin, { recursive: true, force: true });
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, 'claude'), wslClaudeWrapper(), { mode: 0o755 });
   const shimPath = shimPathFor(i.sessionId);
   const conversationId = i.resumeId ?? i.conversationId ?? i.sessionId;
   const resume = i.resumeId ? 'always' : wsl.resumeIfPresent ? 'if-present' : 'never';
-  writeFileSync(shimPath, wslShimScript({ conversationId, resume, model: i.model }));
+  writeFileSync(shimPath, wslShimScript({ conversationId, resume, model: i.model, extra: i.claudeArgs ?? [] }));
+  const ping = randomBytes(16).toString('hex');
   return {
     settingsPath,
     args: rewritten.args,
@@ -105,9 +149,12 @@ function prepareWslLaunch(i: ClaudeLaunchInput, wsl: NonNullable<ClaudeLaunchInp
       SHELLYARD_SESSION_ID: i.sessionId,
       SHELLYARD_PORT: String(i.port),
       SHELLYARD_HOOK_TOKEN: i.hookToken,
-      // The status line of the user's Windows settings means nothing in Linux.
-      SHELLYARD_STATUS_FORWARD_ONLY: '1',
+      SHELLYARD_HOOK_PING: ping,
+      SHELLYARD_HOOK_PROOF: hookPingProof(i.hookToken, ping),
       SHELLYARD_WSL_SH: shimPath,
+      SHELLYARD_WSL_HOOK: hookPath,
+      SHELLYARD_WSL_STATUS: statusPath,
+      SHELLYARD_WSL_BIN: bin,
       SHELLYARD_CLAUDE_SETTINGS: settingsPath,
       SHELLYARD_NODE: process.execPath,
       WSLENV: mergeWslenv(wsl.wslenv, WSL_VARIABLES),
@@ -116,11 +163,12 @@ function prepareWslLaunch(i: ClaudeLaunchInput, wsl: NonNullable<ClaudeLaunchInp
 }
 
 export function cleanupClaudeLaunch(sessionId: string): void {
-  try {
-    rmSync(settingsPathFor(sessionId), { force: true });
-    rmSync(shimPathFor(sessionId), { force: true });
-  } catch {
-    // A leftover settings file is harmless.
+  for (const path of [settingsPathFor(sessionId), shimPathFor(sessionId), wslHookPathFor(sessionId), wslStatusPathFor(sessionId), wslBinFor(sessionId)]) {
+    try {
+      rmSync(path, { recursive: true, force: true });
+    } catch {
+      // A leftover settings file is harmless.
+    }
   }
 }
 

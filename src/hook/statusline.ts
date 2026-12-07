@@ -19,12 +19,41 @@ async function readStdin(): Promise<Buffer> {
   return Buffer.concat(chunks);
 }
 
+/**
+ * A header value for any path: a header carries only single bytes, and fetch refuses the whole
+ * request over a character past them (a home folder named in Cyrillic). What is past ASCII, and
+ * %, is percent-encoded, so decodeURIComponent gives the path back and a plain one goes as it is.
+ */
+function headerPath(path: string): string | null {
+  try {
+    return path.replace(/[%\u0080-￿]+/g, (s) => encodeURIComponent(s));
+  } catch {
+    // Half a surrogate pair, which no encoding takes.
+    return null;
+  }
+}
+
+/**
+ * The folder holding the configuration of the Claude Code this reports on, where the server reads
+ * which account it uses: CLAUDE_CONFIG_DIR, else the home folder. In WSL the shim says it as
+ * Claude Code starts (SHELLYARD_CLAUDE_HOME); without that word nothing is said, as this Node
+ * knows only Windows' folders.
+ */
+function claudeHome(): string | null {
+  if (process.env.SHELLYARD_CLAUDE_HOME) return process.env.SHELLYARD_CLAUDE_HOME;
+  if (process.env.WSL_DISTRO_NAME) return null;
+  return process.env.CLAUDE_CONFIG_DIR || homedir();
+}
+
 async function forward(body: Buffer): Promise<void> {
   const port = process.env.SHELLYARD_PORT;
   const sessionId = process.env.SHELLYARD_SESSION_ID;
   const token = process.env.SHELLYARD_HOOK_TOKEN;
   if (!port || !sessionId || !token) return;
   const fresh = process.env.SHELLYARD_WSL_FRESH;
+  const home = claudeHome();
+  const homeHeader = home ? headerPath(home) : null;
+  const distro = process.env.WSL_DISTRO_NAME;
   await fetch(`http://127.0.0.1:${port}/api/status/${encodeURIComponent(sessionId)}`, {
     method: 'POST',
     headers: {
@@ -33,19 +62,31 @@ async function forward(body: Buffer): Promise<void> {
       // Claude Code in WSL, as its shell in Linux found: 1, brought back after a restart with no
       // conversation to continue; 0, told by its launcher to continue one.
       ...(fresh === '1' || fresh === '0' ? { 'x-shellyard-fresh': fresh } : {}),
+      ...(homeHeader ? { 'x-shellyard-claude-home': homeHeader } : {}),
+      // Claude Code in WSL (this Node runs through interop): the distribution its home is in.
+      ...(distro ? { 'x-shellyard-wsl-distro': distro } : {}),
     },
     body: body.toString('utf8'),
     signal: AbortSignal.timeout(2000),
   });
 }
 
+/** The status-line command in the text of a Claude Code settings file, if it has one. */
+function commandIn(settingsText: string): string | null {
+  try {
+    const settings: unknown = JSON.parse(settingsText);
+    const line = (settings as { statusLine?: { command?: unknown } } | null)?.statusLine;
+    return typeof line?.command === 'string' && line.command.trim() ? line.command : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The status-line command from the user's own Claude Code settings, if they have one. */
 function userCommand(): string | null {
   try {
     const dir = process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude');
-    const settings: unknown = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8'));
-    const line = (settings as { statusLine?: { command?: unknown } } | null)?.statusLine;
-    return typeof line?.command === 'string' && line.command.trim() ? line.command : null;
+    return commandIn(readFileSync(join(dir, 'settings.json'), 'utf8'));
   } catch {
     return null;
   }
@@ -117,10 +158,21 @@ function runUserLine(command: string, body: Buffer): Promise<Buffer> {
 async function main(): Promise<void> {
   // Reached through the command this script itself ran: do nothing, or it would never end.
   if (process.env[NESTED]) return;
-  const body = await readStdin();
-  // Claude Code in WSL runs this through interop: the status line of the user's Windows
-  // settings would run here, in Windows, about a session in Linux. ShellYard only listens then.
-  const command = process.env.SHELLYARD_STATUS_FORWARD_ONLY ? null : userCommand();
+  const input = await readStdin();
+  if (process.argv.includes('--wsl')) {
+    // Claude Code in WSL runs this through interop, from ShellYard's status script in Linux
+    // (see wslStatusScript), which hands over the user's Claude settings in Linux, a NUL, and
+    // the payload. The user's status line is run there, in Linux: here it is only named. The
+    // last NUL, as JSON holds none: a settings file that does only spoils its own reading.
+    const cut = input.lastIndexOf(0);
+    const forwarding = forward(cut < 0 ? input : input.subarray(cut + 1)).catch(() => undefined);
+    const command = cut < 0 ? null : commandIn(input.subarray(0, cut).toString('utf8'));
+    if (command) await new Promise<void>((r) => process.stdout.write(command, () => r()));
+    await forwarding;
+    return;
+  }
+  const body = input;
+  const command = userCommand();
   const forwarding = forward(body).catch(() => undefined);
   // The user's line is printed as soon as it is ready; a slow server must not hold it back.
   if (command) {

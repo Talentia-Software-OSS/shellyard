@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { defaultConfig } from '../../src/server/config.js';
+import { reopenEntry } from '../../src/server/restore.js';
 import { SessionManager } from '../../src/server/session-manager.js';
 import type { Conversation } from '../../src/shared/types.js';
 import { FakeClock, fakePtyFactory, useTempHome } from '../helpers.js';
@@ -118,6 +119,44 @@ describe('SessionManager: a conversation held in WSL', () => {
     const shell = mgr.create({ kind: 'shell', command: 'wsl', args: ['-d', 'Ubuntu-22.04'] });
     mgr.startedContinued(shell.id);
     expect(mgr.get(shell.id)!.resumed).toBe(false);
+  });
+
+  it('gives Claude Code the server’s own arguments through the shim, never to wsl.exe, and keeps them across a restart', () => {
+    const args = ['-d', 'Ubuntu-22.04', '--', 'bash', '-lic', 'claude'];
+    const s = mgr.create({ kind: 'claude', command: 'wsl', args }, { claudeArgs: ['--permission-mode', 'plan'] });
+    expect(s.args).toEqual(args);
+    expect(ptys.last().launch.args).toEqual(['-d', 'Ubuntu-22.04', '--', 'bash', '-lic', '. "$SHELLYARD_WSL_SH"\nclaude']);
+    expect(readFileSync(ptys.last().opts.env.SHELLYARD_WSL_SH!, 'utf8')).toContain(`"$@" '--permission-mode' 'plan'`);
+    const [saved] = mgr.restorable();
+    expect(saved).toMatchObject({ args, claudeArgs: ['--permission-mode', 'plan'] });
+    // Brought back: the same arguments, and the conversation continued if Linux holds it.
+    mgr.remove(s.id);
+    const again = reopenEntry(mgr, saved!, () => null);
+    expect(again).toMatchObject({ status: 'idle', error: null, args });
+    const shim = readFileSync(ptys.last().opts.env.SHELLYARD_WSL_SH!, 'utf8');
+    expect(shim).toContain(`"$@" '--permission-mode' 'plan'`);
+    expect(shim).toContain(`set -- --resume '${saved!.conversationId}' "$@"`);
+    expect(mgr.restorable().find((e) => e.conversationId === saved!.conversationId)).toMatchObject({ claudeArgs: ['--permission-mode', 'plan'] });
+    // A session given none saves none.
+    const plain = mgr.create({ kind: 'claude', command: 'wsl', args });
+    expect(mgr.restorable().find((e) => e.conversationId === plain.id)).not.toHaveProperty('claudeArgs');
+  });
+
+  it('continues a conversation of another configuration folder with that folder, after a restart too', () => {
+    const other = '1f0e0d0c-0b0a-4908-8706-050403020100';
+    const s = mgr.create({ resume: other }, { conversation: { ...inWsl, id: other, wslConfigDir: '/home/u/.claude-work' } });
+    const line = `[ '/home/u/.claude-work' = "$HOME/.claude" ] || export CLAUDE_CONFIG_DIR='/home/u/.claude-work'; claude`;
+    expect(s.args).toEqual(['-d', 'Ubuntu-22.04', '--cd', LINUX_CWD, '--exec', 'sh', '-lc', line]);
+    expect(ptys.last().launch.args).toEqual(['-d', 'Ubuntu-22.04', '--cd', LINUX_CWD, '--exec', 'sh', '-lc', `. "$SHELLYARD_WSL_SH"\n${line}`]);
+    const [saved] = mgr.restorable();
+    mgr.remove(s.id);
+    const again = reopenEntry(mgr, saved!, () => null);
+    expect(again).toMatchObject({ status: 'idle', error: null, resumed: true });
+    expect(ptys.last().launch.args).toEqual(['-d', 'Ubuntu-22.04', '--cd', LINUX_CWD, '--exec', 'sh', '-lc', `. "$SHELLYARD_WSL_SH"\n${line}`]);
+    expect(readFileSync(ptys.last().opts.env.SHELLYARD_WSL_SH!, 'utf8')).toContain(`then unset SHELLYARD_WSL_FRESH; set -- --resume '${other}'`);
+    // The usual folder is not named.
+    const usual = mgr.create({ resume: ID }, { conversation: { ...inWsl, wslConfigDir: '/home/u/.claude' } });
+    expect(usual.args).toEqual(['-d', 'Ubuntu-22.04', '--cd', LINUX_CWD]);
   });
 
   it('does not continue by its id a conversation another session holds', () => {

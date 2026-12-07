@@ -1,3 +1,4 @@
+import { AccountResolver } from '../../src/server/accounts.js';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { createServer, request, type Server } from 'node:http';
@@ -38,6 +39,8 @@ type CallOpts = { body?: string; headers?: Record<string, string>; auth?: 'user'
 /** Raw request so the Host header and the path can be anything. */
 function callAt(port: number, method: string, path: string, opts: CallOpts = {}): Promise<Res> {
   const headers: Record<string, string> = { host: `${PAGE}:${port}`, ...opts.headers };
+  // A status line names where its session's config is; a folder with none stands for the account.
+  if (path.startsWith('/api/status/') && !('x-shellyard-claude-home' in headers)) headers['x-shellyard-claude-home'] = tmpdir();
   const auth = opts.auth ?? 'user';
   if (auth === 'user') headers['x-shellyard-token'] = TOKEN;
   if (auth === 'hook') headers['x-shellyard-hook-token'] = HOOK_TOKEN;
@@ -91,7 +94,7 @@ describe('http api', () => {
       headOf: () => null,
     });
     rules = new RuleStore({ now: Date.now, file: join(home.dir(), 'rules.json') });
-    server.on('request', createRequestHandler({ manager: mgr, stories, rules, flow: new StatusLog({ now: Date.now }), usage: new UsageStore({ now: Date.now, file: join(home.dir(), 'usage.json') }), closed: new ClosedStore({ now: Date.now, file: join(home.dir(), 'closed.json') }), port, pageHost: PAGE, token: TOKEN, hookToken: HOOK_TOKEN, webDir, onShutdown: () => shutdowns++ }));
+    server.on('request', createRequestHandler({ manager: mgr, stories, rules, flow: new StatusLog({ now: Date.now }), usage: new UsageStore({ now: Date.now, file: join(home.dir(), 'usage.json') }), accounts: new AccountResolver(), closed: new ClosedStore({ now: Date.now, file: join(home.dir(), 'closed.json') }), port, pageHost: PAGE, token: TOKEN, hookToken: HOOK_TOKEN, webDir, onShutdown: () => shutdowns++ }));
   });
 
   afterEach(async () => {
@@ -654,7 +657,7 @@ describe('http api', () => {
       expect((await call('GET', '/api/usage', { auth: 'none' })).status).toBe(401);
       const u = (await call('GET', '/api/usage')).json();
       expect(u.today).toEqual({ costUsd: 0, byModel: [], byStory: [] });
-      expect(u.limits).toEqual({ fiveHour: null, sevenDay: null, readAt: null });
+      expect(u.accounts).toEqual([]);
     });
 
     it('records what a session reports as it goes, under its story, and updates its model', async () => {
@@ -666,8 +669,27 @@ describe('http api', () => {
       expect(u.today.costUsd).toBeCloseTo(1.25);
       expect(u.today.byModel).toEqual([{ key: 'claude-haiku', label: 'Haiku', tokensIn: 1000, tokensOut: 50, costUsd: 1.25 }]);
       expect(u.today.byStory.map((l: { label: string }) => l.label)).toEqual(['Payroll']);
-      expect(u.limits.fiveHour).toEqual({ usedPercentage: 58, resetsAt: resets5 * 1000 });
+      expect(u.accounts[0].fiveHour).toEqual({ usedPercentage: 58, resetsAt: resets5 * 1000 });
       expect(mgr.get(c.id)!.model).toBe('Haiku');
+    });
+
+    it('keeps the limits of sessions logged in to different accounts apart', async () => {
+      const dirA = join(home.dir(), 'cfg-a');
+      const dirB = join(home.dir(), 'cfg-b');
+      mkdirSync(dirA);
+      mkdirSync(dirB);
+      writeFileSync(join(dirA, '.claude.json'), JSON.stringify({ oauthAccount: { accountUuid: 'a', organizationUuid: 'o', organizationName: 'Alpha' } }));
+      writeFileSync(join(dirB, '.claude.json'), JSON.stringify({ oauthAccount: { accountUuid: 'b', organizationUuid: 'o', organizationName: 'Beta' } }));
+      const a = await newSession('claude');
+      const b = await newSession('claude');
+      const other = JSON.parse(status(1)) as { rate_limits: { five_hour: { used_percentage: number } } };
+      other.rate_limits.five_hour.used_percentage = 7;
+      await call('POST', `/api/status/${a.id}`, { auth: 'hook', body: status(1), headers: { 'x-shellyard-claude-home': dirA } });
+      await call('POST', `/api/status/${b.id}`, { auth: 'hook', body: JSON.stringify(other), headers: { 'x-shellyard-claude-home': dirB } });
+      const u = (await call('GET', '/api/usage')).json();
+      const byLabel = Object.fromEntries(u.accounts.map((x: { label: string; fiveHour: { usedPercentage: number } }) => [x.label, x.fiveHour.usedPercentage]));
+      expect(byLabel).toEqual({ Alpha: 58, Beta: 7 });
+      expect(u.sessionAccounts[a.id]).not.toBe(u.sessionAccounts[b.id]);
     });
 
     it('accepts a status report only with the hook token, for a session that exists', async () => {
@@ -685,7 +707,7 @@ describe('http api', () => {
       ptys.last().exit(0);
       expect((await call('POST', `/api/status/${c.id}`, { auth: 'hook', body: status(2) })).status).toBe(204);
       const u = (await call('GET', '/api/usage')).json();
-      expect(u.limits.fiveHour.usedPercentage).toBe(58);
+      expect(u.accounts[0].fiveHour.usedPercentage).toBe(58);
       expect(u.today.costUsd).toBeCloseTo(2);
     });
   });

@@ -23,6 +23,7 @@ import { SessionManager } from './session-manager.js';
 import { SoundStore } from './sounds.js';
 import { StoryStore } from './stories.js';
 import { UsageStore } from './usage.js';
+import { AccountResolver } from './accounts.js';
 import type { Schedule } from '../shared/types.js';
 import { attachWebSocket } from './ws.js';
 import { ErrorReporter, errorsDir } from './errors.js';
@@ -159,6 +160,7 @@ async function serve(
     statusScriptPath: join(here, '..', 'hook', 'statusline.js'),
   });
   const usage = new UsageStore({ now: Date.now, file: join(dataDir(), 'usage.json') });
+  const accounts = new AccountResolver();
   const activity = new ActivityMeter(Date.now);
   manager.onOutput((id, data) => activity.add(id, data.length));
   // Sessions that end or are closed are remembered, to be opened again from their area.
@@ -194,14 +196,16 @@ async function serve(
     if (!profile) return { error: 'The launcher of this schedule no longer exists.' };
     if (profile.kind !== 'claude') return { error: `The launcher "${profile.name}" does not start Claude Code.` };
     const storyId = schedule.storyId !== null && stories.list().some((s) => s.id === schedule.storyId) ? schedule.storyId : null;
+    // The permission mode is for Claude Code itself, not the launcher's command line: in WSL
+    // that one is wsl.exe's.
     const session = manager.create({
       profileId: profile.id,
       name: schedule.name,
       storyId,
       ...(schedule.cwd ? { cwd: schedule.cwd } : {}),
       ...(schedule.model ? { model: schedule.model } : {}),
-      args: [...profile.args, ...(schedule.permissionMode === 'default' ? [] : ['--permission-mode', schedule.permissionMode])],
-    });
+      args: profile.args,
+    }, schedule.permissionMode === 'default' ? {} : { claudeArgs: ['--permission-mode', schedule.permissionMode] });
     if (session.error) {
       // Nobody is watching: a session that never started is recorded in the run, not left open.
       manager.remove(session.id);
@@ -345,6 +349,7 @@ async function serve(
       stories,
       sounds,
       usage,
+      accounts,
       closed,
       schedules,
       rules,

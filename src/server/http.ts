@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { pipeline } from 'node:stream';
 import { extname, isAbsolute, resolve, sep } from 'node:path';
 import type { ConversationItem, CreateSessionRequest, HookName, Meta } from '../shared/types.js';
-import { classifyHost, healthProof, isChallenge, originAllowed, requestAuthorized, safeEqual } from './auth.js';
+import { classifyHost, healthProof, hookPingProof, isChallenge, isHookPing, originAllowed, requestAuthorized, safeEqual } from './auth.js';
 import { MAX_IMAGE_BYTES, readImage, saveImage } from './backgrounds.js';
 import { exportLaunchers, importLaunchers, LaunchersFileError, MAX_IMPORT_BYTES } from './launchers.js';
 import { MAX_SOUND_BYTES, SoundStore } from './sounds.js';
@@ -29,18 +29,21 @@ import { assertConfigWritable, ConfigInvalidError, loadConfig, normalizeProfiles
 import { parseTrim, TRIM_RULE } from '../shared/trim.js';
 import { CONVERSATIONS_SHOWN, listConversations } from './conversations.js';
 import { wslOf } from './editor.js';
-import { isWslCommand } from './wsl.js';
+import { isWslCommand, splitWslArgs } from './wsl.js';
 import type { WslConversations } from './wsl-conversations.js';
 import { ScheduleError, type ScheduleStore } from './schedules.js';
 import type { SessionManager } from './session-manager.js';
 import type { StoryInput, StoryStore } from './stories.js';
 import { parseStatusPayload, type UsageStore } from './usage.js';
+import type { AccountResolver } from './accounts.js';
 
 export interface HttpDeps {
   manager: SessionManager;
   stories: StoryStore;
   sounds?: SoundStore;
   usage: UsageStore;
+  /** Which Claude account a session uses, for its plan limits; without it they go to an unknown account. */
+  accounts?: AccountResolver;
   closed: ClosedStore;
   schedules?: ScheduleStore;
   /** The area rules; without them every permission is asked. */
@@ -239,6 +242,18 @@ async function waitFor(done: () => boolean, timeoutMs: number): Promise<void> {
 /** The conversation a hook or status report names, if any. */
 const reportedConversation = (body: unknown): unknown => (body as { session_id?: unknown } | null)?.session_id;
 
+/**
+ * Whether a distribution a WSL session's status line names is the session's own: the one its
+ * launcher names with -d, or any when it names none (WSL's default one, running since the
+ * session runs). Reading the account of another would start that distribution for nothing.
+ */
+function ownDistro(args: string[], named: string): boolean {
+  const { opts } = splitWslArgs(args);
+  const i = opts.findIndex((o) => o === '-d' || o === '--distribution');
+  const own = i >= 0 ? opts[i + 1] : undefined;
+  return own === undefined || own.toLowerCase() === named.toLowerCase();
+}
+
 function decodeId(raw: string): string {
   try {
     return decodeURIComponent(raw);
@@ -260,6 +275,7 @@ function toCreateRequest(b: Record<string, unknown>): CreateSessionRequest {
   if (b.model === null || typeof b.model === 'string') req.model = b.model;
   if (b.storyId === null || typeof b.storyId === 'string') req.storyId = b.storyId;
   if (typeof b.resume === 'string') req.resume = b.resume;
+  if (typeof b.resumeWsl === 'string' && b.resumeWsl) req.resumeWsl = b.resumeWsl.slice(0, 64);
   // Present at all (null included) means the request decides; the manager validates it.
   if ('background' in b) req.background = (b.background ?? null) as CreateSessionRequest['background'];
   if ('font' in b) req.font = (b.font ?? null) as CreateSessionRequest['font'];
@@ -390,6 +406,18 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
       return;
     }
 
+    // Asked by the shim of a Claude session in WSL, from Linux, before its hooks send the token
+    // there (see wslHookScript): the answer it was told to expect comes only from the server
+    // holding that token. Open, like /api/health, and as safe: the answer proves without giving
+    // the token away, a hash of a fixed-length value, with no body read.
+    const pingMatch = /^\/api\/hook-ping\/([^/]+)$/.exec(path);
+    if (pingMatch) {
+      if (method !== 'GET') throw new HttpError(405, 'Method not allowed');
+      if (!isHookPing(pingMatch[1])) throw new HttpError(400, 'Not a hook ping');
+      send(res, 200, hookPingProof(deps.hookToken, pingMatch[1]), { 'content-type': 'text/plain; charset=utf-8' });
+      return;
+    }
+
     // Hook events come from Claude Code processes, which hold only the hook token.
     const hookMatch = /^\/api\/hooks\/([^/]+)$/.exec(path);
     if (hookMatch) {
@@ -461,16 +489,27 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
       // The conversation is named first, so that what is counted here is set against it:
       // the same spending turns up again in the transcript when the session ends.
       noteConversation(id, rawStatus);
+      // The account the session is logged in to, from where its status line says its config is.
+      // In WSL that is a Linux folder of the distribution the session runs in.
+      const home = req.headers['x-shellyard-claude-home'];
+      const distro = req.headers['x-shellyard-wsl-distro'];
+      const inWsl = isWslCommand(session.command);
+      const account =
+        deps.accounts && typeof home === 'string' && home && (!inWsl || (typeof distro === 'string' && ownDistro(session.args, distro)))
+          ? await deps.accounts.of({ home, distro: inWsl ? (distro as string) : null })
+          : null;
       deps.usage.record(id, payload, {
         storyId: story?.id ?? null,
         storyName: story?.name ?? null,
         resumed: session.resumed,
         conversationId: manager.conversationOf(id),
-        wsl: isWslCommand(session.command),
+        wsl: inWsl,
+        account,
       });
       deps.usage.learnModelName(payload.modelId, payload.modelName);
-      // A session a schedule opened is new, never resumed: its running total is the run's cost.
-      if (!session.resumed) deps.schedules?.observeCost(id, payload.costUsd);
+      // What the run of a schedule cost: what this session spent, not the running total of a
+      // conversation it continues (a launcher's `claude --continue`), which holds earlier runs.
+      deps.schedules?.observeCost(id, deps.usage.spent(id));
       noteConversation(id, rawStatus);
       if (payload.modelName) manager.setModel(id, payload.modelName);
       const reported = rawStatus as { cwd?: unknown; workspace?: { current_dir?: unknown } | null };
@@ -516,7 +555,7 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
         // A conversation that is not on Windows is looked for in WSL here, where it can be waited
         // for: its share may take seconds to answer, and the manager creates without waiting.
         if (create.resume === undefined || !deps.wslConversations) return send(res, 201, manager.create(create));
-        const conversation = manager.savedConversation(create.resume) ?? (await deps.wslConversations.locate(create.resume));
+        const conversation = manager.savedConversation(create.resume) ?? (await deps.wslConversations.locate(create.resume, create.resumeWsl));
         return send(res, 201, manager.create(create, { conversation }));
       }
       throw new HttpError(405, 'Method not allowed');
@@ -594,7 +633,8 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
         if (!restarted) throw new HttpError(404, 'No such session');
         // The new process counts from its own first report: one that continues a conversation
         // (a WSL launcher's `claude --continue`) is not set against the totals of the old one.
-        deps.usage.forgetSession(id);
+        // What it spent so far stays its own (the cost of a schedule's run, say).
+        deps.usage.forgetSession(id, { keepSpent: true });
         return send(res, 200, restarted);
       }
       if (sessionMatch[2] === '/editor') {

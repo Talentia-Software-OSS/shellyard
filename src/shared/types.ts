@@ -171,6 +171,11 @@ export interface Conversation {
   updatedAt: number;
   /** The WSL distribution the conversation was held in (its folder is then a Linux one). */
   wsl?: string;
+  /**
+   * For a conversation in WSL, the folder of the Claude Code configuration holding it, in Linux
+   * (e.g. /home/u/.claude-work): one other than ~/.claude was a CLAUDE_CONFIG_DIR of the user's.
+   */
+  wslConfigDir?: string;
 }
 
 /** A session that ended or was closed, and can be opened again in its area. */
@@ -221,6 +226,8 @@ export interface CreateSessionRequest {
   storyId?: string | null;
   /** The id of a saved Claude Code conversation to continue. */
   resume?: string;
+  /** The WSL distribution the page listed that conversation in, if any: the one place to look. */
+  resumeWsl?: string;
   /** Overrides the profile's background; null asks for the theme's. */
   background?: TerminalBackground | null;
   /** Overrides the profile's font; null asks for the default. */
@@ -301,18 +308,33 @@ export interface UsagePeriod {
   wsl?: { costUsd: number; byModel: UsageLine[]; byStory: UsageLine[] };
 }
 
+/** The plan limits of one Claude account, as its sessions last reported them. */
+export interface AccountLimits {
+  /** Opaque and stable: the same account read from another config folder has the same key. */
+  key: string;
+  /** The organisation, or the email address shortened; never more than the page needs. */
+  label: string;
+  /** Claude Code's "current session": the 5-hour window. */
+  fiveHour: LimitReading | null;
+  /** Claude Code's "current week", all models. */
+  sevenDay: LimitReading | null;
+  /**
+   * Fable's own weekly limit, which Claude plans keep apart from the all-models one. Present
+   * only once a status payload has carried it: Claude Code's status line does not send it
+   * today (its /usage screen and SDK usage reply do), so this is ready for when it does.
+   */
+  fable?: LimitReading;
+  readAt: number | null;
+}
+
 export interface UsageSummary {
-  limits: {
-    fiveHour: LimitReading | null;
-    sevenDay: LimitReading | null;
-    /**
-     * Fable's own weekly limit, which Claude plans keep apart from the all-models one. Present
-     * only once a status payload has carried it: Claude Code's status line does not send it
-     * today (its /usage screen and SDK usage reply do), so this is ready for when it does.
-     */
-    fable?: LimitReading;
-    readAt: number | null;
-  };
+  /**
+   * Plan limits per Claude account, most recently read first. Accounts are never mixed: each
+   * session's readings go to the account it is logged in to.
+   */
+  accounts: AccountLimits[];
+  /** The account each running session reported with, by session id. */
+  sessionAccounts: Record<string, string>;
   /** Today, the last 7 days and the last 30 days, each including today. */
   today: UsagePeriod;
   week: UsagePeriod;

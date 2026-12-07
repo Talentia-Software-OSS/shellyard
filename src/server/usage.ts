@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import type { LimitReading, UsageLine, UsagePeriod, UsageSummary } from '../shared/types.js';
+import type { AccountLimits, LimitReading, UsageLine, UsagePeriod, UsageSummary } from '../shared/types.js';
 
 // Usage is what Claude Code itself reports. Each session ShellYard starts has a status-line command
 // that forwards Claude Code's status payload here. That payload carries the plan limits, and
@@ -31,6 +31,13 @@ const MAX_AMOUNT = 1e12;
 /** More than this between two reports of one session is not usage, it is a broken counter. */
 const MAX_COST_STEP = 1000;
 const MAX_TOKEN_STEP = 1e9;
+/** Accounts kept with their limits; more than this many is not one person's machine. */
+const MAX_ACCOUNTS = 8;
+/** An account whose readings all ended this long ago is forgotten. */
+const ACCOUNT_KEEP_MS = 7 * 24 * 3600_000;
+/** A stretch counted live is guarded this long: transcripts older than that are not read (see transcript-usage.ts). */
+const LIVE_KEEP_MS = 31 * 24 * 3600_000;
+const ACCOUNT_KEY = /^(a|loc):[0-9a-f]{16}$/;
 
 interface Amounts {
   label: string;
@@ -219,10 +226,15 @@ export class UsageStore {
    * status reports as they go. Both sources speak of the same running total, so when the
    * transcript later covers a stretch already counted live, that stretch is left out.
    */
-  private live = dict<{ from: number; to: number }>();
-  private limits: UsageSummary['limits'] = { fiveHour: null, sevenDay: null, readAt: null };
+  private live = dict<{ from: number; to: number; at: number }>();
+  /** Plan limits per Claude account (see accounts.ts): two accounts never share a reading. */
+  private accounts = dict<AccountLimits>();
+  /** The account each session last reported with. Sessions do not outlive the server, so neither does this. */
+  private readonly sessionAccounts = new Map<string, string>();
   /** Last running totals seen per session. Sessions do not outlive the server, so neither do these. */
   private readonly baselines = new Map<string, Baseline>();
+  /** What each session's reports added up to (see spent). */
+  private readonly spentBySession = new Map<string, number>();
   private dirty = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private readonly changeCbs: Array<() => void> = [];
@@ -262,7 +274,9 @@ export class UsageStore {
         if (!isRecord(r)) continue;
         const from = amount(r.from);
         const to = amount(r.to);
-        if (from !== null && to !== null && to >= from) this.live[id] = { from, to };
+        // A range saved before ranges were dated counts from now: it is guarded its full time.
+        const at = typeof r.at === 'number' && Number.isFinite(r.at) && r.at >= 0 ? r.at : this.deps.now();
+        if (from !== null && to !== null && to >= from) this.live[id] = { from, to, at };
       }
     }
     if (isRecord(raw.days)) {
@@ -272,14 +286,22 @@ export class UsageStore {
         if (isRecord(d.wsl)) this.days[key].wsl = { models: readAmounts(d.wsl.models), stories: readAmounts(d.wsl.stories) };
       }
     }
-    if (isRecord(raw.limits)) {
-      const fable = storedReading(raw.limits.fable);
-      this.limits = {
-        fiveHour: storedReading(raw.limits.fiveHour),
-        sevenDay: storedReading(raw.limits.sevenDay),
-        ...(fable && { fable }),
-        readAt: amount(raw.limits.readAt),
-      };
+    // Limits saved before they were kept per account (a single `limits`) are dropped: whose
+    // they were cannot be known, and the next report of each account brings them back.
+    if (isRecord(raw.accounts)) {
+      for (const [key, a] of Object.entries(raw.accounts)) {
+        if (!ACCOUNT_KEY.test(key) || !isRecord(a) || Object.keys(this.accounts).length >= MAX_ACCOUNTS) continue;
+        const fable = storedReading(a.fable);
+        this.accounts[key] = {
+          key,
+          label: text(a.label) ?? key,
+          fiveHour: storedReading(a.fiveHour),
+          sevenDay: storedReading(a.sevenDay),
+          ...(fable && { fable }),
+          // A time, not an amount: past the bound of amounts (see storedReading).
+          readAt: typeof a.readAt === 'number' && Number.isFinite(a.readAt) && a.readAt >= 0 ? a.readAt : null,
+        };
+      }
     }
   }
 
@@ -307,7 +329,15 @@ export class UsageStore {
   record(
     sessionId: string,
     p: StatusPayload,
-    ctx: { storyId: string | null; storyName: string | null; resumed?: boolean; conversationId?: string | null; wsl?: boolean },
+    ctx: {
+      storyId: string | null;
+      storyName: string | null;
+      resumed?: boolean;
+      conversationId?: string | null;
+      wsl?: boolean;
+      /** The Claude account the session is logged in to; null when it could not say. */
+      account?: { key: string; label: string } | null;
+    },
   ): void {
     const now = this.deps.now();
     let changed = false;
@@ -331,6 +361,7 @@ export class UsageStore {
     const tin = step(p.tokensIn, base.tokensIn, MAX_TOKEN_STEP);
     const tout = step(p.tokensOut, base.tokensOut, MAX_TOKEN_STEP);
     this.baselines.set(sessionId, { costUsd: cost.next, tokensIn: tin.next, tokensOut: tout.next });
+    if (cost.delta > 0) this.spentBySession.set(sessionId, (this.spentBySession.get(sessionId) ?? 0) + cost.delta);
 
     if (cost.delta > 0 || tin.delta > 0 || tout.delta > 0) {
       const key = dayKey(now);
@@ -358,30 +389,49 @@ export class UsageStore {
         if (range) {
           range.from = Math.min(range.from, base.costUsd);
           range.to = Math.max(range.to, cost.next);
+          range.at = now;
         } else {
-          this.live[ctx.conversationId] = { from: base.costUsd, to: cost.next };
+          this.live[ctx.conversationId] = { from: base.costUsd, to: cost.next, at: now };
         }
       }
       changed = true;
     }
 
-    const five = this.accept(p.fiveHour, this.limits.fiveHour, now) ? p.fiveHour : this.limits.fiveHour;
-    const seven = this.accept(p.sevenDay, this.limits.sevenDay, now) ? p.sevenDay : this.limits.sevenDay;
-    const storedFable = this.limits.fable ?? null;
-    const fable = this.accept(p.fable ?? null, storedFable, now) ? p.fable! : storedFable;
-    const accepted =
-      (five === p.fiveHour && p.fiveHour !== null) || (seven === p.sevenDay && p.sevenDay !== null) || (p.fable !== undefined && fable === p.fable);
-    if (accepted) {
-      if (!sameReading(five, this.limits.fiveHour) || !sameReading(seven, this.limits.sevenDay) || !sameReading(fable, storedFable)) changed = true;
-      // Fable's reading is kept only while there is one, so summaries without it stay as they were.
-      this.limits = { fiveHour: five, sevenDay: seven, ...(fable && { fable }), readAt: now };
-    }
+    // Limits are kept only for a session that says which account it is logged in to: put
+    // anywhere else, they could be another account's.
+    const who = ctx.account && ACCOUNT_KEY.test(ctx.account.key) ? ctx.account : null;
+    if (who && this.recordLimits(sessionId, who, p, now)) changed = true;
 
     if (changed) {
       this.dirty = true;
       this.scheduleSave();
       for (const cb of this.changeCbs) cb();
     }
+  }
+
+  /** Takes the limit readings of a report into its account's; returns whether anything changed. */
+  private recordLimits(sessionId: string, who: { key: string; label: string }, p: StatusPayload, now: number): boolean {
+    let changed = false;
+    if (this.sessionAccounts.get(sessionId) !== who.key) {
+      this.sessionAccounts.set(sessionId, who.key);
+      changed = true;
+    }
+    const known = this.accounts[who.key];
+    const held: AccountLimits = known ?? { key: who.key, label: who.label.slice(0, MAX_NAME), fiveHour: null, sevenDay: null, readAt: null };
+    const five = this.accept(p.fiveHour, held.fiveHour, now) ? p.fiveHour : held.fiveHour;
+    const seven = this.accept(p.sevenDay, held.sevenDay, now) ? p.sevenDay : held.sevenDay;
+    const storedFable = held.fable ?? null;
+    const fable = this.accept(p.fable ?? null, storedFable, now) ? p.fable! : storedFable;
+    const accepted =
+      (five === p.fiveHour && p.fiveHour !== null) || (seven === p.sevenDay && p.sevenDay !== null) || (p.fable !== undefined && fable === p.fable);
+    if (accepted) {
+      const label = who.label.slice(0, MAX_NAME);
+      if (!known || !sameReading(five, held.fiveHour) || !sameReading(seven, held.sevenDay) || !sameReading(fable, storedFable) || held.label !== label) changed = true;
+      // Fable's reading is kept only while there is one, so summaries without it stay as they were.
+      this.accounts[who.key] = { key: who.key, label, fiveHour: five, sevenDay: seven, ...(fable && { fable }), readAt: now };
+      this.pruneAccounts(now);
+    }
+    return changed;
   }
 
   /** How far a transcript has been read; null if never. */
@@ -448,9 +498,34 @@ export class UsageStore {
     for (const cb of this.changeCbs) cb();
   }
 
-  /** Forgets the running totals of a session that is gone. */
-  forgetSession(sessionId: string): void {
+  /**
+   * Forgets the running totals of a session that is gone. `keepSpent`: the session goes on in
+   * a new process (restarted in another worktree), and what it spent so far is still its own.
+   */
+  forgetSession(sessionId: string, opts: { keepSpent?: boolean } = {}): void {
     this.baselines.delete(sessionId);
+    if (!opts.keepSpent) this.spentBySession.delete(sessionId);
+    if (this.sessionAccounts.delete(sessionId)) for (const cb of this.changeCbs) cb();
+  }
+
+  /**
+   * What a session has spent since it started here: the sum of what its reports added. A
+   * session continuing a conversation starts from that conversation's earlier totals, which
+   * are not its own; this is. Null before its first report.
+   */
+  spent(sessionId: string): number | null {
+    return this.baselines.has(sessionId) || this.spentBySession.has(sessionId) ? (this.spentBySession.get(sessionId) ?? 0) : null;
+  }
+
+  /** Keeps the accounts in use or with a reading in force or ended recently; at most MAX_ACCOUNTS. */
+  private pruneAccounts(now: number): void {
+    const latest = (a: AccountLimits): number => Math.max(a.fiveHour?.resetsAt ?? 0, a.sevenDay?.resetsAt ?? 0, a.fable?.resetsAt ?? 0);
+    const inUse = new Set(this.sessionAccounts.values());
+    for (const [key, a] of Object.entries(this.accounts)) if (!inUse.has(key) && latest(a) < now - ACCOUNT_KEEP_MS) delete this.accounts[key];
+    const keys = Object.values(this.accounts)
+      .sort((a, b) => (b.readAt ?? 0) - (a.readAt ?? 0))
+      .map((a) => a.key);
+    for (const key of keys.slice(MAX_ACCOUNTS)) delete this.accounts[key];
   }
 
   /** Today plus the previous `days - 1` calendar days. */
@@ -497,7 +572,10 @@ export class UsageStore {
 
   summary(): UsageSummary {
     return {
-      limits: { ...this.limits },
+      accounts: Object.values(this.accounts)
+        .map((a) => ({ ...a }))
+        .sort((a, b) => (b.readAt ?? 0) - (a.readAt ?? 0)),
+      sessionAccounts: Object.fromEntries(this.sessionAccounts),
       today: this.period(1),
       week: this.period(7),
       month: this.period(30),
@@ -529,11 +607,15 @@ export class UsageStore {
     if (!this.dirty) return;
     const oldest = dayKey(this.deps.now(), KEEP_DAYS);
     for (const key of Object.keys(this.days)) if (key < oldest) delete this.days[key];
+    // A stretch counted live of a conversation whose transcript is never read here (Claude Code in
+    // WSL keeps it in Linux) would otherwise stay for good; past this age none is read anyway.
+    const liveCutoff = this.deps.now() - LIVE_KEEP_MS;
+    for (const [id, r] of Object.entries(this.live)) if (r.at < liveCutoff) delete this.live[id];
     try {
       const tmp = `${this.deps.file}.tmp`;
       // Transcripts no longer on disk need no reading position kept.
       for (const file of Object.keys(this.files)) if (!existsSync(file)) delete this.files[file];
-      writeFileSync(tmp, JSON.stringify({ version: FILE_VERSION, days: this.days, limits: this.limits, files: this.files, names: this.names, live: this.live }, null, 1));
+      writeFileSync(tmp, JSON.stringify({ version: FILE_VERSION, days: this.days, accounts: this.accounts, files: this.files, names: this.names, live: this.live }, null, 1));
       renameSync(tmp, this.deps.file);
       this.dirty = false;
     } catch {

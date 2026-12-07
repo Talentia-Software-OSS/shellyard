@@ -8,7 +8,7 @@ import { normalizeFont } from './fonts.js';
 import { findConversation } from './conversations.js';
 import type { RestoreEntry } from './restore.js';
 import { ClaudeLaunchError, cleanupClaudeLaunch, prepareClaudeLaunch, withoutClaudeSessionMarkers, type HookRequest } from './claude-launch.js';
-import { isWslCommand } from './wsl.js';
+import { isWslCommand, wslResumeArgs } from './wsl.js';
 import type { Config } from './config.js';
 import { headOf, isInside, samePath, worktreesOf } from './git.js';
 import { isTerminalReport } from './input.js';
@@ -91,6 +91,8 @@ interface Entry {
    * holds the transcript, else starts it (the server cannot look there; see wsl.ts).
    */
   resumeIfPresent: boolean;
+  /** Arguments for Claude Code of the server's own (a schedule's permission mode), kept for every start. */
+  claudeArgs: string[];
 }
 
 /**
@@ -219,7 +221,7 @@ export class SessionManager {
    * Creates a session. A bad folder, an unknown command or a failed start does not throw:
    * the session is created already exited, carrying the reason, so the UI can show it.
    */
-  create(req: CreateSessionRequest, opts: { continueConversation?: string; conversation?: Conversation | null } = {}): SessionInfo {
+  create(req: CreateSessionRequest, opts: { continueConversation?: string; conversation?: Conversation | null; claudeArgs?: string[] } = {}): SessionInfo {
     const now = this.deps.now();
     const id = randomUUID();
     let profile: Profile | undefined;
@@ -251,7 +253,7 @@ export class SessionManager {
 
     const kind: SessionKind = req.resume !== undefined ? 'claude' : (req.kind ?? profile?.kind ?? 'shell');
     const command = (req.command ?? (inWsl ? 'wsl' : profile?.command) ?? '').trim();
-    const args = req.args ?? (inWsl && conversation ? ['-d', inWsl, '--cd', conversation.cwd] : (profile?.args ?? []));
+    const args = req.args ?? (inWsl && conversation ? wslResumeArgs(inWsl, conversation.cwd, conversation.wslConfigDir) : (profile?.args ?? []));
     const story = req.storyId ? this.story(req.storyId) : undefined;
     // A session started inside a story works in the story's folder unless told otherwise.
     const cwd = (inWsl ? '' : conversation?.cwd) || (req.cwd ?? '').trim() || story?.cwd || profile?.cwd || homedir();
@@ -301,6 +303,9 @@ export class SessionManager {
       pendingCommand: null,
       ready: false,
       resumeIfPresent: kind === 'claude' && opts.continueConversation !== undefined && !conversation,
+      // Given by the server (never by a request): for Claude Code, not for the launcher's command,
+      // which in WSL is wsl.exe's (see prepareClaudeLaunch).
+      claudeArgs: kind === 'claude' ? [...(opts.claudeArgs ?? [])] : [],
     };
     this.entries.set(id, entry);
 
@@ -344,6 +349,7 @@ export class SessionManager {
           hookScriptPath: this.deps.hookScriptPath,
           statusScriptPath: this.deps.statusScriptPath,
           extraArgs: args,
+          claudeArgs: entry.claudeArgs,
           resumeId,
           conversationId: entry.conversationId ?? undefined,
           // Claude Code inside WSL: ShellYard's arguments go in through the shell in Linux.
@@ -649,6 +655,7 @@ export class SessionManager {
       storyId: e.info.storyId,
       model: e.launchModel,
       conversationId: e.conversationId,
+      ...(e.claudeArgs.length > 0 ? { claudeArgs: e.claudeArgs } : {}),
       background: e.info.background,
       font: e.info.font,
     };

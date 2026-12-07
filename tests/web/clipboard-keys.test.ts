@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ALT_V, CTRL_V, clearAfterCopy, copyText, ctrlCCopies, imagePasteKeys, onServerMachine, rightClickAction, watchClipboardRead } from '../../src/web/clipboard-keys.js';
+import { ALT_V, CTRL_V, clearAfterCopy, copyText, ctrlCCopies, imagePasteKeys, onServerMachine, rightClickAction, rightClickKeptFromProgram, watchClipboardRead } from '../../src/web/clipboard-keys.js';
 
 const IMAGE = ['image/png'];
 const base = { kind: 'claude' as const, types: IMAGE, hostname: 'localhost', isElectron: false, platform: 'Windows' };
@@ -199,5 +199,16 @@ describe('watchClipboardRead', () => {
     await settled();
     expect(unknown()).toBe(false);
     expect(throwing()).toBe(false);
+  });
+});
+
+describe('rightClickKeptFromProgram', () => {
+  it('keeps a Shift+right press from a program that takes the mouse', () => {
+    expect(rightClickKeptFromProgram({ button: 2, shiftKey: true, programHasMouse: true })).toBe(true);
+  });
+  it('leaves every other press alone', () => {
+    expect(rightClickKeptFromProgram({ button: 2, shiftKey: false, programHasMouse: true })).toBe(false);
+    expect(rightClickKeptFromProgram({ button: 2, shiftKey: true, programHasMouse: false })).toBe(false);
+    expect(rightClickKeptFromProgram({ button: 0, shiftKey: true, programHasMouse: true })).toBe(false);
   });
 });

@@ -1,8 +1,8 @@
 import { useRef, useState } from 'react';
 import { api } from '../api.js';
-import type { EffectsLevel } from '../effects.js';
+import type { BarLimits, EffectsLevel } from '../effects.js';
 import { downloadJson, launchersFileName } from '../launchers-file.js';
-import { setEffects, setSound, setTheme, useStore } from '../store.js';
+import { setBarLimits, setEffects, setSound, setTheme, useStore } from '../store.js';
 import type { ThemeChoice } from '../theme.js';
 import { SettingsIcon } from './icons.js';
 import { LaunchersImportDialog } from './LaunchersImportDialog.js';
@@ -11,7 +11,7 @@ import { SoundsDialog } from './SoundsDialog.js';
 
 /** Theme, effects and sound, the same choices as before, behind one button in the header; also the launchers to and from a file. */
 export function SettingsMenu({ onRecentErrors }: { onRecentErrors: () => void }): React.JSX.Element {
-  const { effects, sound, themeChoice } = useStore();
+  const { effects, sound, themeChoice, barLimits } = useStore();
   // Outside the panel, so that the dialog stays open when the panel closes.
   const [sounds, setSounds] = useState(false);
   const [importing, setImporting] = useState<{ fileName: string; doc: unknown } | null>(null);
@@ -60,6 +60,14 @@ export function SettingsMenu({ onRecentErrors }: { onRecentErrors: () => void })
                 <option value="full">Full</option>
                 <option value="reduced">Reduced</option>
                 <option value="off">Off</option>
+              </select>
+            </label>
+            <label title="The plan limits shown in the top bar: Claude Code's current session (the 5-hour window), its current week, or both">
+              <span>Top bar limits</span>
+              <select value={barLimits} onChange={(e) => setBarLimits(e.target.value as BarLimits)}>
+                <option value="both">Session and week</option>
+                <option value="session">Current session</option>
+                <option value="week">Current week</option>
               </select>
             </label>
             <label className="check" title="A soft chime when a session starts waiting for you">

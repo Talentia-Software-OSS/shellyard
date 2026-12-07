@@ -6,7 +6,7 @@ import '@xterm/xterm/css/xterm.css';
 import { useEffect, useRef, useState } from 'react';
 import type { TerminalBackground, TerminalFont } from '../../shared/types.js';
 import { backgroundUrl } from '../api.js';
-import { browserPlatform, clearAfterCopy, copyText, ctrlCCopies, imagePasteKeys, inDesktopApp, rightClickAction, watchClipboardRead } from '../clipboard-keys.js';
+import { browserPlatform, clearAfterCopy, copyText, ctrlCCopies, imagePasteKeys, inDesktopApp, rightClickAction, rightClickKeptFromProgram, watchClipboardRead } from '../clipboard-keys.js';
 import type { DesktopBridge } from '../notify.js';
 import { getSocket, getState, onThemeChange } from '../store.js';
 import { hostStyle, terminalFont, terminalLook } from '../terminal-look.js';
@@ -377,6 +377,14 @@ export function TerminalView(props: {
       if (keys) term.input(keys, true);
     };
     el.addEventListener('contextmenu', onContextMenu, true);
+    // Shift+right-click is for the menu: the press must not reach a program that takes the mouse.
+    // Caught here, before xterm's own listener below this element sends it; the menu still opens.
+    const onMouseDown = (e: MouseEvent): void => {
+      if (!rightClickKeptFromProgram({ button: e.button, shiftKey: e.shiftKey, programHasMouse: term.modes.mouseTrackingMode !== 'none' })) return;
+      e.stopPropagation();
+      term.focus();
+    };
+    el.addEventListener('mousedown', onMouseDown, true);
     // Asked of the browser once for the page, ahead of the first click: the answer takes a moment.
     clipboardReadRefused();
 
@@ -459,6 +467,7 @@ export function TerminalView(props: {
       el.removeEventListener('focusout', onFocusOut);
       el.removeEventListener('paste', onPaste, true);
       el.removeEventListener('contextmenu', onContextMenu, true);
+      el.removeEventListener('mousedown', onMouseDown, true);
       offTouch();
       el.removeEventListener('compositionstart', onCompositionStart);
       el.removeEventListener('compositionend', onCompositionEnd);
