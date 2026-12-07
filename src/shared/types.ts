@@ -153,6 +153,11 @@ export interface SessionInfo {
   liveCwd: string | null;
   /** While the session is blocked: what it asks, as far as Claude Code said. */
   pending: PendingRequest | null;
+  /**
+   * Set when Claude Code ended (SessionEnd) in a process that runs on, such as `claude; exec bash`:
+   * its conversation is free to resume elsewhere. Absent while Claude Code runs.
+   */
+  claudeEnded?: true;
 }
 
 export interface SessionGit {

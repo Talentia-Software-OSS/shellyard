@@ -253,7 +253,7 @@ async function serve(
     usage,
     now: Date.now,
     storyOf: (conversationId) => {
-      const sessionId = manager.openConversations().get(conversationId);
+      const sessionId = manager.heldConversations().get(conversationId);
       const storyId = sessionId ? manager.get(sessionId)?.storyId : null;
       const story = storyId ? stories.list().find((s) => s.id === storyId) : undefined;
       return { storyId: story?.id ?? null, storyName: story?.name ?? null };

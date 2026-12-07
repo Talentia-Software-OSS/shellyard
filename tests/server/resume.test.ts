@@ -36,15 +36,17 @@ describe('sessions and conversations', () => {
   let mgr: SessionManager;
   let work = '';
   let known: Conversation[];
+  let clock = 0;
 
   beforeEach(() => {
+    clock = Date.now();
     ptys = fakePtyFactory();
     work = join(home.dir(), 'work');
     mkdirSync(work);
     known = [{ id: CONV, cwd: work, title: 'Export bug fix', updatedAt: 5 }];
     mgr = new SessionManager({
       ptyFactory: ptys.factory,
-      now: Date.now,
+      now: () => clock,
       config: defaultConfig,
       port: 1,
       hookToken: 'h',
@@ -90,6 +92,66 @@ describe('sessions and conversations', () => {
     ptys.last().exit(0);
     expect(mgr.create({ resume: CONV }).status).toBe('idle');
     expect(mgr.get(first.id)!.status).toBe('exited');
+  });
+
+  it('frees the conversation once Claude Code ends in a shell kept open, and holds it again when it is back', () => {
+    const first = mgr.create({ resume: CONV });
+    mgr.hook(first.id, 'SessionEnd', false);
+    // `claude; exec bash`: the process runs on, the conversation is no longer open in it.
+    expect(mgr.get(first.id)!.status).not.toBe('exited');
+    expect(mgr.openConversations().has(CONV)).toBe(false);
+    // Its costs, read later, still count under the session it belongs to.
+    expect(mgr.heldConversations().get(CONV)).toBe(first.id);
+    const second = mgr.create({ resume: CONV });
+    expect(second.status).toBe('idle');
+    expect(mgr.openConversations().get(CONV)).toBe(second.id);
+  });
+
+  it('tells the page Claude Code ended, and that it is back', () => {
+    const s = mgr.create({ resume: CONV });
+    expect(mgr.get(s.id)!.claudeEnded).toBeUndefined();
+    mgr.hook(s.id, 'SessionEnd', false);
+    expect(mgr.get(s.id)!.claudeEnded).toBe(true);
+    clock += 6000;
+    mgr.hook(s.id, 'UserPromptSubmit', false);
+    expect(mgr.get(s.id)!.claudeEnded).toBeUndefined();
+  });
+
+  it('holds the conversation again when Claude Code reports after its SessionEnd, not on a late report', () => {
+    const s = mgr.create({ resume: CONV });
+    mgr.hook(s.id, 'SessionEnd', false);
+    // Sent by the Claude Code that ended, arriving just after its SessionEnd.
+    clock += 1000;
+    mgr.noteStatusLine(s.id);
+    mgr.hook(s.id, 'Stop', false);
+    expect(mgr.openConversations().has(CONV)).toBe(false);
+    clock += 5000;
+    mgr.noteStatusLine(s.id);
+    expect(mgr.openConversations().get(CONV)).toBe(s.id);
+    mgr.hook(s.id, 'SessionEnd', false);
+    clock += 6000;
+    mgr.hook(s.id, 'UserPromptSubmit', false);
+    expect(mgr.openConversations().get(CONV)).toBe(s.id);
+  });
+
+  it('counts costs under the session running the conversation, not one where it ended', () => {
+    const older = mgr.create({ profileId: 'builtin-claude', cwd: work });
+    const ended = mgr.create({ resume: CONV });
+    mgr.hook(ended.id, 'SessionEnd', false);
+    mgr.setConversation(older.id, CONV);
+    expect(mgr.heldConversations().get(CONV)).toBe(older.id);
+  });
+
+  it('after a restart, gives a conversation to the session running it, not to one where it ended', () => {
+    const first = mgr.create({ resume: CONV });
+    mgr.hook(first.id, 'SessionEnd', false);
+    const second = mgr.create({ resume: CONV });
+    const entries = mgr.restorable();
+    expect(entries.map((e) => e.conversationId)).toEqual([null, CONV]);
+    expect(second.status).toBe('idle');
+    // Alone with it, the session where Claude Code ended keeps it.
+    ptys.last().exit(0);
+    expect(mgr.restorable().map((e) => e.conversationId)).toEqual([CONV]);
   });
 
   it('a new Claude session is not marked as resumed, and its conversation is its own id', () => {

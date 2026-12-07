@@ -26,11 +26,15 @@ export function ConversationsView(): React.JSX.Element {
     }
   }, []);
 
-  // Which conversations are open here changes as sessions start and end.
-  const liveCount = sessions.filter((s) => s.status !== 'exited').length;
+  // Which conversations are open here changes as sessions start and end, and as Claude Code ends
+  // in a session whose shell runs on.
+  const holding = sessions
+    .filter((s) => s.status !== 'exited' && !s.claudeEnded)
+    .map((s) => s.id)
+    .join(' ');
   useEffect(() => {
     void load();
-  }, [load, liveCount]);
+  }, [load, holding]);
 
   const resume = async (c: ConversationItem): Promise<void> => {
     setBusy(c.id);

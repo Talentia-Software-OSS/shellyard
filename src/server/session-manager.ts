@@ -60,6 +60,11 @@ const ECHO_WINDOW_MS = 500;
 const REPAINT_WINDOW_MS = 1500;
 /** A stopped process not reported gone after this long is not waited for any more. */
 const DYING_MS = 10000;
+/**
+ * After SessionEnd, reports this recent are taken for late ones from the Claude Code that ended
+ * (a status line is sent with a 2 s timeout, and in WSL through a Node started for it).
+ */
+const ENDED_GRACE_MS = 5000;
 
 interface Entry {
   info: SessionInfo;
@@ -86,6 +91,13 @@ interface Entry {
   pendingCommand: { requestId: string; command: string | null } | null;
   /** Claude Code has drawn its main screen (its first status line came): typing now reaches it. */
   ready: boolean;
+  /**
+   * Claude Code ended (SessionEnd) in a process still running, such as `claude; exec bash`: its
+   * conversation is free to resume elsewhere until another hook or status line says it is back.
+   */
+  claudeEnded: boolean;
+  /** When the last SessionEnd came (see ENDED_GRACE_MS). */
+  endedAt: number;
   /**
    * Claude Code in WSL, brought back after a restart: it continues its conversation if Linux
    * holds the transcript, else starts it (the server cannot look there; see wsl.ts).
@@ -302,6 +314,8 @@ export class SessionManager {
       asked: null,
       pendingCommand: null,
       ready: false,
+      claudeEnded: false,
+      endedAt: 0,
       resumeIfPresent: kind === 'claude' && opts.continueConversation !== undefined && !conversation,
       // Given by the server (never by a request): for Claude Code, not for the launcher's command,
       // which in WSL is wsl.exe's (see prepareClaudeLaunch).
@@ -407,6 +421,7 @@ export class SessionManager {
     info.pending = null;
     entry.asked = null;
     entry.ready = false;
+    this.setClaudeEnded(entry, false);
     info.cwd = cwd;
     if (info.kind === 'claude') {
       if (entry.conversationId) entry.retired.add(entry.conversationId);
@@ -585,13 +600,43 @@ export class SessionManager {
     return { ...e.info };
   }
 
-  /** Conversation id → the session holding it, for the Claude sessions still running. */
+  /**
+   * Conversation id → the session holding it, for the Claude sessions whose Claude Code is still
+   * running. One that ended (SessionEnd) in a shell kept open is free to resume elsewhere.
+   */
   openConversations(): Map<string, string> {
     const open = new Map<string, string>();
     for (const e of this.entries.values()) {
-      if (e.conversationId && e.info.status !== 'exited') open.set(e.conversationId, e.info.id);
+      if (e.conversationId && e.info.status !== 'exited' && !e.claudeEnded) open.set(e.conversationId, e.info.id);
     }
     return open;
+  }
+
+  /**
+   * Conversation id → the session it belongs to, for every session not exited, Claude Code
+   * running or not: what its costs, read later from the transcript, are counted under.
+   */
+  heldConversations(): Map<string, string> {
+    const held = new Map<string, string>();
+    // A session whose Claude Code runs wins over one where it ended on the same conversation.
+    const live = [...this.entries.values()].filter((e) => e.conversationId && e.info.status !== 'exited');
+    for (const e of [...live.filter((x) => x.claudeEnded), ...live.filter((x) => !x.claudeEnded)]) held.set(e.conversationId!, e.info.id);
+    return held;
+  }
+
+  /** Marks Claude Code ended or running again in a session, telling the page when that changes. */
+  private setClaudeEnded(e: Entry, ended: boolean): void {
+    if (ended) e.endedAt = this.deps.now();
+    if (e.claudeEnded === ended) return;
+    e.claudeEnded = ended;
+    if (ended) e.info.claudeEnded = true;
+    else delete e.info.claudeEnded;
+    this.emitChange();
+  }
+
+  /** A report other than SessionEnd: Claude Code runs again, unless it is a late one from the one that ended. */
+  private noteClaudeRunning(e: Entry): void {
+    if (e.claudeEnded && this.deps.now() - e.endedAt >= ENDED_GRACE_MS) this.setClaudeEnded(e, false);
   }
 
   /** The conversation a session holds, as far as is known. */
@@ -663,7 +708,15 @@ export class SessionManager {
 
   /** What would be needed to start the running sessions again after a restart. */
   restorable(): RestoreEntry[] {
-    return [...this.entries.values()].filter((e) => e.info.status !== 'exited').map((e) => this.describe(e));
+    const open = this.openConversations();
+    return [...this.entries.values()]
+      .filter((e) => e.info.status !== 'exited')
+      .map((e) => {
+        const entry = this.describe(e);
+        // Claude Code ended here and the conversation went on in another session: it is that one's.
+        if (e.claudeEnded && e.conversationId && open.has(e.conversationId)) entry.conversationId = null;
+        return entry;
+      });
   }
 
   private emitClosed(e: Entry): void {
@@ -727,6 +780,9 @@ export class SessionManager {
     else if (name === 'PostToolUse' || name === 'UserPromptSubmit' || name === 'Stop' || name === 'SessionEnd') e.asked = null;
     // Claude Code is gone: until another one draws its screen, nothing typed would reach it.
     if (name === 'SessionEnd') e.ready = false;
+    // Gone, its conversation may be resumed elsewhere; any other hook means one runs here again.
+    if (name === 'SessionEnd') this.setClaudeEnded(e, true);
+    else this.noteClaudeRunning(e);
     this.dispatch(e, { type: 'hook', name, idleReminder });
     // A request that never blocked the session was settled without the user (another hook,
     // the permission mode): the session has moved on, and the request with it. While blocked,
@@ -746,7 +802,10 @@ export class SessionManager {
   /** A Claude session reported a status line: its main screen is up. */
   noteStatusLine(id: string): void {
     const e = this.entries.get(id);
-    if (e) e.ready = true;
+    if (!e) return;
+    if (e.claudeEnded && this.deps.now() - e.endedAt < ENDED_GRACE_MS) return;
+    e.ready = true;
+    this.noteClaudeRunning(e);
   }
 
   /** The Bash command of the request on screen, as Claude Code sent it; null once it is gone. */
