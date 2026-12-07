@@ -56,21 +56,6 @@ export function placeOnScreen(bounds, areas, home) {
   return { x: Math.round(home.x + (home.width - width) / 2), y: Math.round(home.y + (home.height - height) / 2), width, height };
 }
 
-/** Chromium's zoom levels: 0 is 100%, each step of 0.5 about 10% more or less (25% to 500%). */
-export const ZOOM_STEP = 0.5;
-const ZOOM_MIN = -7.5;
-const ZOOM_MAX = 8.5;
-
-/**
- * A zoom level the app can apply: a saved or computed one kept between 25% and 500%, on a step;
- * 0 (100%) for anything else.
- */
-export function zoomLevelOf(raw) {
-  if (typeof raw !== 'number' || !Number.isFinite(raw)) return 0;
-  const stepped = Math.round(raw / ZOOM_STEP) * ZOOM_STEP;
-  return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, stepped)) || 0;
-}
-
 /**
  * The items of the menu a right-click opens, from what Electron says about the place clicked
  * (`params` of webContents' context-menu event): Copy and Paste as in any Windows program, Cut

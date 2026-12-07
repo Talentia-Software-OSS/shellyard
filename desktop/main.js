@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { ensureServer, pageAddress, restartServer, writeLauncherPage } from '@talentiaoss/shellyard/launcher';
 import { findNode, realNode } from './find-node.js';
 import { adoptLoginPath } from './login-env.js';
-import { contextMenuItems, detachedSessionOf, isDetachedWindowUrl, placeOnScreen, raise, ZOOM_STEP, zoomLevelOf } from './windows.js';
+import { contextMenuItems, detachedSessionOf, isDetachedWindowUrl, placeOnScreen, raise } from './windows.js';
 import { AUTO_CHECK_EVERY_MS, checkForUpdate, DEFAULT_UPDATE_REPO, isRepoName } from './updates.js';
 
 const isMac = process.platform === 'darwin';
@@ -48,34 +48,14 @@ function updateRepo() {
 
 const settingsFile = () => join(app.getPath('userData'), 'desktop-settings.json');
 
-/**
- * The app's own choices, kept beside its other data: whether to check by itself, the version
- * last notified, and the zoom of its windows.
- */
+/** The app's own choices, kept beside its other data: whether to check by itself, and the version last notified. */
 function readSettings() {
   try {
     const raw = JSON.parse(readFileSync(settingsFile(), 'utf8'));
-    return {
-      autoCheckUpdates: raw?.autoCheckUpdates === true,
-      notifiedVersion: typeof raw?.notifiedVersion === 'string' ? raw.notifiedVersion : null,
-      zoomLevel: zoomLevelOf(raw?.zoomLevel),
-    };
+    return { autoCheckUpdates: raw?.autoCheckUpdates === true, notifiedVersion: typeof raw?.notifiedVersion === 'string' ? raw.notifiedVersion : null };
   } catch {
-    return { autoCheckUpdates: false, notifiedVersion: null, zoomLevel: 0 };
+    return { autoCheckUpdates: false, notifiedVersion: null };
   }
-}
-
-/**
- * The zoom of the app's windows, kept in its settings: Chromium keeps zoom per host name, and the
- * page's host name changes at every start of the server (see pageAddress), so it would be lost.
- */
-let zoomLevel = 0;
-
-/** Applies a zoom level to every window of the app, and keeps it for the next start. */
-function setZoom(level) {
-  zoomLevel = zoomLevelOf(level);
-  for (const w of BrowserWindow.getAllWindows()) w.webContents.setZoomLevel(zoomLevel);
-  writeSettings({ zoomLevel });
 }
 
 function writeSettings(patch) {
@@ -231,22 +211,7 @@ function buildMenus() {
           ]
         : []),
       { role: 'editMenu' },
-      {
-        label: 'View',
-        submenu: [
-          { role: 'reload' },
-          { role: 'toggleDevTools' },
-          { type: 'separator' },
-          // By hand, not by role: the zoom is kept for the next start (see setZoom), and Ctrl+=
-          // zooms in as in a browser, besides Ctrl+Plus (Ctrl+Shift+= on most keyboards).
-          { label: 'Actual Size', accelerator: 'CommandOrControl+0', click: () => setZoom(0) },
-          { label: 'Zoom In', accelerator: 'CommandOrControl+Plus', click: () => setZoom(zoomLevel + ZOOM_STEP) },
-          { label: 'Zoom In', accelerator: 'CommandOrControl+=', visible: false, acceleratorWorksWhenHidden: true, click: () => setZoom(zoomLevel + ZOOM_STEP) },
-          { label: 'Zoom Out', accelerator: 'CommandOrControl+-', click: () => setZoom(zoomLevel - ZOOM_STEP) },
-          { type: 'separator' },
-          { role: 'togglefullscreen' },
-        ],
-      },
+      { label: 'View', submenu: [{ role: 'reload' }, { role: 'toggleDevTools' }, { type: 'separator' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' }, { role: 'togglefullscreen' }] },
       { role: 'windowMenu' },
       ...(isMac ? [] : [{ label: 'Help', submenu: [...updateMenuItems(), { type: 'separator' }, { label: `ShellYard ${app.getVersion()}`, enabled: false }] }]),
     ]),
@@ -343,7 +308,6 @@ async function createWindow() {
   // token. The page's address changes at every start, so what earlier ones stored is of no use.
   const ses = session.fromPartition('shellyard');
   await ses.clearStorageData();
-  zoomLevel = readSettings().zoomLevel;
 
   // The preload gives the page one call, showWindow (see preload.cjs), and nothing else.
   const webPreferences = { contextIsolation: true, nodeIntegration: false, sandbox: true, session: ses, preload: join(here, 'preload.cjs') };
@@ -385,9 +349,6 @@ async function createWindow() {
       const owner = BrowserWindow.fromWebContents(contents);
       Menu.buildFromTemplate(items).popup(owner ? { window: owner } : {});
     });
-    // Every page of the app opens at the zoom kept; Ctrl+wheel changes it as the menu does.
-    contents.on('did-finish-load', () => contents.setZoomLevel(zoomLevel));
-    contents.on('zoom-changed', (_e, direction) => setZoom(zoomLevel + (direction === 'in' ? ZOOM_STEP : -ZOOM_STEP)));
     contents.on('did-create-window', (child) => {
       lockDown(child.webContents);
       keepOnScreen(child);
