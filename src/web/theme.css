@@ -4914,6 +4914,15 @@ button.worktree-chip[aria-expanded='true'] {
     height: 100dvh;
   }
 
+  /* The limits fit the phone's top bar: the account and reset time are in the pill's title. */
+  .cluster-account {
+    max-width: 64px;
+  }
+
+  .cluster-reset {
+    display: none;
+  }
+
   .app,
   .app:has(.sidebar.folded) {
     grid-template-columns: minmax(0, 1fr);

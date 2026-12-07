@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 // @ts-expect-error plain JavaScript module of the desktop app, without types
-import { detachedSessionOf, isDetachedWindowUrl, placeOnScreen, raise } from '../../desktop/windows.js';
+import { detachedSessionOf, isDetachedWindowUrl, placeOnScreen, raise, zoomLevelOf } from '../../desktop/windows.js';
 
 const ORIGIN = 'http://0123456789abcdef0123456789abcdef.localhost:7717';
 const ID = '0f8fad5b-d9cb-469f-a165-70867728950e';
@@ -98,5 +98,19 @@ describe('contextMenuItems', () => {
     expect(contextMenuItems({ isEditable: false, selectionText: 'hello', editFlags: { canCopy: true } }).map((i: { role: string }) => i.role)).toEqual(['copy']);
     expect(contextMenuItems({ isEditable: false, selectionText: '', editFlags: {} })).toEqual([]);
     expect(contextMenuItems(undefined)).toEqual([]);
+  });
+});
+
+describe('zoomLevelOf', () => {
+  it('keeps a saved zoom level on a step, between 25% and 500%', () => {
+    expect(zoomLevelOf(1)).toBe(1);
+    expect(zoomLevelOf(-1.5)).toBe(-1.5);
+    expect(zoomLevelOf(0.74)).toBe(0.5);
+    expect(zoomLevelOf(40)).toBe(8.5);
+    expect(zoomLevelOf(-40)).toBe(-7.5);
+  });
+
+  it('takes anything else for 100%', () => {
+    for (const raw of [undefined, null, '2', Number.NaN, Number.POSITIVE_INFINITY, -0.1]) expect(Object.is(zoomLevelOf(raw), 0)).toBe(true);
   });
 });
