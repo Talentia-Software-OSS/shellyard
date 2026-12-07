@@ -53,6 +53,8 @@ export function runningDistros(): Promise<string[]> {
 
 export class WslConversations {
   private known: Known[] = [];
+  /** Learned but not yet in the file (writing it failed). */
+  private unsaved = false;
   /** The conversations the list showed or locate found, by id: the last one seen, and the one in each distribution. */
   private seen = new Map<string, Conversation>();
   private seenIn = new Map<string, Conversation>();
@@ -84,14 +86,22 @@ export class WslConversations {
   learn(distro: string, transcriptPath: string): void {
     const dir = projectsDirOf(transcriptPath);
     if (!dir || !DISTRO.test(distro)) return;
-    if (this.known.some((k) => k.distro.toLowerCase() === distro.toLowerCase() && k.dir === dir)) return;
-    this.known.push({ distro, dir });
+    if (!this.known.some((k) => k.distro.toLowerCase() === distro.toLowerCase() && k.dir === dir)) {
+      this.known.push({ distro, dir });
+      this.unsaved = true;
+    }
+    if (this.unsaved) this.save();
+  }
+
+  /** Keeps what was learned in the file; a failure is tried again at the next hook, known folder or not. */
+  private save(): void {
     try {
       const tmp = `${this.deps.file}.tmp`;
       writeFileSync(tmp, JSON.stringify({ known: this.known }, null, 1));
       renameSync(tmp, this.deps.file);
+      this.unsaved = false;
     } catch {
-      // Learned again at the next hook.
+      // Still unsaved: the next hook tries again.
     }
   }
 

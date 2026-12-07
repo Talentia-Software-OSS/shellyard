@@ -89,6 +89,15 @@ describe('status-line forwarder', () => {
       expect(decodeURIComponent((await heard({ CLAUDE_CONFIG_DIR: './cfg' }, started)).got[0]!.home as string)).toBe(join(project, 'cfg'));
     });
 
+    it('percent-encodes spaces at the ends and control characters, which a header would trim or refuse', async () => {
+      for (const home of ['/home/u/cfg ', ' /home/u/cfg', '/home/u/a\nb', '/home/u/a\tb']) {
+        const { got } = await heard({ SHELLYARD_CLAUDE_HOME: home, WSL_DISTRO_NAME: 'Ubuntu' });
+        expect(got).toHaveLength(1);
+        expect(got[0]!.home).toMatch(/^[\x21-\x7e]+$/);
+        expect(decodeURIComponent(got[0]!.home as string)).toBe(home);
+      }
+    });
+
     it('percent-encodes what a header cannot carry, so that the path comes back whole', async () => {
       const odd = join(configDir, 'Mădălina 日本 100%');
       const { got } = await heard({ CLAUDE_CONFIG_DIR: odd });

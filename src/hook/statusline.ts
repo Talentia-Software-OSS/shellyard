@@ -21,12 +21,14 @@ async function readStdin(): Promise<Buffer> {
 
 /**
  * A header value for any path: a header carries only single bytes, and fetch refuses the whole
- * request over a character past them (a home folder named in Cyrillic). What is past ASCII, and
- * %, is percent-encoded, so decodeURIComponent gives the path back and a plain one goes as it is.
+ * request over a character past them (a home folder named in Cyrillic) or a control character (a
+ * newline), and trims spaces at either end (a folder whose name ends in one). What is past ASCII,
+ * controls, spaces and % are percent-encoded, so decodeURIComponent gives the path back whole and
+ * a plain one goes as it is.
  */
 function headerPath(path: string): string | null {
   try {
-    return path.replace(/[%\u0080-￿]+/g, (s) => encodeURIComponent(s));
+    return path.replace(/[\u0000-\u0020%\u007f-\uffff]+/g, (s) => encodeURIComponent(s));
   } catch {
     // Half a surrogate pair, which no encoding takes.
     return null;

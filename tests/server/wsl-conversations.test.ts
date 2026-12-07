@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { projectsDirOf, uncPath, WslConversations } from '../../src/server/wsl-conversations.js';
@@ -62,6 +62,17 @@ describe('WslConversations', () => {
   const known = (): unknown => (JSON.parse(readFileSync(file(), 'utf8')) as { known: unknown }).known;
 
   describe('learn', () => {
+    it('saves a folder it failed to save at the next hook, even one it knows already', () => {
+      const { s } = store();
+      // The temporary file cannot be written: a folder stands in its place.
+      mkdirSync(`${file()}.tmp`);
+      s.learn('Ubuntu', `/home/u/.claude/projects/a/${ID_A}.jsonl`);
+      expect(existsSync(file())).toBe(false);
+      rmSync(`${file()}.tmp`, { recursive: true });
+      s.learn('Ubuntu', `/home/u/.claude/projects/b/${ID_B}.jsonl`);
+      expect(known()).toEqual([{ distro: 'Ubuntu', dir: '/home/u/.claude/projects' }]);
+    });
+
     it('remembers a projects folder once per distribution, and keeps it in the file', () => {
       const { s } = store();
       s.learn('Ubuntu', `/home/u/.claude/projects/a/${ID_A}.jsonl`);
