@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, delimiter, isAbsolute, join } from 'node:path';
@@ -32,10 +32,17 @@ export function findNode(env = process.env, platform = process.platform) {
  * no window ever opens. Anything unexpected keeps the program found: it worked before, with the
  * window.
  */
-export function realNode(node, platform = process.platform, run = execFileSync, onFallback = () => {}) {
+/** execFile as a promise of its output: the app's main thread goes on while the program answers. */
+function execFileText(file, args, opts) {
+  return new Promise((resolve, reject) => {
+    execFile(file, args, opts, (error, stdout) => (error ? reject(error) : resolve(String(stdout))));
+  });
+}
+
+export async function realNode(node, platform = process.platform, run = execFileText, onFallback = () => {}) {
   if (platform !== 'win32' || !node) return node;
   try {
-    const out = run(node, ['-p', 'process.execPath'], {
+    const out = await run(node, ['-p', 'process.execPath'], {
       encoding: 'utf8',
       windowsHide: true,
       // Asked before any window shows: a shim that hangs must not keep the app from starting.
@@ -59,24 +66,35 @@ export function realNode(node, platform = process.platform, run = execFileSync, 
 
 /**
  * realNode asked once per program for the life of the app: it starts a process and may take
- * seconds, and the app opens its window again and again (the tray, a second instance). A fallback
- * to the program found is said once, in the log, since the console window behind the app it
- * brings back would otherwise go unexplained.
+ * seconds, and the app opens its window again and again (the tray, a second instance). It never
+ * holds up the app's main thread, and openings while it is out wait for the same answer. A
+ * fallback to the program found is said once, in the log, since the console window behind the
+ * app it brings back would otherwise go unexplained; it is not kept, so a look that failed once
+ * (a scan holding the shim up at boot) is tried again at the next opening.
  */
 export function rememberedRealNode(resolve = realNode, log = (message) => console.warn(message)) {
   const known = new Map();
+  const asking = new Map();
   const told = new Set();
-  return (node) => {
+  return async (node) => {
     if (known.has(node)) return known.get(node);
-    let fellBack = false;
-    const real = resolve(node, process.platform, execFileSync, (why) => {
-      fellBack = true;
-      if (!told.has(node)) log(`ShellYard: the node.exe that ${node} starts could not be told (${why}); the server is started through it.`);
-      told.add(node);
-    });
-    // Only an answer is kept: a look that failed once (a scan holding the shim up at boot) is tried
-    // again at the next opening.
-    if (!fellBack) known.set(node, real);
-    return real;
+    let pending = asking.get(node);
+    if (!pending) {
+      let fellBack = false;
+      pending = Promise.resolve(
+        resolve(node, process.platform, undefined, (why) => {
+          fellBack = true;
+          if (!told.has(node)) log(`ShellYard: the node.exe that ${node} starts could not be told (${why}); the server is started through it.`);
+          told.add(node);
+        }),
+      )
+        .then((real) => {
+          if (!fellBack) known.set(node, real);
+          return real;
+        })
+        .finally(() => asking.delete(node));
+      asking.set(node, pending);
+    }
+    return pending;
   };
 }

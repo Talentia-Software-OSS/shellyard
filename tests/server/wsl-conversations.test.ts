@@ -162,6 +162,16 @@ describe('WslConversations', () => {
       expect(await s.locate(ID_B)).toMatchObject({ id: ID_B, wsl: 'Ubuntu', wslConfigDir: '/home/u/.claude-work' });
     });
 
+    it('stops waiting for a share that never answers, and does not read it again while that look is out', async () => {
+      const t = store({ running: ['Ubuntu'] });
+      t.s.learn('Ubuntu', `/home/u/.claude/projects/p/${ID_A}.jsonl`);
+      let finds = 0;
+      const s = new WslConversations({ file: file(), now: new FakeClock().now, locateTimeoutMs: 20, running: async () => ['Ubuntu'], find: () => (finds++, new Promise(() => undefined)) });
+      expect(await s.locate(ID_B, 'Ubuntu')).toBeNull();
+      expect(await s.locate(ID_B, 'Ubuntu')).toBeNull();
+      expect(finds).toBe(1);
+    });
+
     it('asks which distributions run at most every ten seconds', async () => {
       const t = store({ running: ['Ubuntu'] });
       t.s.learn('Ubuntu', `/home/u/.claude/projects/p/${ID_A}.jsonl`);

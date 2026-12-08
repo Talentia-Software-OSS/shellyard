@@ -56,6 +56,14 @@ export function runningDistros(): Promise<string[]> {
   });
 }
 
+/**
+ * How long a request to continue a conversation waits for locate. Long enough for the share of a
+ * stopped distribution to start (which takes seconds, a cold boot of WSL tens of them), short
+ * enough that a share which never answers does not leave the request, and its button, waiting
+ * for good. The look itself goes on: a later click waits for the same one, not a new one.
+ */
+export const LOCATE_TIMEOUT_MS = 60_000;
+
 export class WslConversations {
   private known: Known[] = [];
   /** Learned but not yet in the file (writing it failed). */
@@ -77,6 +85,7 @@ export class WslConversations {
       file: string;
       now: () => number;
       listTimeoutMs?: number;
+      locateTimeoutMs?: number;
       running?: () => Promise<string[]>;
       list?: (dir: string) => Conversation[] | Promise<Conversation[]>;
       find?: (id: string, dir: string) => Conversation | null | Promise<Conversation | null>;
@@ -208,7 +217,21 @@ export class WslConversations {
       search = this.search(id, hint).finally(() => this.locating.delete(searchKey));
       this.locating.set(searchKey, search);
     }
-    return search;
+    const looking = search;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(null), this.deps.locateTimeoutMs ?? LOCATE_TIMEOUT_MS);
+      timer.unref?.();
+      looking.then(
+        (found) => {
+          clearTimeout(timer);
+          resolve(found);
+        },
+        () => {
+          clearTimeout(timer);
+          resolve(null);
+        },
+      );
+    });
   }
 
   private async search(id: string, hint: string): Promise<Conversation | null> {

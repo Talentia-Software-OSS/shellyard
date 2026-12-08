@@ -286,7 +286,7 @@ function openWindow() {
 async function createWindow() {
   // The real node.exe, not a version manager's shim: started through a shim, the server would
   // get a console window of its own behind the app (see realNode).
-  const node = realNode(findNode());
+  const node = await realNode(findNode());
   if (!node) {
     dialog.showErrorBox('ShellYard', 'Node.js was not found on PATH. ShellYard runs its server on Node 22 or later: install it, then start the app again.');
     app.quit();
