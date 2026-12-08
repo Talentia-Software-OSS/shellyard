@@ -9,6 +9,7 @@ import { backgroundUrl } from '../api.js';
 import { getSocket, getState, onThemeChange } from '../store.js';
 import { hostStyle, terminalFont, terminalLook } from '../terminal-look.js';
 import { HIGHLIGHT_LIMIT, isSearchKey, isValidPattern, searchCountText } from '../terminal-search.js';
+import { NEWLINE_SEQUENCE, isNewlineKey } from '../terminal-keys.js';
 import { TOUCH_KEYS, touchKeySequence, useTouchScreen, type TouchKeyName } from '../touch-keys.js';
 import { attachTouchScroll } from '../touch-scroll.js';
 
@@ -301,6 +302,15 @@ export function TerminalView(props: {
       if (e.type === 'keydown' && isSearchKey(e)) {
         e.preventDefault();
         openSearch.current();
+        return false;
+      }
+      // xterm asks again on keypress and keyup: all three are kept from it, or the keypress
+      // would still send a plain CR.
+      if (isNewlineKey(e)) {
+        if (e.type === 'keydown') {
+          e.preventDefault();
+          socket.send({ t: 'input', id: sessionId, data: NEWLINE_SEQUENCE });
+        }
         return false;
       }
       if (e.type !== 'keydown' || !e.ctrlKey || e.altKey) return true;
