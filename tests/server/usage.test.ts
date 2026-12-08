@@ -438,6 +438,17 @@ describe('UsageStore', () => {
       expect(store.summary().today.costUsd).toBeCloseTo(1.7);
     });
 
+    it('counts all of a later run that began a new conversation, what it spent before its first report included', () => {
+      store.record('s', payload({ costUsd: 1 }), { ...noStory, run: 'r1' });
+      store.noteRunStart('s', 'r2', true);
+      store.record('s', payload({ costUsd: 0.3 }), { ...noStory, run: 'r2' });
+      expect(store.spent('s')).toBeCloseTo(1.3);
+      // A run that continued a conversation still counts from its first report.
+      store.noteRunStart('s', 'r3', false);
+      store.record('s', payload({ costUsd: 9 }), { ...noStory, run: 'r3' });
+      expect(store.spent('s')).toBeCloseTo(1.3);
+    });
+
     it('is the running total for a new session, and nothing before its first report', () => {
       expect(store.spent('n')).toBeNull();
       store.record('n', payload({ costUsd: 1.5 }), noStory);

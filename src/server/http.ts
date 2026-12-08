@@ -459,6 +459,8 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
         }
       }
       if (!manager.hook(hookedId, parsed.name, parsed.idleReminder, parseHookRequest(raw), command, reportedConversation(raw), run)) throw new HttpError(404, 'No such live session');
+      // How this run of Claude Code began: a new conversation's totals are all its own (see UsageStore.record).
+      if (parsed.name === 'SessionStart' && typeof run === 'string' && run) deps.usage.noteRunStart(hookedId, run, (raw as { source?: unknown }).source === 'startup');
       noteConversation(hookedId, raw);
       noteWslTranscript(hookedId, raw, req.headers['x-shellyard-wsl-distro']);
       manager.setLiveCwd(hookedId, (raw as { cwd?: unknown }).cwd);

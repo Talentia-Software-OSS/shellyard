@@ -744,6 +744,28 @@ describe('http api', () => {
       expect(mgr.get(c.id)!.status).toBe('working');
     });
 
+    it('counts a later run in the same shell by how it began: from zero when new, from its first report when continuing another', async () => {
+      const c = await newSession('claude');
+      const first = '33333333-3333-4333-8333-333333333333';
+      const other = '44444444-4444-4444-8444-444444444444';
+      const third = '55555555-5555-4555-8555-555555555555';
+      const hook = (body: object, run: string) => call('POST', `/api/hooks/${c.id}`, { auth: 'hook', body: JSON.stringify(body), headers: { 'x-shellyard-run': run } });
+      const statusLine = (cost: number, conv: string, run: string) =>
+        call('POST', `/api/status/${c.id}`, { auth: 'hook', body: JSON.stringify({ ...JSON.parse(status(cost)), session_id: conv }), headers: { 'x-shellyard-run': run } });
+      await statusLine(1, first, 'run-a');
+      await hook({ hook_event_name: 'SessionEnd', reason: 'prompt_input_exit', session_id: first }, 'run-a');
+      // `claude -r B` in the shell kept open: B's restored total is not spent today.
+      await hook({ hook_event_name: 'SessionStart', source: 'resume', session_id: other }, 'run-b');
+      await statusLine(40, other, 'run-b');
+      await statusLine(40.5, other, 'run-b');
+      expect((await call('GET', '/api/usage')).json().today.costUsd).toBeCloseTo(1.5);
+      await hook({ hook_event_name: 'SessionEnd', reason: 'prompt_input_exit', session_id: other }, 'run-b');
+      // A plain `claude` after it: all it reports is its own.
+      await hook({ hook_event_name: 'SessionStart', source: 'startup', session_id: third }, 'run-c');
+      await statusLine(0.25, third, 'run-c');
+      expect((await call('GET', '/api/usage')).json().today.costUsd).toBeCloseTo(1.75);
+    });
+
     it('follows a new Claude Code continuing the ended conversation from its SessionStart', async () => {
       const c = await newSession('claude');
       const conv = '33333333-3333-4333-8333-333333333333';

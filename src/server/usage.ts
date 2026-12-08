@@ -235,6 +235,12 @@ export class UsageStore {
   private readonly sessionAccounts = new Map<string, string>();
   /** Last running totals seen per session. Sessions do not outlive the server, so neither do these. */
   private readonly baselines = new Map<string, Baseline>();
+  /**
+   * Per session, the runs of Claude Code whose SessionStart said they began a new conversation
+   * (source "startup"): a later run in the same shell that did counts from zero, not from its
+   * first report. Sessions do not outlive the server, so neither does this.
+   */
+  private readonly freshRuns = new Map<string, Set<string>>();
   /** What each session's reports added up to (see spent). */
   private readonly spentBySession = new Map<string, number>();
   private dirty = false;
@@ -355,10 +361,15 @@ export class UsageStore {
     const known = this.baselines.get(sessionId);
     const run = ctx.run || undefined;
     const newRun = known !== undefined && run !== undefined && known.run !== undefined && known.run !== run;
-    const base =
-      (known === undefined && ctx.resumed) || newRun
+    // A new run said to have begun a new conversation has nothing of earlier runs in its totals:
+    // all it reports is its own, what it spent before its first report included.
+    const freshRun = newRun && this.freshRuns.get(sessionId)?.has(run!) === true;
+    const zero = { costUsd: 0, tokensIn: 0, tokensOut: 0 };
+    const base = freshRun
+      ? zero
+      : (known === undefined && ctx.resumed) || newRun
         ? { costUsd: p.costUsd ?? 0, tokensIn: p.tokensIn ?? 0, tokensOut: p.tokensOut ?? 0 }
-        : (known ?? { costUsd: 0, tokensIn: 0, tokensOut: 0 });
+        : (known ?? zero);
     // A running total lower than the last one seen means the count restarted (a compacted or
     // resumed session), and an enormous jump means the counter is broken: either way take it
     // as the new baseline and add nothing. Never a negative amount, never an absurd one.
@@ -509,11 +520,26 @@ export class UsageStore {
   }
 
   /**
+   * How a run of Claude Code in a session began, from its SessionStart hook: `fresh` when it
+   * started a new conversation (source "startup"), not when it continued one. Only a few runs are
+   * kept per session: a run is asked about at its first report, just after it starts.
+   */
+  noteRunStart(sessionId: string, run: string, fresh: boolean): void {
+    const runs = this.freshRuns.get(sessionId) ?? new Set<string>();
+    if (fresh) runs.add(run);
+    else runs.delete(run);
+    while (runs.size > 8) runs.delete(runs.values().next().value!);
+    if (runs.size > 0) this.freshRuns.set(sessionId, runs);
+    else this.freshRuns.delete(sessionId);
+  }
+
+  /**
    * Forgets the running totals of a session that is gone. `keepSpent`: the session goes on in
    * a new process (restarted in another worktree), and what it spent so far is still its own.
    */
   forgetSession(sessionId: string, opts: { keepSpent?: boolean } = {}): void {
     this.baselines.delete(sessionId);
+    this.freshRuns.delete(sessionId);
     if (!opts.keepSpent) this.spentBySession.delete(sessionId);
     if (this.sessionAccounts.delete(sessionId)) for (const cb of this.changeCbs) cb();
   }
