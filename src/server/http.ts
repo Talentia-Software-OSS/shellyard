@@ -514,6 +514,12 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
         deps.accounts && typeof home === 'string' && home && (!inWsl || (typeof distro === 'string' && ownDistro(session.args, distro)))
           ? await deps.accounts.of({ home, distro: inWsl ? (distro as string) : null })
           : null;
+      // The lookup may have waited: a session removed, or restarted in another worktree, meanwhile
+      // makes this a late report of the process replaced, whose totals would be counted again.
+      if (!manager.get(id) || manager.isRetiredConversation(id, reportedConversation(rawStatus))) {
+        send(res, 204);
+        return;
+      }
       deps.usage.record(id, payload, {
         storyId: story?.id ?? null,
         storyName: story?.name ?? null,
@@ -572,7 +578,10 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
         // A conversation that is not on Windows is looked for in WSL here, where it can be waited
         // for: its share may take seconds to answer, and the manager creates without waiting.
         if (create.resume === undefined || !deps.wslConversations) return send(res, 201, manager.create(create));
-        const conversation = manager.savedConversation(create.resume) ?? (await deps.wslConversations.locate(create.resume, create.resumeWsl));
+        // Listed in a distribution, it is that one's copy the user chose, even if Windows has one.
+        const conversation = create.resumeWsl
+          ? ((await deps.wslConversations.locate(create.resume, create.resumeWsl)) ?? manager.savedConversation(create.resume))
+          : (manager.savedConversation(create.resume) ?? (await deps.wslConversations.locate(create.resume)));
         return send(res, 201, manager.create(create, { conversation }));
       }
       throw new HttpError(405, 'Method not allowed');
@@ -897,7 +906,7 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
           throw new HttpError(409, session.error);
         }
         // The ended session it came from may still be listed; it has been replaced.
-        if (manager.get(entry.sessionId)?.status === 'exited') manager.remove(entry.sessionId);
+        if (manager.get(entry.sessionId)?.status === 'exited' && manager.remove(entry.sessionId)) deps.usage.forgetSession(entry.sessionId);
         return send(res, 201, session);
       }
       if (method !== 'DELETE') throw new HttpError(405, 'Method not allowed');

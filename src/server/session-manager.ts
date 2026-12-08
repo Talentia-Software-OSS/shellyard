@@ -260,7 +260,9 @@ export class SessionManager {
     let conversation: Conversation | null = null;
     if (req.resume !== undefined) {
       // Looked up already by a caller that could wait for it (a conversation held in WSL), or here.
-      conversation = opts.conversation !== undefined ? opts.conversation : (this.savedConversation(req.resume) ?? this.deps.findWslConversation?.(req.resume, req.resumeWsl) ?? null);
+      // Listed in a distribution, it is that one's copy that was chosen, even if Windows has one.
+      const inWslFirst = req.resumeWsl ? this.deps.findWslConversation?.(req.resume, req.resumeWsl) : null;
+      conversation = opts.conversation !== undefined ? opts.conversation : (inWslFirst ?? this.savedConversation(req.resume) ?? this.deps.findWslConversation?.(req.resume, req.resumeWsl) ?? null);
       if (!conversation) problem = 'Conversation not found. It may have been deleted, or nothing was ever asked in it.';
       else {
         problem = this.alreadyOpen(conversation.id);

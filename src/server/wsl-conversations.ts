@@ -19,8 +19,13 @@ interface Known {
 }
 
 const RUNNING_FRESH_MS = 10_000;
+/**
+ * How long the list waits for the folder of one distribution. Its share may stop answering, and
+ * a read of it then never ends: the list goes on with what that folder showed last.
+ */
+export const LIST_TIMEOUT_MS = 3_000;
 // Not starting with a dot: "." and ".." would name another folder of \\wsl$ than a distribution's.
-const DISTRO = /^(?!\.)[\w.-]{1,64}$/;
+export const DISTRO = /^(?!\.)[\w.-]{1,64}$/;
 
 /** The projects folder holding a transcript Claude Code named in Linux, or null. */
 export function projectsDirOf(transcriptPath: string): string | null {
@@ -60,11 +65,18 @@ export class WslConversations {
   private seenIn = new Map<string, Conversation>();
   private locating = new Map<string, Promise<Conversation | null>>();
   private running: { at: number; names: Promise<string[]> } | null = null;
+  /**
+   * The reads of a folder still out, and what each folder showed last. A read that hangs is not
+   * made again while it is out: each one would hold another of Node's few file threads.
+   */
+  private listing = new Map<string, Promise<Conversation[]>>();
+  private listed = new Map<string, Conversation[]>();
 
   constructor(
     private readonly deps: {
       file: string;
       now: () => number;
+      listTimeoutMs?: number;
       running?: () => Promise<string[]>;
       list?: (dir: string) => Conversation[] | Promise<Conversation[]>;
       find?: (id: string, dir: string) => Conversation | null | Promise<Conversation | null>;
@@ -115,17 +127,47 @@ export class WslConversations {
   async list(limit?: number): Promise<Conversation[]> {
     if (this.known.length === 0) return [];
     const running = new Set((await this.runningNow()).map((n) => n.toLowerCase()));
+    const shown = this.known.filter((k) => running.has(k.distro.toLowerCase()));
+    // Each distribution is a share of its own: one slow to answer does not hold up the others.
+    const found = await Promise.all(shown.map((k) => this.listDir(uncPath(k.distro, k.dir), limit)));
     const out: Conversation[] = [];
-    for (const k of this.known) {
-      if (!running.has(k.distro.toLowerCase())) continue;
-      const dir = uncPath(k.distro, k.dir);
-      for (const c of await (this.deps.list ?? ((d) => listConversationsAsync({ dir: d, limit })))(dir)) {
+    shown.forEach((k, i) => {
+      for (const c of found[i]!) {
         const tagged = { ...c, wsl: k.distro, wslConfigDir: configDirOf(k.dir) };
         this.remember(tagged);
         out.push(tagged);
       }
-    }
+    });
     return out;
+  }
+
+  /** The conversations of one folder, waited for at most LIST_TIMEOUT_MS (see listing). */
+  private listDir(dir: string, limit?: number): Promise<Conversation[]> {
+    const key = `${limit ?? ''}|${dir}`;
+    let pending = this.listing.get(key);
+    if (!pending) {
+      const read = Promise.resolve()
+        .then(() => (this.deps.list ?? ((d) => listConversationsAsync({ dir: d, limit })))(dir))
+        .then(
+          (cs) => {
+            this.listed.set(key, cs);
+            return cs;
+          },
+          () => this.listed.get(key) ?? [],
+        )
+        .finally(() => this.listing.delete(key));
+      pending = read;
+      this.listing.set(key, pending);
+    }
+    const settled = pending;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(this.listed.get(key) ?? []), this.deps.listTimeoutMs ?? LIST_TIMEOUT_MS);
+      timer.unref?.();
+      void settled.then((cs) => {
+        clearTimeout(timer);
+        resolve(cs);
+      });
+    });
   }
 
   private remember(c: Conversation & { wsl: string }): void {

@@ -112,7 +112,8 @@ export function CommandPalette(props: { onClose: () => void; onNewSession: () =>
     { id: 'v-usage', group: 'View', title: 'Usage', keywords: 'cost limits flow', run: () => setView({ kind: 'usage' }) },
     ...conversations.map(
       (c): Item => ({
-        id: `c-${c.id}`,
+        // The same conversation may be listed from Windows and from a distribution, or two.
+        id: `c-${c.wsl ?? ''}-${c.id}`,
         group: 'Conversation',
         title: `Resume “${c.title}”`,
         hint: c.cwd,

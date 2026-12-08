@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { join, win32 } from 'node:path';
-import { uncPath } from './wsl-conversations.js';
+import { DISTRO, uncPath } from './wsl-conversations.js';
 
 // Which Claude account a session uses. Plan limits belong to an account (in an organisation),
 // and sessions here may use several: Claude Code on Windows and inside WSL each have their own
@@ -24,8 +24,6 @@ export interface Account {
 const MAX_PATH = 1024;
 /** Claude Code's global config keeps history too; past this size it is not read at all. */
 const MAX_FILE_BYTES = 32 * 1024 * 1024;
-// Not starting with a dot: "." and ".." would name another folder of \\wsl$ than a distribution's.
-const DISTRO = /^(?!\.)[\w.-]{1,64}$/;
 const MAX_CACHED = 32;
 /**
  * How long a report waits for its account. The share of a distribution may stop answering, and a

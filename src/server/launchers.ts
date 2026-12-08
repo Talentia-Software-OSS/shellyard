@@ -135,7 +135,8 @@ export function importLaunchers(config: Config, doc: unknown, mode: LaunchersImp
       // A replaced launcher keeps its place. It keeps the environment it has on this machine only
       // while it runs the same: keys and tokens set for one command are not handed to another.
       const before = config.profiles[at]!;
-      config.profiles[at] = { ...withImage(p), env: runsTheSame(before, p) ? before.env : {} };
+      // A built-in keeps its model of here too, as one saved for the first time does below.
+      config.profiles[at] = { ...withImage(p), env: runsTheSame(before, p) ? before.env : {}, ...(builtIn ? { model: before.model } : {}) };
       result.replaced++;
     } else {
       // A built-in never changed here is saved for the first time, with its environment and its

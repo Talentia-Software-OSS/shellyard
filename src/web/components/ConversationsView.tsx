@@ -88,7 +88,7 @@ export function ConversationsView(): React.JSX.Element {
       {items !== null && items.length > 0 && (
         <ul className="conversation-list">
           {items.map((c) => (
-            <li key={c.id}>
+            <li key={`${c.wsl ?? ''}|${c.id}`}>
               <div className="conversation-text">
                 <strong>{c.title}</strong>
                 {c.wsl ? (
