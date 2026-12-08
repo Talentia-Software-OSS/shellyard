@@ -5,7 +5,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ensureServer, pageAddress, restartServer, writeLauncherPage } from '@talentiaoss/shellyard/launcher';
-import { findNode, realNode } from './find-node.js';
+import { findNode, rememberedRealNode } from './find-node.js';
 import { adoptLoginPath } from './login-env.js';
 import { contextMenuItems, detachedSessionOf, isDetachedWindowUrl, placeOnScreen, raise } from './windows.js';
 import { AUTO_CHECK_EVERY_MS, checkForUpdate, DEFAULT_UPDATE_REPO, isRepoName } from './updates.js';
@@ -268,6 +268,8 @@ async function offerRestart(started, node) {
 }
 
 let opening = null;
+/** The real node.exe behind the one on PATH, asked once (see rememberedRealNode). */
+const realNode = rememberedRealNode();
 
 /**
  * Opens the window, starting the server if needed. Asked again while that is under way (the

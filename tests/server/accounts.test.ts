@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { accountFile, accountOf, AccountResolver, shortEmail } from '../../src/server/accounts.js';
+import { accountFile, accountOf, AccountResolver, STALE_LOOKUP_MS, shortEmail } from '../../src/server/accounts.js';
 
 const config = (o: Record<string, unknown>): string => JSON.stringify({ numStartups: 3, oauthAccount: o });
 
@@ -115,6 +115,61 @@ describe('AccountResolver', () => {
     await new Promise((res) => setTimeout(res, 0));
     expect((await r.of(wsl))!.key).toMatch(/^a:/);
     expect(stats).toBe(2);
+  });
+
+  it('looks again once a look has hung for long, and the late end of the old one leaves the new one alone', async () => {
+    let now = 0;
+    let stats = 0;
+    let answer: ((s: { mtimeMs: number; size: number }) => void) | undefined;
+    const r = new AccountResolver({
+      now: () => now,
+      timeoutMs: 20,
+      stat: (() => (++stats === 1 ? new Promise((res) => (answer = res)) : Promise.resolve({ mtimeMs: 1, size: 5 }))) as never,
+      readFile: async () => config({ accountUuid: 'w' }),
+    });
+    const wsl = { home: '/home/u', distro: 'Ubuntu' };
+    expect(await r.of(wsl)).toBeNull();
+    now += STALE_LOOKUP_MS;
+    expect((await r.of(wsl))!.key).toMatch(/^a:/);
+    expect(stats).toBe(2);
+    answer!({ mtimeMs: 1, size: 5 });
+    await new Promise((res) => setTimeout(res, 0));
+    expect((await r.of(wsl))!.key).toMatch(/^a:/);
+  });
+
+  it('leaves at most one given-up look out, so that hung looks never take every file thread', async () => {
+    let now = 0;
+    let stats = 0;
+    const r = new AccountResolver({ now: () => now, timeoutMs: 5, stat: (() => (stats++, new Promise(() => undefined))) as never });
+    const wsl = { home: '/home/u', distro: 'Ubuntu' };
+    expect(await r.of(wsl)).toBeNull();
+    now += STALE_LOOKUP_MS;
+    expect(await r.of(wsl)).toBeNull();
+    expect(stats).toBe(2);
+    // Both still hang: no third look, however long it waits, here or for another place.
+    now += STALE_LOOKUP_MS * 10;
+    expect(await r.of(wsl)).toBeNull();
+    expect(await r.of({ home: '/home/v', distro: 'Debian' })).toBeNull();
+    expect(stats).toBe(3);
+    now += STALE_LOOKUP_MS;
+    expect(await r.of({ home: '/home/v', distro: 'Debian' })).toBeNull();
+    expect(stats).toBe(3);
+  });
+
+  it('files nothing under the place for a file read while it was being written', async () => {
+    let text = '{"oauthAccount": {"accou';
+    let mtimeMs = 1;
+    let reads = 0;
+    const r = new AccountResolver({ stat: (async () => ({ mtimeMs, size: text.length })) as never, readFile: async () => (reads++, text) });
+    expect(await r.of(home)).toBeNull();
+    // Not remembered: the same file is read again at the next report.
+    text = config({ accountUuid: 'u' });
+    expect((await r.of(home))!.key).toMatch(/^a:/);
+    expect(reads).toBe(2);
+    // Torn again after a change: the account known there still holds.
+    text = '{"oauth';
+    mtimeMs = 2;
+    expect((await r.of(home))!.key).toMatch(/^a:/);
   });
 
   it('stands the place for the account when the file is missing or holds none, and remembers it', async () => {

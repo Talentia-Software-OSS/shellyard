@@ -90,6 +90,8 @@ interface Baseline {
   costUsd: number;
   tokensIn: number;
   tokensOut: number;
+  /** The run of Claude Code these totals are of (SHELLYARD_RUN), when its reports say. */
+  run?: string;
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -337,6 +339,8 @@ export class UsageStore {
       wsl?: boolean;
       /** The Claude account the session is logged in to; null when it could not say. */
       account?: { key: string; label: string } | null;
+      /** The run of Claude Code that sent the report (SHELLYARD_RUN), when it says. */
+      run?: string | null;
     },
   ): void {
     const now = this.deps.now();
@@ -344,11 +348,17 @@ export class UsageStore {
 
     // On resume Claude Code restores the running totals of the conversation's earlier runs.
     // Those were counted (or predate ShellYard): the first report only sets where to count from.
-    const first = !this.baselines.has(sessionId);
+    // A later Claude Code started in the same shell (a shell kept open after the first one ended)
+    // is a run of its own: its totals are not the previous run's, and when it continues another
+    // conversation they hold that conversation's earlier runs. Its first report, like a resumed
+    // session's, only sets where to count from.
+    const known = this.baselines.get(sessionId);
+    const run = ctx.run || undefined;
+    const newRun = known !== undefined && run !== undefined && known.run !== undefined && known.run !== run;
     const base =
-      first && ctx.resumed
+      (known === undefined && ctx.resumed) || newRun
         ? { costUsd: p.costUsd ?? 0, tokensIn: p.tokensIn ?? 0, tokensOut: p.tokensOut ?? 0 }
-        : (this.baselines.get(sessionId) ?? { costUsd: 0, tokensIn: 0, tokensOut: 0 });
+        : (known ?? { costUsd: 0, tokensIn: 0, tokensOut: 0 });
     // A running total lower than the last one seen means the count restarted (a compacted or
     // resumed session), and an enormous jump means the counter is broken: either way take it
     // as the new baseline and add nothing. Never a negative amount, never an absurd one.
@@ -360,7 +370,7 @@ export class UsageStore {
     const cost = step(p.costUsd, base.costUsd, MAX_COST_STEP);
     const tin = step(p.tokensIn, base.tokensIn, MAX_TOKEN_STEP);
     const tout = step(p.tokensOut, base.tokensOut, MAX_TOKEN_STEP);
-    this.baselines.set(sessionId, { costUsd: cost.next, tokensIn: tin.next, tokensOut: tout.next });
+    this.baselines.set(sessionId, { costUsd: cost.next, tokensIn: tin.next, tokensOut: tout.next, run: run ?? known?.run });
     if (cost.delta > 0) this.spentBySession.set(sessionId, (this.spentBySession.get(sessionId) ?? 0) + cost.delta);
 
     if (cost.delta > 0 || tin.delta > 0 || tout.delta > 0) {

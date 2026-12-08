@@ -116,13 +116,39 @@ export function rightClickAction(o: {
 }
 
 /**
+ * Whether a click is a secondary click: the right button, or, on a Mac, Ctrl with the main
+ * button, which opens the menu there (its contextmenu event says button 0).
+ */
+export function isSecondaryClick(o: { button: number; ctrlKey: boolean; platform: string }): boolean {
+  return o.button === 2 || (o.button === 0 && o.ctrlKey && /^Mac/i.test(o.platform));
+}
+
+/**
+ * Whether a paste from a right-click asks first. A shell without bracketed paste (cmd and
+ * PowerShell never ask for it) runs each line of a paste as it comes, so a stray right-click on
+ * text of several lines would run them all: as in Windows Terminal, the user is asked first. A
+ * program that asked for bracketed paste (Claude Code, bash, vim) takes the paste as one block.
+ */
+export function pasteNeedsConfirm(o: { text: string; bracketedPaste: boolean; warn: boolean }): boolean {
+  return o.warn && !o.bracketedPaste && /[\r\n]/.test(o.text);
+}
+
+/** The question asked before such a paste. */
+export function multiLinePasteQuestion(text: string): string {
+  const lines = text.replace(/\r\n?/g, '\n').replace(/\n+$/, '').split('\n').length;
+  const what = lines === 1 ? 'this line, with its line break,' : `these ${lines} lines`;
+  return `Paste ${what} into the terminal? A shell may run each line as a command.\n\n(This question can be switched off in the settings menu.)`;
+}
+
+/**
  * Whether the press of a right button must be kept from the program in the terminal. Shift and a
  * right-click open the menu (see rightClickAction), so the program must not get the click too.
  * xterm already keeps a Shift press from the program on Windows and Linux, but on macOS it does
  * so only for Option: there the press would reach vim or tmux while the menu opens over them.
  */
-export function rightClickKeptFromProgram(o: { button: number; shiftKey: boolean; programHasMouse: boolean }): boolean {
-  return o.button === 2 && o.shiftKey && o.programHasMouse;
+export function rightClickKeptFromProgram(o: { button: number; shiftKey: boolean; programHasMouse: boolean; ctrlKey?: boolean; platform?: string }): boolean {
+  // On a Mac, Ctrl+click is a right-click too (see isSecondaryClick).
+  return o.programHasMouse && o.shiftKey && isSecondaryClick({ button: o.button, ctrlKey: !!o.ctrlKey, platform: o.platform ?? '' });
 }
 
 /**

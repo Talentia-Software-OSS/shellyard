@@ -427,6 +427,17 @@ describe('UsageStore', () => {
       expect(store.spent('s')).toBeCloseTo(0.4);
     });
 
+    it('counts a later run in the same shell from its own first report', () => {
+      // `claude; exec bash`, then `claude -r B` in the shell kept open: B restores its totals.
+      store.record('s', payload({ costUsd: 1 }), { ...noStory, run: 'r1' });
+      store.record('s', payload({ costUsd: 1.2 }), { ...noStory, run: 'r1' });
+      store.record('s', payload({ costUsd: 7 }), { ...noStory, run: 'r2' });
+      expect(store.spent('s')).toBeCloseTo(1.2);
+      store.record('s', payload({ costUsd: 7.5 }), { ...noStory, run: 'r2' });
+      expect(store.spent('s')).toBeCloseTo(1.7);
+      expect(store.summary().today.costUsd).toBeCloseTo(1.7);
+    });
+
     it('is the running total for a new session, and nothing before its first report', () => {
       expect(store.spent('n')).toBeNull();
       store.record('n', payload({ costUsd: 1.5 }), noStory);

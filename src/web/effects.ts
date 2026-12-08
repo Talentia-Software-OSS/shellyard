@@ -8,6 +8,7 @@ const LEVELS: readonly string[] = ['full', 'reduced', 'off'];
 const EFFECTS_KEY = 'shellyard-effects';
 const SOUND_KEY = 'shellyard-sound';
 const BAR_LIMITS_KEY = 'shellyard-bar-limits';
+const PASTE_WARNING_KEY = 'shellyard-multiline-paste-warning';
 
 /** Which plan limits the top bar shows: Claude Code's current session, its current week, or both. */
 export type BarLimits = 'both' | 'session' | 'week';
@@ -69,4 +70,13 @@ export function loadBarLimits(): BarLimits {
 
 export function saveBarLimits(choice: BarLimits): void {
   write(BAR_LIMITS_KEY, choice);
+}
+
+/** Whether a right-click paste of several lines asks first; on until the user switches it off. */
+export function loadPasteWarning(): boolean {
+  return read(PASTE_WARNING_KEY) !== 'off';
+}
+
+export function savePasteWarning(on: boolean): void {
+  write(PASTE_WARNING_KEY, on ? 'on' : 'off');
 }

@@ -519,6 +519,7 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
         conversationId: manager.conversationOf(id),
         wsl: inWsl,
         account,
+        run: typeof run === 'string' ? run : null,
       });
       deps.usage.learnModelName(payload.modelId, payload.modelName);
       // What the run of a schedule cost: what this session spent, not the running total of a
@@ -1131,7 +1132,12 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
       const { config } = loadConfig();
       let result;
       try {
-        result = importLaunchers(config, document, mode);
+        result = importLaunchers(
+          config,
+          document,
+          mode,
+          manager.profiles().filter((p) => p.id.startsWith('builtin-')),
+        );
       } catch (e) {
         if (e instanceof LaunchersFileError) throw new HttpError(400, e.message);
         throw e;

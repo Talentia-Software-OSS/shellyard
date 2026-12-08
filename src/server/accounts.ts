@@ -34,6 +34,18 @@ const MAX_CACHED = 32;
  * Reports that come while that look is still out do not wait for it again.
  */
 export const LOOKUP_TIMEOUT_MS = 1_500;
+/**
+ * A look still out after this long is given up on and a new one is made: one that never ends
+ * (a share that hung) must not leave the account's limits out until ShellYard restarts.
+ */
+export const STALE_LOOKUP_MS = 30_000;
+/**
+ * How many given-up looks may still be out, over all places, before no new one is made. A look
+ * that hangs holds one of Node's few file threads for as long as it hangs: past this many, a
+ * new look would only take another, until the server's every file access waits. A new look is
+ * made again once one of them ends.
+ */
+export const MAX_ABANDONED_LOOKUPS = 1;
 
 const hash = (s: string): string => createHash('sha256').update(s).digest('hex').slice(0, 16);
 
@@ -46,12 +58,24 @@ export function shortEmail(email: string): string {
 
 /** The account in a `.claude.json`; null when it holds none (an API key, no login yet). */
 export function accountOf(text: string): Account | null {
+  return parseAccount(text)?.account ?? null;
+}
+
+/**
+ * The account in a `.claude.json`, or null when the text is not JSON: a file read while Claude
+ * Code was writing it, which says nothing of the account (unlike a file that names none).
+ */
+function parseAccount(text: string): { account: Account | null } | null {
   let raw: unknown;
   try {
     raw = JSON.parse(text);
   } catch {
     return null;
   }
+  return { account: accountIn(raw) };
+}
+
+function accountIn(raw: unknown): Account | null {
   const o = (raw as { oauthAccount?: unknown } | null)?.oauthAccount;
   if (typeof o !== 'object' || o === null) return null;
   const a = o as Record<string, unknown>;
@@ -105,6 +129,8 @@ interface Cached {
 export class AccountResolver {
   private readonly cache = new Map<string, Cached>();
   private readonly reading = new Map<string, { read: Promise<Account | null>; since: number }>();
+  /** Looks given up on (see STALE_LOOKUP_MS) that have not ended yet. */
+  private readonly abandoned = new Set<Promise<Account | null>>();
 
   constructor(private readonly deps: { now?: () => number; stat?: typeof stat; readFile?: (file: string) => Promise<string>; timeoutMs?: number } = {}) {}
 
@@ -118,9 +144,20 @@ export class AccountResolver {
     if (!where) return Promise.resolve(null);
     const now = (this.deps.now ?? Date.now)();
     let pending = this.reading.get(where.file);
+    if (pending && now - pending.since >= STALE_LOOKUP_MS && this.abandoned.size < MAX_ABANDONED_LOOKUPS) {
+      // Given up on: it ends when it ends, and leaves the cache and the new look alone then.
+      const stale = pending.read;
+      this.abandoned.add(stale);
+      void stale.finally(() => this.abandoned.delete(stale));
+      pending = undefined;
+    }
     if (!pending) {
-      const read = this.read(where).finally(() => this.reading.delete(where.file));
-      pending = { read, since: now };
+      const entry: { read: Promise<Account | null>; since: number } = { read: Promise.resolve(null), since: now };
+      const current = (): boolean => this.reading.get(where.file) === entry;
+      entry.read = this.read(where, current).finally(() => {
+        if (current()) this.reading.delete(where.file);
+      });
+      pending = entry;
       this.reading.set(where.file, pending);
     }
     const left = (this.deps.timeoutMs ?? LOOKUP_TIMEOUT_MS) - (now - pending.since);
@@ -148,7 +185,8 @@ export class AccountResolver {
     this.cache.set(file, entry);
   }
 
-  private async read(where: { file: string; fallbackKey: string; fallbackLabel: string }): Promise<Account | null> {
+  /** `current`: whether this look is still the one of its place; a given-up one remembers nothing. */
+  private async read(where: { file: string; fallbackKey: string; fallbackLabel: string }, current: () => boolean = () => true): Promise<Account | null> {
     const fallback = { key: where.fallbackKey, label: where.fallbackLabel };
     const known = this.cache.get(where.file);
     let s: { mtimeMs: number; size: number };
@@ -158,7 +196,7 @@ export class AccountResolver {
       // No file: never logged in there (an API key, say). The place stands for the account, which
       // may show one account twice, never two as one; remembered like a file that names none.
       if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
-        this.remember(where.file, { mtimeMs: -1, size: -1, account: null });
+        if (current()) this.remember(where.file, { mtimeMs: -1, size: -1, account: null });
         return fallback;
       }
       // Not answering: what was known of it, else nothing.
@@ -166,8 +204,12 @@ export class AccountResolver {
     }
     if (known && known.mtimeMs === s.mtimeMs && known.size === s.size) return known.account ?? fallback;
     try {
-      const account = s.size > MAX_FILE_BYTES ? null : accountOf(await (this.deps.readFile ?? ((f) => readFile(f, 'utf8')))(where.file));
-      this.remember(where.file, { mtimeMs: s.mtimeMs, size: s.size, account });
+      const parsed = s.size > MAX_FILE_BYTES ? { account: null } : parseAccount(await (this.deps.readFile ?? ((f) => readFile(f, 'utf8')))(where.file));
+      // Not JSON: read while being written. Nothing is remembered, so that the next report reads
+      // it again, and this one is put to the account known there, else left out.
+      if (!parsed) return known ? (known.account ?? fallback) : null;
+      const { account } = parsed;
+      if (current()) this.remember(where.file, { mtimeMs: s.mtimeMs, size: s.size, account });
       return account ?? fallback;
     } catch {
       return known ? (known.account ?? fallback) : null;

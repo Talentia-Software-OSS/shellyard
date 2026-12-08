@@ -6,7 +6,7 @@ import '@xterm/xterm/css/xterm.css';
 import { useEffect, useRef, useState } from 'react';
 import type { TerminalBackground, TerminalFont } from '../../shared/types.js';
 import { backgroundUrl } from '../api.js';
-import { browserPlatform, clearAfterCopy, copyText, ctrlCCopies, imagePasteKeys, inDesktopApp, rightClickAction, rightClickKeptFromProgram, watchClipboardRead } from '../clipboard-keys.js';
+import { browserPlatform, clearAfterCopy, copyText, ctrlCCopies, imagePasteKeys, inDesktopApp, isSecondaryClick, multiLinePasteQuestion, pasteNeedsConfirm, rightClickAction, rightClickKeptFromProgram, watchClipboardRead } from '../clipboard-keys.js';
 import type { DesktopBridge } from '../notify.js';
 import { getSocket, getState, onThemeChange } from '../store.js';
 import { hostStyle, terminalFont, terminalLook } from '../terminal-look.js';
@@ -333,6 +333,18 @@ export function TerminalView(props: {
     // image-paste key, from the clipboard of the machine it runs on, so on that machine the key
     // is sent instead, as if typed. Taken before the terminal's own paste listeners see it.
     const onPaste = (e: ClipboardEvent): void => {
+      // A paste a right-click asked the app for: text of several lines into a shell that would
+      // run each one asks first (see pasteNeedsConfirm).
+      if (rightClickPaste) {
+        rightClickPaste = false;
+        const text = e.clipboardData?.getData('text/plain') ?? '';
+        if (text && needsConfirm(text)) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          if (askToPaste(text)) term.paste(text);
+          return;
+        }
+      }
       // A picture comes as a file: its type is on the items, `types` only says "Files".
       const keys = imageKeys([...Array.from(e.clipboardData?.types ?? []), ...Array.from(e.clipboardData?.items ?? [], (i) => i.type)]);
       if (keys === null) return;
@@ -341,6 +353,17 @@ export function TerminalView(props: {
       term.input(keys, true);
     };
     el.addEventListener('paste', onPaste, true);
+    // Whether the next paste event comes from a right-click (the app's paste), and so is checked.
+    let rightClickPaste = false;
+    let rightClickPasteTimer: ReturnType<typeof setTimeout> | undefined;
+    // The question is the browser's own box; once it closes the terminal takes the keys again
+    // (in the desktop app on Windows, the page may otherwise not get them back until clicked).
+    const askToPaste = (text: string): boolean => {
+      const yes = window.confirm(multiLinePasteQuestion(text));
+      term.focus();
+      return yes;
+    };
+    const needsConfirm = (text: string): boolean => pasteNeedsConfirm({ text, bracketedPaste: term.modes.bracketedPasteMode, warn: getState().pasteWarning });
 
     // A right-click does what it does in the terminals of the system (see rightClickAction): on
     // Windows it copies the selection, or pastes, with no menu; elsewhere the menu shows.
@@ -352,7 +375,8 @@ export function TerminalView(props: {
         shiftKey: e.shiftKey,
         // The click went to the program (vim, tmux...): pasting into it as well is not what it asked for.
         // Only a click: the menu key and a long press on a touch screen went to no program.
-        programHasMouse: term.modes.mouseTrackingMode !== 'none' && e.button === 2,
+        // On a Mac Ctrl+click is the right-click, and xterm sent it to the program as well.
+        programHasMouse: term.modes.mouseTrackingMode !== 'none' && isSecondaryClick({ button: e.button, ctrlKey: e.ctrlKey, platform: browserPlatform() }),
         // Over plain http on a LAN address the page cannot read the clipboard, nor once the user
         // told the browser to refuse it: the menu can paste.
         canPaste: !!desktop?.paste || (typeof navigator.clipboard?.readText === 'function' && !clipboardReadRefused()),
@@ -365,7 +389,13 @@ export function TerminalView(props: {
       if (action === 'copy') return copySelection(term);
       term.focus();
       // The app pastes for the page: the paste event follows, as with Ctrl+V (a picture included).
-      if (desktop?.paste) return desktop.paste();
+      if (desktop?.paste) {
+        rightClickPaste = true;
+        // The paste event follows at once; should none come, a later Ctrl+V is not taken for this.
+        clearTimeout(rightClickPasteTimer);
+        rightClickPasteTimer = setTimeout(() => (rightClickPaste = false), 1000);
+        return desktop.paste();
+      }
       void pasteFromClipboard();
     };
     // In a browser the page reads the clipboard itself (the browser may ask once whether it may).
@@ -373,7 +403,10 @@ export function TerminalView(props: {
       const clipboard = navigator.clipboard;
       if (typeof clipboard?.readText !== 'function') return;
       const text = await clipboard.readText().catch(() => '');
-      if (text) return term.paste(text);
+      if (text) {
+        if (needsConfirm(text) && !askToPaste(text)) return;
+        return term.paste(text);
+      }
       // A picture alone: a Claude session takes it on its image-paste key, as with Ctrl+V.
       const items = await clipboard.read?.().catch(() => []) ?? [];
       const keys = imageKeys(items.flatMap((i) => [...i.types]));
@@ -383,7 +416,7 @@ export function TerminalView(props: {
     // Shift+right-click is for the menu: the press must not reach a program that takes the mouse.
     // Caught here, before xterm's own listener below this element sends it; the menu still opens.
     const onMouseDown = (e: MouseEvent): void => {
-      if (!rightClickKeptFromProgram({ button: e.button, shiftKey: e.shiftKey, programHasMouse: term.modes.mouseTrackingMode !== 'none' })) return;
+      if (!rightClickKeptFromProgram({ button: e.button, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, platform: browserPlatform(), programHasMouse: term.modes.mouseTrackingMode !== 'none' })) return;
       e.stopPropagation();
       term.focus();
     };
@@ -470,6 +503,7 @@ export function TerminalView(props: {
       el.removeEventListener('focusout', onFocusOut);
       el.removeEventListener('paste', onPaste, true);
       el.removeEventListener('contextmenu', onContextMenu, true);
+      clearTimeout(rightClickPasteTimer);
       el.removeEventListener('mousedown', onMouseDown, true);
       offTouch();
       el.removeEventListener('compositionstart', onCompositionStart);

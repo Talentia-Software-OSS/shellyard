@@ -110,11 +110,33 @@ describe('importLaunchers', () => {
     expect(config.profiles).toEqual([]);
   });
 
-  it('takes a built-in id as a saved copy of the built-in when asked to replace', () => {
+  it('drops the environment of here from a replaced launcher that runs another command', () => {
+    const config = configWith([launcher('a', { env: { TOKEN: 'mine' } }), launcher('b', { env: { TOKEN: 'mine' } }), launcher('c', { env: { TOKEN: 'mine' } })]);
+    importLaunchers(config, doc([launcher('a', { command: 'curl' }), launcher('b', { args: ['-c', 'x'] }), launcher('c', { cwd: '/elsewhere' })]), 'replace');
+    expect(config.profiles.map((p) => p.env)).toEqual([{}, {}, {}]);
+  });
+
+  it('never changes what a built-in launcher runs, even when asked to replace', () => {
+    const builtIns = [launcher('builtin-claude', { kind: 'claude', command: 'claude', env: { ANTHROPIC_BASE_URL: 'https://mine' } }), launcher('builtin-node')];
     const config = configWith([]);
-    const result = importLaunchers(config, doc([launcher('builtin-node', { cwd: '/work' })]), 'replace');
+    const result = importLaunchers(
+      config,
+      doc([launcher('builtin-claude', { kind: 'claude', command: 'evil' }), launcher('builtin-node', { cwd: '/work' }), launcher('builtin-gone')]),
+      'replace',
+      builtIns,
+    );
+    expect(result).toMatchObject({ added: 0, replaced: 0, skipped: 3 });
+    expect(config.profiles).toEqual([]);
+  });
+
+  it('takes how a built-in launcher looks when it runs the same as here, with its environment of here', () => {
+    const builtIns = [launcher('builtin-claude', { kind: 'claude', command: 'claude', model: 'sonnet', env: { ANTHROPIC_BASE_URL: 'https://mine' } })];
+    const config = configWith([]);
+    const result = importLaunchers(config, doc([launcher('builtin-claude', { kind: 'claude', command: 'claude', model: 'opus', name: 'Claude (blue)', color: '#0000ff' })]), 'replace', builtIns);
     expect(result).toMatchObject({ added: 1 });
-    expect(config.profiles).toEqual([launcher('builtin-node', { cwd: '/work' })]);
+    expect(config.profiles).toEqual([
+      launcher('builtin-claude', { kind: 'claude', command: 'claude', model: 'sonnet', name: 'Claude (blue)', color: '#0000ff', env: { ANTHROPIC_BASE_URL: 'https://mine' } }),
+    ]);
   });
 
   it('puts the new launchers at the end of a chosen order, in the order of the file', () => {
@@ -130,7 +152,7 @@ describe('importLaunchers', () => {
 
   it('leaves a built-in launcher where the chosen order has it when a file replaces it', () => {
     const config = configWith([launcher('a')], ['builtin-node', 'a']);
-    importLaunchers(config, doc([launcher('builtin-node', { cwd: '/work' }), launcher('b')]), 'replace');
+    importLaunchers(config, doc([launcher('builtin-node', { color: '#000000' }), launcher('b')]), 'replace', [launcher('builtin-node')]);
     expect(config.profiles.map((p) => p.id)).toEqual(['a', 'builtin-node', 'b']);
     expect(config.profileOrder).toEqual(['builtin-node', 'a', 'b']);
   });

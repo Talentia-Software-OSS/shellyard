@@ -10,6 +10,8 @@ import { applyOrder } from './order.js';
 // file passed around must not carry them; an import takes none from a file either. A file to
 // import comes from anywhere, so it is read with the same rules as config.json and nothing in it
 // is taken as it is: the images are stored under new names, as an upload would be.
+// Commands, arguments and folders are exported as written: a key or token put in the arguments
+// rather than the environment travels with the file (the export says so).
 
 /** The images of one file together; past this, the remaining launchers are exported without theirs. */
 export const MAX_EXPORT_IMAGE_BYTES = 24 * 1024 * 1024;
@@ -82,11 +84,25 @@ function embeddedBytes(v: unknown): Buffer | null {
 }
 
 /**
+ * Whether two launchers start the same program in the same way: the same kind, command,
+ * arguments and folder. What else differs (name, colour, model, background, font) changes how a
+ * launcher looks, not what it runs.
+ */
+export function runsTheSame(a: Pick<Profile, 'kind' | 'command' | 'args' | 'cwd'>, b: Pick<Profile, 'kind' | 'command' | 'args' | 'cwd'>): boolean {
+  return a.kind === b.kind && a.command === b.command && a.cwd === b.cwd && a.args.length === b.args.length && a.args.every((x, i) => x === b.args[i]);
+}
+
+/**
  * Adds the launchers of a file to the config (changing `config`). 'merge' keeps the launchers
  * that already exist; 'replace' puts the imported ones in their place. A launcher whose image
  * is neither in the file nor on this machine starts with the theme's background.
+ *
+ * `builtIns`: the built-in launchers of this machine as they are now (changed or not). Claude
+ * sessions and continued conversations start from the built-in Claude launcher, so a file never
+ * changes what a built-in runs: one of the file is taken, when replacing, only if it runs the same
+ * as here, and then only for how it looks.
  */
-export function importLaunchers(config: Config, doc: unknown, mode: LaunchersImportMode): LaunchersImportResult {
+export function importLaunchers(config: Config, doc: unknown, mode: LaunchersImportMode, builtIns: Profile[] = []): LaunchersImportResult {
   const { launchers, order, images, invalid } = readDocument(doc);
   if (launchers.length === 0) throw new LaunchersFileError('The file has no launchers ShellYard can use.');
   // The same image is stored once, however many launchers use it.
@@ -107,19 +123,24 @@ export function importLaunchers(config: Config, doc: unknown, mode: LaunchersImp
   for (const p of applyOrder(launchers, order, (l) => l.id)) {
     const at = config.profiles.findIndex((l) => l.id === p.id);
     // A built-in launcher (Claude Code, the shells found here) exists on every machine even when
-    // never changed: a file must not replace it unless asked to, since Claude sessions and
-    // continued conversations start from it.
-    const exists = at >= 0 || p.id.startsWith('builtin-');
-    if (exists && mode !== 'replace') {
+    // never changed: a file must not replace it unless asked to, nor ever change what it runs.
+    const builtIn = p.id.startsWith('builtin-');
+    const here = builtIn ? builtIns.find((l) => l.id === p.id) : undefined;
+    const exists = at >= 0 || builtIn;
+    if (exists && (mode !== 'replace' || (builtIn && !(here && runsTheSame(here, p))))) {
       result.skipped++;
       continue;
     }
     if (at >= 0) {
-      // A replaced launcher keeps its place, and the environment it has on this machine.
-      config.profiles[at] = { ...withImage(p), env: config.profiles[at]!.env };
+      // A replaced launcher keeps its place. It keeps the environment it has on this machine only
+      // while it runs the same: keys and tokens set for one command are not handed to another.
+      const before = config.profiles[at]!;
+      config.profiles[at] = { ...withImage(p), env: runsTheSame(before, p) ? before.env : {} };
       result.replaced++;
     } else {
-      config.profiles.push(withImage(p));
+      // A built-in never changed here is saved for the first time, with its environment and its
+      // model of here: a file changes how it looks, not what it runs nor what that costs.
+      config.profiles.push(here ? { ...withImage(p), env: here.env, model: here.model } : withImage(p));
       added.push(p.id);
       result.added++;
     }

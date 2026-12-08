@@ -32,7 +32,7 @@ export function findNode(env = process.env, platform = process.platform) {
  * no window ever opens. Anything unexpected keeps the program found: it worked before, with the
  * window.
  */
-export function realNode(node, platform = process.platform, run = execFileSync) {
+export function realNode(node, platform = process.platform, run = execFileSync, onFallback = () => {}) {
   if (platform !== 'win32' || !node) return node;
   try {
     const out = run(node, ['-p', 'process.execPath'], {
@@ -48,8 +48,35 @@ export function realNode(node, platform = process.platform, run = execFileSync) 
       env: { ...process.env, NODE_OPTIONS: '' },
     });
     const real = String(out).trim();
-    return isAbsolute(real) && basename(real).toLowerCase() === 'node.exe' && isFile(real) ? real : node;
-  } catch {
+    if (isAbsolute(real) && basename(real).toLowerCase() === 'node.exe' && isFile(real)) return real;
+    onFallback(`it answered ${JSON.stringify(real.slice(0, 200))}, not a node.exe that exists`);
+    return node;
+  } catch (e) {
+    onFallback(e instanceof Error ? e.message : String(e));
     return node;
   }
+}
+
+/**
+ * realNode asked once per program for the life of the app: it starts a process and may take
+ * seconds, and the app opens its window again and again (the tray, a second instance). A fallback
+ * to the program found is said once, in the log, since the console window behind the app it
+ * brings back would otherwise go unexplained.
+ */
+export function rememberedRealNode(resolve = realNode, log = (message) => console.warn(message)) {
+  const known = new Map();
+  const told = new Set();
+  return (node) => {
+    if (known.has(node)) return known.get(node);
+    let fellBack = false;
+    const real = resolve(node, process.platform, execFileSync, (why) => {
+      fellBack = true;
+      if (!told.has(node)) log(`ShellYard: the node.exe that ${node} starts could not be told (${why}); the server is started through it.`);
+      told.add(node);
+    });
+    // Only an answer is kept: a look that failed once (a scan holding the shim up at boot) is tried
+    // again at the next opening.
+    if (!fellBack) known.set(node, real);
+    return real;
+  };
 }

@@ -15,7 +15,7 @@ const plural = (n: number, one: string, many: string): string => `${n} ${n === 1
 export function LaunchersImportDialog({ fileName, doc, onClose }: { fileName: string; doc: unknown; onClose: () => void }): React.JSX.Element {
   const { meta } = useStore();
   // Counted once: after the import the launchers of the file are all "already here".
-  const [preview] = useState(() => previewLaunchers(doc, meta.saved));
+  const [preview] = useState(() => previewLaunchers(doc, meta.saved, meta.profiles));
   const [replace, setReplace] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(preview ? null : 'This is not a ShellYard launchers file.');
@@ -63,6 +63,23 @@ export function LaunchersImportDialog({ fileName, doc, onClose }: { fileName: st
                 <span>Replace the launchers already here with those of the file</span>
               </label>
             )}
+            {replace && preview.changed.length > 0 && (
+              // What a replace would run instead, read before it is done; these lose their
+              // environment variables of here, which were set for the command they ran.
+              <div className="hint" role="note" style={{ maxHeight: '12em', overflowY: 'auto' }}>
+                <p>
+                  {plural(preview.changed.length, 'launcher', 'launchers')} would run another command, and lose the environment variables set here:
+                </p>
+                <ul>
+                  {preview.changed.map((c, i) => (
+                    <li key={i}>
+                      <strong>{c.name}</strong>: <code className="command">{c.before || '(none)'}</code> → <code className="command">{c.after || '(none)'}</code>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {replace && <p className="hint">Built-in launchers keep the command they run here; only how they look is taken from the file.</p>}
             <p className="hint">Launchers run the commands written in them: import only files you trust.</p>
           </>
         )}

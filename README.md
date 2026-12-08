@@ -369,8 +369,14 @@ images (embedded in the file) to `shellyard-launchers-<date>.json`. **Import lau
 adds the launchers that are not there yet and keeps those that are, unless you tick the box to
 replace them. Imported launchers come after yours. Launchers run the commands written in them, so
 import only files you trust. The environment variables of a launcher are not
-exported, since keys and tokens are kept there: set them again on the other computer. A launcher
-replaced by an import keeps the ones it has.
+exported, since keys and tokens are kept there: set them again on the other computer. Commands,
+arguments and start folders are exported as written, so a key or token put in the arguments
+(`--api-key`, a URL with a token) travels with the file: keep those in the environment. Before
+replacing, the import lists the launchers whose command would change. A replaced launcher keeps
+its environment variables only if it still runs the same command, arguments and folder; otherwise
+they are dropped. Built-in launchers (Claude Code, the shells found on the computer) never take
+another command from a file: only how they look (name, colour, background) is imported, and only
+when they run the same as here.
 
 ### WSL
 

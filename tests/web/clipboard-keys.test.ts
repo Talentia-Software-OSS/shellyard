@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ALT_V, CTRL_V, clearAfterCopy, copyText, ctrlCCopies, imagePasteKeys, onServerMachine, rightClickAction, rightClickKeptFromProgram, watchClipboardRead } from '../../src/web/clipboard-keys.js';
+import { ALT_V, CTRL_V, clearAfterCopy, copyText, ctrlCCopies, imagePasteKeys, isSecondaryClick, multiLinePasteQuestion, onServerMachine, pasteNeedsConfirm, rightClickAction, rightClickKeptFromProgram, watchClipboardRead } from '../../src/web/clipboard-keys.js';
 
 const IMAGE = ['image/png'];
 const base = { kind: 'claude' as const, types: IMAGE, hostname: 'localhost', isElectron: false, platform: 'Windows' };
@@ -227,5 +227,35 @@ describe('rightClickKeptFromProgram', () => {
     expect(rightClickKeptFromProgram({ button: 2, shiftKey: false, programHasMouse: true })).toBe(false);
     expect(rightClickKeptFromProgram({ button: 2, shiftKey: true, programHasMouse: false })).toBe(false);
     expect(rightClickKeptFromProgram({ button: 0, shiftKey: true, programHasMouse: true })).toBe(false);
+    expect(rightClickKeptFromProgram({ button: 0, shiftKey: true, ctrlKey: true, platform: 'Windows', programHasMouse: true })).toBe(false);
+  });
+  it('takes Shift+Ctrl+click on a Mac for a Shift+right-click', () => {
+    expect(rightClickKeptFromProgram({ button: 0, shiftKey: true, ctrlKey: true, platform: 'macOS', programHasMouse: true })).toBe(true);
+    expect(rightClickKeptFromProgram({ button: 0, shiftKey: false, ctrlKey: true, platform: 'macOS', programHasMouse: true })).toBe(false);
+  });
+});
+
+describe('isSecondaryClick', () => {
+  it('is the right button anywhere, and Ctrl+click on a Mac only', () => {
+    expect(isSecondaryClick({ button: 2, ctrlKey: false, platform: 'Windows' })).toBe(true);
+    expect(isSecondaryClick({ button: 0, ctrlKey: true, platform: 'MacIntel' })).toBe(true);
+    expect(isSecondaryClick({ button: 0, ctrlKey: true, platform: 'Windows' })).toBe(false);
+    expect(isSecondaryClick({ button: 0, ctrlKey: false, platform: 'macOS' })).toBe(false);
+  });
+});
+
+describe('pasteNeedsConfirm', () => {
+  it('asks before text of several lines reaches a shell without bracketed paste', () => {
+    expect(pasteNeedsConfirm({ text: 'foo\nrm -r x', bracketedPaste: false, warn: true })).toBe(true);
+    expect(pasteNeedsConfirm({ text: 'foo\r\n', bracketedPaste: false, warn: true })).toBe(true);
+  });
+  it('lets one line, a bracketed paste, or a switched-off question through', () => {
+    expect(pasteNeedsConfirm({ text: 'foo bar', bracketedPaste: false, warn: true })).toBe(false);
+    expect(pasteNeedsConfirm({ text: 'a\nb', bracketedPaste: true, warn: true })).toBe(false);
+    expect(pasteNeedsConfirm({ text: 'a\nb', bracketedPaste: false, warn: false })).toBe(false);
+  });
+  it('counts the lines in its question', () => {
+    expect(multiLinePasteQuestion('a\r\nb\nc\n')).toMatch(/these 3 lines/);
+    expect(multiLinePasteQuestion('a\n')).toMatch(/this line, with its line break/);
   });
 });
