@@ -43,12 +43,23 @@ export function isSessionKind(v: unknown): v is SessionKind {
 }
 
 /**
+ * The known kind a value names, ignoring case and surrounding spaces ("Shell" is a shell), as
+ * people write it by hand in config.json or send it to the API; undefined for anything else.
+ */
+export function parseKind(v: unknown): SessionKind | undefined {
+  if (typeof v !== 'string') return undefined;
+  const k = v.trim().toLowerCase();
+  return isSessionKind(k) ? k : undefined;
+}
+
+/**
  * The kind of a session or launcher read from a saved file. A kind this version does not know
  * (written by a newer one, for a tool it supports) is an AI tool all the same: it is followed
  * from its output rather than taken for a shell. A missing kind is a shell, as it always was.
  */
 export function kindFromSaved(v: unknown): SessionKind {
-  if (isSessionKind(v)) return v;
+  const known = parseKind(v);
+  if (known) return known;
   return typeof v === 'string' && v.trim() ? 'agent' : 'shell';
 }
 

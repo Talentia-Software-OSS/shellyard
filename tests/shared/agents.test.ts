@@ -1,13 +1,24 @@
 import { describe, expect, it } from 'vitest';
-import { AGENT_TRAITS, followsStatus, isSessionKind, KIND_ORDER, kindFromSaved, SESSION_KINDS } from '../../src/shared/agents.js';
+import { AGENT_TRAITS, followsStatus, isSessionKind, KIND_ORDER, kindFromSaved, parseKind, SESSION_KINDS } from '../../src/shared/agents.js';
 
 describe('kindFromSaved', () => {
   it('keeps a known kind', () => {
     for (const k of SESSION_KINDS) expect(kindFromSaved(k)).toBe(k);
   });
+  it('ignores case and spaces of a known kind', () => {
+    expect(kindFromSaved('Shell')).toBe('shell');
+    expect(kindFromSaved(' CLAUDE ')).toBe('claude');
+  });
   it('reads an unknown kind as an AI tool, not a shell', () => expect(kindFromSaved('codex')).toBe('agent'));
   it('reads a missing or empty kind as a shell', () => {
     for (const v of [undefined, null, '', '  ', 3]) expect(kindFromSaved(v)).toBe('shell');
+  });
+});
+
+describe('parseKind', () => {
+  it('names a known kind whatever its case', () => expect(parseKind('Agent')).toBe('agent'));
+  it('names nothing for an unknown or missing kind', () => {
+    for (const v of ['codex', '', undefined, 3]) expect(parseKind(v)).toBeUndefined();
   });
 });
 
