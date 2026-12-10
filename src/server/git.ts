@@ -1,4 +1,4 @@
-import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import type { RemoteBranch, Worktree, WorktreeListing } from '../shared/types.js';
@@ -59,6 +59,9 @@ const TIMEOUT_MS = 15000;
  */
 export const CHECKOUT_TIMEOUT_MS = 15 * 60 * 1000;
 
+/** The most git may print before it is stopped (stdout and stderr together). */
+const MAX_OUTPUT = 16 * 1024 * 1024;
+
 export type RunGit = (args: string[], cwd: string) => Promise<string>;
 
 /** A line git writes to say how far it is ("Updating files:  12% (5686/47376)"), not what went wrong. */
@@ -81,38 +84,51 @@ export function runGit(args: string[], cwd: string, o: { timeoutMs?: number; env
   const timeoutMs = o.timeoutMs ?? TIMEOUT_MS;
   return new Promise((resolvePromise, reject) => {
     let timedOut = false;
-    const child = execFile(
-      'git',
-      args,
-      {
-        cwd,
-        windowsHide: true,
-        maxBuffer: 16 * 1024 * 1024,
-        env: { ...process.env, ...o.env, LC_ALL: 'C', LANG: 'C' },
-        // Elsewhere than Windows git gets a process group of its own, so that a timeout can stop
-        // the helpers it started along with it (see killTree). Node passes it on to spawn,
-        // although ExecFileOptions does not declare it.
-        ...({ detached: process.platform !== 'win32' } as object),
-      },
-      (error, stdout, stderr) => {
-        clearTimeout(timer);
-        if (error) {
-          const code = (error as NodeJS.ErrnoException).code ?? undefined;
-          // We stopped a git that ran past the timeout; what git had printed until then is not an error.
-          if (timedOut) {
-            reject(new GitTimeout(`git ${args[0]} did not finish within ${countOf(Math.round(timeoutMs / 1000), 'second', 'seconds')} and was stopped.`));
-            return;
-          }
-          const printed = String(stderr ?? '');
-          // Node's own message repeats all that git printed, progress included: it is used
-          // only when git printed nothing (it is missing, or could not be started).
-          const fallback = printed.trim() ? `git ${args[0]} failed${typeof code === 'number' ? ` (exit ${code})` : ''}` : error.message;
-          reject(new GitError(withoutProgress(printed) || fallback, code));
-          return;
-        }
-        resolvePromise(String(stdout));
-      },
-    );
+    let settled = false;
+    const out: Buffer[] = [];
+    const err: Buffer[] = [];
+    let size = 0;
+    const child = spawn('git', args, {
+      cwd,
+      windowsHide: true,
+      env: { ...process.env, ...o.env, LC_ALL: 'C', LANG: 'C' },
+      // Elsewhere than Windows git leads a process group of its own, so that a timeout can stop
+      // the helpers it started along with it (see killTree). execFile would not pass this on.
+      detached: process.platform !== 'win32',
+    });
+    const settle = (fail: GitError | null): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (fail) reject(fail);
+      else resolvePromise(Buffer.concat(out).toString());
+    };
+    const collect = (into: Buffer[]) => (chunk: Buffer): void => {
+      size += chunk.length;
+      if (size > MAX_OUTPUT) {
+        killTree(child);
+        settle(new GitError(`git ${args[0]} printed more than ${MAX_OUTPUT / 1024 / 1024} MB.`));
+        return;
+      }
+      into.push(chunk);
+    };
+    child.stdout.on('data', collect(out));
+    child.stderr.on('data', collect(err));
+    child.on('error', (e: NodeJS.ErrnoException) => settle(new GitError(e.message, e.code)));
+    child.on('close', (code) => {
+      // We stopped a git that ran past the timeout; what git had printed until then is not an error.
+      if (timedOut) {
+        settle(new GitTimeout(`git ${args[0]} did not finish within ${countOf(Math.round(timeoutMs / 1000), 'second', 'seconds')} and was stopped.`));
+        return;
+      }
+      if (code === 0) {
+        settle(null);
+        return;
+      }
+      const printed = Buffer.concat(err).toString();
+      const fallback = `git ${args[0]} failed${typeof code === 'number' ? ` (exit ${code})` : ''}`;
+      settle(new GitError(withoutProgress(printed) || fallback, code ?? undefined));
+    });
     const timer = setTimeout(() => {
       timedOut = true;
       killTree(child);
