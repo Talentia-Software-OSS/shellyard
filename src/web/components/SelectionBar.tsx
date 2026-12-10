@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { MAX_PROMPT, promptRefusal } from '../../shared/sessions.js';
+import { canMarkSeen } from '../../shared/agents.js';
 import { api } from '../api.js';
 import { useEscape } from '../escape.js';
 import { sendReport } from '../selection.js';
@@ -28,7 +29,7 @@ function Bar(): React.JSX.Element | null {
 
   const picked = selection.map((id) => sessions.find((s) => s.id === id)).filter((s) => s !== undefined);
   const ready = picked.filter((s) => promptRefusal(s) === null);
-  const finished = picked.filter((s) => s.status === 'attention' && s.reason === 'finished');
+  const finished = picked.filter(canMarkSeen);
   const names = new Map(picked.map((s) => [s.id, s.name]));
 
   const run = async (work: () => Promise<string>): Promise<void> => {

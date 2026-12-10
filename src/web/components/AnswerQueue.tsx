@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { PermissionChoice, SessionInfo } from '../../shared/types.js';
+import { canMarkSeen } from '../../shared/agents.js';
 import { api } from '../api.js';
 import { nextSelection, queueAction, step, type QueueAction } from '../answer-queue.js';
 import { visibleCards } from '../attention.js';
@@ -272,7 +273,7 @@ export function AnswerQueue({ storyFilter }: { storyFilter?: string | null }): R
                   </button>
                 </>
               )}
-              {kind === 'finished' && (
+              {selected && (kind === 'finished' || (kind === 'maybe' && canMarkSeen(selected))) && (
                 <button type="button" className="ny-primary" onClick={() => void api.ackSession(selected.id).catch(() => undefined)}>
                   Mark as seen
                 </button>

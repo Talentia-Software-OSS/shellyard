@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AGENT_TRAITS, followsStatus, isSessionKind, KIND_ORDER, kindFromSaved, parseKind, SESSION_KINDS } from '../../src/shared/agents.js';
+import { AGENT_TRAITS, canMarkSeen, followsStatus, isSessionKind, KIND_ORDER, kindFromSaved, parseKind, SESSION_KINDS } from '../../src/shared/agents.js';
 
 describe('kindFromSaved', () => {
   it('keeps a known kind', () => {
@@ -40,4 +40,19 @@ describe('traits', () => {
     }
   });
   it('offers every kind', () => expect([...KIND_ORDER].sort()).toEqual([...SESSION_KINDS].sort()));
+});
+
+describe('canMarkSeen', () => {
+  const s = (kind: 'claude' | 'agent' | 'shell', status: string, reason: string | null) => ({ kind, status, reason });
+  it('offers it for a finished turn of any kind', () => {
+    expect(canMarkSeen(s('claude', 'attention', 'finished'))).toBe(true);
+  });
+  it('offers it for possibly waiting only when the status comes from the output', () => {
+    expect(canMarkSeen(s('agent', 'attention', 'maybe-waiting'))).toBe(true);
+    expect(canMarkSeen(s('claude', 'attention', 'maybe-waiting'))).toBe(false);
+  });
+  it('never for blocked or a session that is not waiting', () => {
+    expect(canMarkSeen(s('agent', 'attention', 'blocked'))).toBe(false);
+    expect(canMarkSeen(s('agent', 'working', null))).toBe(false);
+  });
 });

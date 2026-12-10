@@ -70,3 +70,12 @@ export function followsStatus(kind: SessionKind): boolean {
 
 /** The order kinds are offered in where the user picks one. */
 export const KIND_ORDER: readonly SessionKind[] = ['shell', 'claude', 'agent'];
+
+/**
+ * Whether "Mark as seen" applies to a session: one that finished, or (for a tool followed from
+ * its output, which never reports a finish) one that is possibly waiting.
+ */
+export function canMarkSeen(s: { kind: SessionKind; status: string; reason: string | null }): boolean {
+  if (s.status !== 'attention') return false;
+  return s.reason === 'finished' || (s.reason === 'maybe-waiting' && traitsOf(s.kind).status === 'output');
+}

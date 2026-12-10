@@ -9,7 +9,8 @@ export interface StatusState {
 export type StatusEvent =
   | { type: 'hook'; name: HookName; idleReminder?: boolean }
   | { type: 'input' }
-  | { type: 'output' }
+  /** recentInput: the user typed lately, so what the program writes is likely its answer. */
+  | { type: 'output'; recentInput?: boolean }
   | { type: 'silence' }
   | { type: 'ack' }
   | { type: 'exit' };
@@ -20,15 +21,18 @@ const IDLE: StatusState = { status: 'idle', reason: null };
 
 /**
  * A tool that tells ShellYard nothing: it is working while it writes, possibly waiting for the
- * user once it has gone quiet, and idle once the user has seen that. Typing changes nothing by
- * itself; the output it brings back does.
+ * user once it has gone quiet, and idle once the user has seen that (the button, or typing a
+ * reply). From idle it only starts working after the user typed: a banner at launch, a redraw or
+ * a late echo is output too, and must not call for the user five seconds later.
  */
 function fromOutput(s: StatusState, e: StatusEvent): StatusState {
   switch (e.type) {
     case 'output':
+      if (s.status === 'idle') return e.recentInput ? WORKING : s;
       return s.status === 'working' ? s : WORKING;
     case 'silence':
       return s.status === 'working' ? { status: 'attention', reason: 'maybe-waiting' } : s;
+    case 'input':
     case 'ack':
       return s.status === 'attention' ? IDLE : s;
     default:
