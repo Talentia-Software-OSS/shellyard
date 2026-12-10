@@ -48,6 +48,8 @@ function toStored(v: unknown): Stored | null {
     font: normalizeFont(o.font),
     ...(typeof o.named === 'boolean' ? { named: o.named } : {}),
     ...(typeof o.coloured === 'boolean' ? { coloured: o.coloured } : {}),
+    // Arguments ShellYard adds for Claude Code itself (a schedule's permission mode).
+    ...(Array.isArray(o.claudeArgs) && o.claudeArgs.length > 0 ? { claudeArgs: o.claudeArgs.filter((a): a is string => typeof a === 'string') } : {}),
   };
 }
 

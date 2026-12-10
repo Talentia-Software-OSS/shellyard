@@ -1,4 +1,4 @@
-import type { LimitReading } from '../shared/types.js';
+import type { AccountLimits, LimitReading, UsageSummary } from '../shared/types.js';
 
 // The arithmetic behind the dials. Kept free of the DOM so that it can be tested.
 
@@ -37,19 +37,42 @@ export interface LimitDisplay {
   state: 'no-data' | 'expired' | 'ok';
   pct: number;
   resetsIn: string;
+  /** When it resets, as a time of day ("15:00"), with the day when it is not today ("Tue 09:00"). */
+  resetsAt: string;
   age: string;
+}
+
+/** A time as a clock shows it, the weekday added when it is not today. In the page's own locale. */
+export function clockLabel(ms: number, now: number, locale?: string): string {
+  const at = new Date(ms);
+  const time = at.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
+  if (at.toDateString() === new Date(now).toDateString()) return time;
+  return `${at.toLocaleDateString(locale, { weekday: 'short' })} ${time}`;
+}
+
+/**
+ * The account whose limits to show: the one the session looked at reports with, else (no session,
+ * or one that has said nothing yet) the one read most recently. A session whose account has no
+ * reading yet gets none: another account's figures are never shown for it.
+ */
+export function accountFor(usage: Pick<UsageSummary, 'accounts' | 'sessionAccounts'> | null, sessionId?: string | null): AccountLimits | null {
+  if (!usage || usage.accounts.length === 0) return null;
+  const key = sessionId ? usage.sessionAccounts[sessionId] : undefined;
+  if (key) return usage.accounts.find((a) => a.key === key) ?? null;
+  return usage.accounts[0]!;
 }
 
 /** What a limit dial should show, given the last reading and how old it is. */
 export function limitDisplay(reading: LimitReading | null, readAt: number | null, now: number): LimitDisplay {
-  if (!reading) return { state: 'no-data', pct: 0, resetsIn: '', age: '' };
+  if (!reading) return { state: 'no-data', pct: 0, resetsIn: '', resetsAt: '', age: '' };
   const elapsed = readAt === null ? '' : durationLabel(now - readAt);
   const age = elapsed === '' ? '' : elapsed === 'now' ? 'just now' : `${elapsed} ago`;
-  if (reading.resetsAt <= now) return { state: 'expired', pct: 0, resetsIn: '', age };
+  if (reading.resetsAt <= now) return { state: 'expired', pct: 0, resetsIn: '', resetsAt: '', age };
   return {
     state: 'ok',
     pct: Math.round(Math.min(100, Math.max(0, reading.usedPercentage))),
     resetsIn: durationLabel(reading.resetsAt - now),
+    resetsAt: clockLabel(reading.resetsAt, now),
     age,
   };
 }

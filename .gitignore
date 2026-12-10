@@ -6,3 +6,4 @@ spikes
 .remember
 desktop/.installer
 desktop/release
+.find-node-test-*/
