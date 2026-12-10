@@ -4,7 +4,7 @@ import { UnicodeGraphemesAddon } from '@xterm/addon-unicode-graphemes';
 import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 import { useEffect, useRef, useState } from 'react';
-import type { TerminalBackground, TerminalFont } from '../../shared/types.js';
+import type { SessionKind, TerminalBackground, TerminalFont } from '../../shared/types.js';
 import { backgroundUrl } from '../api.js';
 import { getSocket, getState, onThemeChange } from '../store.js';
 import { hostStyle, terminalFont, terminalLook } from '../terminal-look.js';
@@ -51,8 +51,12 @@ export function TerminalView(props: {
   font?: TerminalFont | null;
   /** The size the session has on the server, which another page may have set. */
   size?: { cols: number; rows: number };
+  /** What runs in it: Shift+Enter starts a new line only in a Claude Code session. */
+  kind: SessionKind;
 }): React.JSX.Element {
   const { sessionId, autoFocus } = props;
+  const kind = useRef(props.kind);
+  kind.current = props.kind;
   const host = useRef<HTMLDivElement>(null);
   const onFocusChange = useRef(props.onFocusChange);
   onFocusChange.current = props.onFocusChange;
@@ -306,10 +310,11 @@ export function TerminalView(props: {
       }
       // xterm asks again on keypress and keyup: all three are kept from it, or the keypress
       // would still send a plain CR.
-      if (isNewlineKey(e)) {
+      if (isNewlineKey(e, kind.current)) {
         if (e.type === 'keydown') {
           e.preventDefault();
-          socket.send({ t: 'input', id: sessionId, data: NEWLINE_SEQUENCE });
+          // As if typed: it reaches the session through onData, like any key.
+          term.input(NEWLINE_SEQUENCE, true);
         }
         return false;
       }
