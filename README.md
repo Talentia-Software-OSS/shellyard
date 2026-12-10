@@ -291,8 +291,9 @@ window first.
 When the server is stopped and started again, the sessions that were open come back by
 themselves: Claude Code sessions resume their conversation, and shells are reopened in the same
 folder under the same name and story (a shell's running programs and history are not
-recoverable). Sessions you had closed do not come back by themselves. To switch this off, set
-`"restoreSessions": false` in `config.json`.
+recoverable). Sessions you had closed do not come back by themselves; a session whose terminal was
+killed or failed in the last five minutes before the stop (an installer does that) does come back.
+To switch this off, set `"restoreSessions": false` in `config.json`.
 
 Sessions you closed, or that ended, can be opened again by hand: on the board, the `↺` button
 of an area lists them, those closed in that area first and then those closed anywhere else.
