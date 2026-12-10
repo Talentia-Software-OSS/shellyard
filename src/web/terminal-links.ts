@@ -3,7 +3,7 @@
  *
  * xterm's own handler opens a blank window and sets its address afterwards. The desktop app
  * refuses that blank window, since it lets only http(s) addresses leave for the browser, so the
- * link went nowhere. The window is opened on the link's address from the start instead, without
+ * link went nowhere. The window is opened on the link's parsed address from the start instead, without
  * access back to the page. Only web links are opened; the question stays, since the text shown
  * in the terminal need not be the address it leads to.
  */
@@ -14,16 +14,23 @@ export function openTerminalLink(
     open: (url, target, features) => window.open(url, target, features),
   },
 ): void {
-  if (!isWebLink(uri)) return;
-  if (!deps.confirm(`Do you want to open ${uri}?\n\nWARNING: This link could potentially be dangerous`)) return;
-  deps.open(uri, '_blank', 'noopener,noreferrer');
+  const url = webLink(uri);
+  if (url === undefined) return;
+  if (!deps.confirm(`Do you want to open ${url}?\n\nWARNING: This link could potentially be dangerous`)) return;
+  deps.open(url, '_blank', 'noopener,noreferrer');
 }
 
-function isWebLink(uri: string): boolean {
+/**
+ * The address a web link leads to, as parsed, or undefined for any other kind of link. The parsed
+ * form is both asked about and opened: the scheme lower-cased (the desktop app only lets out
+ * addresses starting with a lower-case http(s)://), the host lower-cased and international names in
+ * punycode, so the question shows exactly the address opened, look-alike domains included.
+ */
+function webLink(uri: string): string | undefined {
   try {
-    const { protocol } = new URL(uri);
-    return protocol === 'http:' || protocol === 'https:';
+    const url = new URL(uri);
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : undefined;
   } catch {
-    return false;
+    return undefined;
   }
 }
