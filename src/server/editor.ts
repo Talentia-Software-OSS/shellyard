@@ -1,7 +1,8 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { statSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { resolveExecutable, systemProgram } from './shells.js';
+import { isWslCommand } from './wsl.js';
 
 // Opens VS Code on the folder of a session. For a session that runs in WSL the folder is
 // opened inside its distribution (VS Code's WSL remote), not as a Windows folder.
@@ -21,8 +22,7 @@ export type AskWsl = (distro: string | null) => WslInfo | null;
 
 /** The distribution and start folder a `wsl` command line names, or null if it is not WSL. */
 export function wslOf(command: string, args: string[]): { distro: string | null; cd: string | null } | null {
-  const name = basename(command.replace(/\\/g, '/')).toLowerCase();
-  if (name !== 'wsl' && name !== 'wsl.exe') return null;
+  if (!isWslCommand(command)) return null;
   let distro: string | null = null;
   let cd: string | null = null;
   for (let i = 0; i < args.length; i++) {

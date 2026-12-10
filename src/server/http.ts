@@ -3,8 +3,9 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { pipeline } from 'node:stream';
 import { extname, isAbsolute, resolve, sep } from 'node:path';
 import type { ConversationItem, CreateSessionRequest, HookName, Meta } from '../shared/types.js';
-import { classifyHost, healthProof, isChallenge, originAllowed, requestAuthorized, safeEqual } from './auth.js';
+import { classifyHost, healthProof, hookPingProof, isChallenge, isHookPing, originAllowed, requestAuthorized, safeEqual } from './auth.js';
 import { MAX_IMAGE_BYTES, readImage, saveImage } from './backgrounds.js';
+import { exportLaunchers, importLaunchers, LaunchersFileError, MAX_IMPORT_BYTES } from './launchers.js';
 import { MAX_SOUND_BYTES, SoundStore } from './sounds.js';
 import { parseHookBody, parseHookRequest, permissionCommand } from './claude-launch.js';
 import { RuleError, type RuleStore } from './area-rules.js';
@@ -26,17 +27,23 @@ import { FolderError, listFolders } from './folders.js';
 import { branches, createWorktree, GitError, removeWorktree, retryWhileBusy, samePath, switchBranch, worktreesOf, worktreeStatus } from './git.js';
 import { assertConfigWritable, ConfigInvalidError, loadConfig, normalizeProfiles, saveConfig } from './config.js';
 import { parseTrim, TRIM_RULE } from '../shared/trim.js';
-import { listConversations } from './conversations.js';
+import { CONVERSATIONS_SHOWN, listConversations } from './conversations.js';
+import { wslOf } from './editor.js';
+import { isWslCommand, splitWslArgs } from './wsl.js';
+import { LocateTimeout, type WslConversations } from './wsl-conversations.js';
 import { ScheduleError, type ScheduleStore } from './schedules.js';
 import type { SessionManager } from './session-manager.js';
 import type { StoryInput, StoryStore } from './stories.js';
 import { parseStatusPayload, type UsageStore } from './usage.js';
+import type { AccountResolver } from './accounts.js';
 
 export interface HttpDeps {
   manager: SessionManager;
   stories: StoryStore;
   sounds?: SoundStore;
   usage: UsageStore;
+  /** Which Claude account a session uses, for its plan limits; without it they go to an unknown account. */
+  accounts?: AccountResolver;
   closed: ClosedStore;
   schedules?: ScheduleStore;
   /** The area rules; without them every permission is asked. */
@@ -61,6 +68,8 @@ export interface HttpDeps {
   onHook?: (sessionId: string, name: HookName) => void;
   /** The figures of the worktrees' uncommitted changes, kept current by what the page reads. */
   changes?: ChangeTracker;
+  /** The conversations of Claude Code run in WSL (Windows only). */
+  wslConversations?: WslConversations;
   port: number;
   /** The host name the page is served on in this start (see newPageHost). */
   pageHost: string;
@@ -111,10 +120,10 @@ function send(res: ServerResponse, status: number, body?: unknown, headers: Reco
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', ...base }).end(JSON.stringify(body));
 }
 
-function readBody(req: IncomingMessage): Promise<string> {
+function readBody(req: IncomingMessage, max = MAX_BODY_BYTES): Promise<string> {
   return new Promise((resolveBody, reject) => {
     const declared = Number(req.headers['content-length'] ?? 0);
-    if (declared > MAX_BODY_BYTES) {
+    if (declared > max) {
       req.resume();
       reject(new HttpError(413, 'Request body too large'));
       return;
@@ -125,7 +134,7 @@ function readBody(req: IncomingMessage): Promise<string> {
     req.on('data', (chunk: Buffer) => {
       if (failed) return;
       size += chunk.length;
-      if (size > MAX_BODY_BYTES) {
+      if (size > max) {
         failed = true;
         reject(new HttpError(413, 'Request body too large'));
         return;
@@ -167,8 +176,9 @@ function readBytes(req: IncomingMessage, max: number): Promise<Buffer> {
   });
 }
 
-async function readJson(req: IncomingMessage): Promise<unknown> {
-  const text = await readBody(req);
+/** `max` is raised only for the few bodies that carry files, such as an import of launchers. */
+async function readJson(req: IncomingMessage, max = MAX_BODY_BYTES): Promise<unknown> {
+  const text = await readBody(req, max);
   try {
     return JSON.parse(text);
   } catch {
@@ -232,6 +242,18 @@ async function waitFor(done: () => boolean, timeoutMs: number): Promise<void> {
 /** The conversation a hook or status report names, if any. */
 const reportedConversation = (body: unknown): unknown => (body as { session_id?: unknown } | null)?.session_id;
 
+/**
+ * Whether a distribution a WSL session's status line names is the session's own: the one its
+ * launcher names with -d, or any when it names none (WSL's default one, running since the
+ * session runs). Reading the account of another would start that distribution for nothing.
+ */
+function ownDistro(args: string[], named: string): boolean {
+  const { opts } = splitWslArgs(args);
+  const i = opts.findIndex((o) => o === '-d' || o === '--distribution');
+  const own = i >= 0 ? opts[i + 1] : undefined;
+  return own === undefined || own.toLowerCase() === named.toLowerCase();
+}
+
 function decodeId(raw: string): string {
   try {
     return decodeURIComponent(raw);
@@ -253,6 +275,7 @@ function toCreateRequest(b: Record<string, unknown>): CreateSessionRequest {
   if (b.model === null || typeof b.model === 'string') req.model = b.model;
   if (b.storyId === null || typeof b.storyId === 'string') req.storyId = b.storyId;
   if (typeof b.resume === 'string') req.resume = b.resume;
+  if (typeof b.resumeWsl === 'string' && b.resumeWsl) req.resumeWsl = b.resumeWsl.slice(0, 64);
   // Present at all (null included) means the request decides; the manager validates it.
   if ('background' in b) req.background = (b.background ?? null) as CreateSessionRequest['background'];
   if ('font' in b) req.font = (b.font ?? null) as CreateSessionRequest['font'];
@@ -353,6 +376,17 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
     if (typeof reported === 'string') manager.setConversation(sessionId, reported);
   }
 
+  /** A Claude session in WSL named its transcript: where its distribution keeps conversations. */
+  function noteWslTranscript(sessionId: string, body: unknown, header: string | string[] | undefined): void {
+    if (!deps.wslConversations) return;
+    const transcript = (body as { transcript_path?: unknown } | null)?.transcript_path;
+    const session = manager.get(sessionId);
+    const wsl = session ? wslOf(session.command, session.args) : null;
+    if (typeof transcript !== 'string' || !wsl) return;
+    const distro = wsl.distro ?? (typeof header === 'string' ? header : null);
+    if (distro) deps.wslConversations.learn(distro, transcript);
+  }
+
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const hostKind = classifyHost(req.headers.host, deps.port, deps.pageHost);
     if (hostKind === 'foreign') {
@@ -372,6 +406,18 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
       return;
     }
 
+    // Asked by the shim of a Claude session in WSL, from Linux, before its hooks send the token
+    // there (see wslHookScript): the answer it was told to expect comes only from the server
+    // holding that token. Open, like /api/health, and as safe: the answer proves without giving
+    // the token away, a hash of a fixed-length value, with no body read.
+    const pingMatch = /^\/api\/hook-ping\/([^/]+)$/.exec(path);
+    if (pingMatch) {
+      if (method !== 'GET') throw new HttpError(405, 'Method not allowed');
+      if (!isHookPing(pingMatch[1])) throw new HttpError(400, 'Not a hook ping');
+      send(res, 200, hookPingProof(deps.hookToken, pingMatch[1]), { 'content-type': 'text/plain; charset=utf-8' });
+      return;
+    }
+
     // Hook events come from Claude Code processes, which hold only the hook token.
     const hookMatch = /^\/api\/hooks\/([^/]+)$/.exec(path);
     if (hookMatch) {
@@ -381,11 +427,22 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
       const raw = await readJson(req);
       const parsed = parseHookBody(raw);
       if (!parsed) throw new HttpError(400, 'Unknown hook event');
+      if (parsed.ignore) {
+        send(res, 204);
+        return;
+      }
       const hookedId = decodeId(hookMatch[1]!);
       // A late report from the process a restart replaced: acknowledged, and nothing more.
       if (manager.isRetiredConversation(hookedId, reportedConversation(raw))) {
         const live = manager.get(hookedId);
         if (!live || live.status === 'exited') throw new HttpError(404, 'No such live session');
+        send(res, 204);
+        return;
+      }
+      // A late report from a Claude Code that ended in a shell kept open: no notification either.
+      const run = req.headers['x-shellyard-run'];
+      if (manager.isLateReport(hookedId, reportedConversation(raw), run, parsed.name)) {
+        if (parsed.name === 'SessionEnd') manager.noteRunEnded(hookedId, run);
         send(res, 204);
         return;
       }
@@ -401,8 +458,11 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
           return send(res, 200, ALLOW_BY_RULE);
         }
       }
-      if (!manager.hook(hookedId, parsed.name, parsed.idleReminder, parseHookRequest(raw), command)) throw new HttpError(404, 'No such live session');
+      if (!manager.hook(hookedId, parsed.name, parsed.idleReminder, parseHookRequest(raw), command, reportedConversation(raw), run)) throw new HttpError(404, 'No such live session');
+      // How this run of Claude Code began: a new conversation's totals are all its own (see UsageStore.record).
+      if (parsed.name === 'SessionStart' && typeof run === 'string' && run) deps.usage.noteRunStart(hookedId, run, (raw as { source?: unknown }).source === 'startup');
       noteConversation(hookedId, raw);
+      noteWslTranscript(hookedId, raw, req.headers['x-shellyard-wsl-distro']);
       manager.setLiveCwd(hookedId, (raw as { cwd?: unknown }).cwd);
       if (parsed.name === 'UserPromptSubmit') deps.onPromptSubmitted?.(hookedId);
       deps.onHook?.(hookedId, parsed.name);
@@ -422,31 +482,67 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
       if (!payload) throw new HttpError(400, 'Not a status payload');
       const id = decodeId(statusMatch[1]!);
       // An exited session may still deliver its last figures; an unknown one is refused.
-      const session = manager.get(id);
-      if (!session) throw new HttpError(404, 'No such session');
-      // A late report from the process a restart replaced: its figures and folder are not this one's.
+      if (!manager.get(id)) throw new HttpError(404, 'No such session');
+      // A late report from the process a restart replaced: its figures and folder are not this
+      // one's, nor is what its shim found out.
       if (manager.isRetiredConversation(id, reportedConversation(rawStatus))) {
         send(res, 204);
         return;
       }
+      // A late report from the Claude Code that ended in a shell kept open, after a new one took
+      // over there: neither its conversation nor its running totals are the new one's.
+      const run = req.headers['x-shellyard-run'];
+      if (manager.isLateReport(id, reportedConversation(rawStatus), run) && !manager.get(id)!.claudeEnded) {
+        send(res, 204);
+        return;
+      }
+      // What the shim of a session in WSL found out about its conversation (see wslShimScript).
+      const fresh = req.headers['x-shellyard-fresh'];
+      if (fresh === '1') manager.startedFresh(id);
+      else if (fresh === '0') manager.startedContinued(id);
+      const session = manager.get(id)!;
       const story = session.storyId ? deps.stories.list().find((s) => s.id === session.storyId) : undefined;
       // The conversation is named first, so that what is counted here is set against it:
       // the same spending turns up again in the transcript when the session ends.
       noteConversation(id, rawStatus);
+      // The account the session is logged in to, from where its status line says its config is.
+      // In WSL that is a Linux folder of the distribution the session runs in.
+      const home = req.headers['x-shellyard-claude-home'];
+      const distro = req.headers['x-shellyard-wsl-distro'];
+      const inWsl = isWslCommand(session.command);
+      const account =
+        deps.accounts && typeof home === 'string' && home && (!inWsl || (typeof distro === 'string' && ownDistro(session.args, distro)))
+          ? await deps.accounts.of({ home, distro: inWsl ? (distro as string) : null })
+          : null;
+      // The lookup may have waited: a session removed, or restarted in another worktree, meanwhile
+      // makes this a late report of the process replaced, whose totals would be counted again; so
+      // does a new run of Claude Code that reported in the shell meanwhile.
+      if (
+        !manager.get(id) ||
+        manager.isRetiredConversation(id, reportedConversation(rawStatus)) ||
+        (manager.isLateReport(id, reportedConversation(rawStatus), run) && !manager.get(id)!.claudeEnded)
+      ) {
+        send(res, 204);
+        return;
+      }
       deps.usage.record(id, payload, {
         storyId: story?.id ?? null,
         storyName: story?.name ?? null,
         resumed: session.resumed,
         conversationId: manager.conversationOf(id),
+        wsl: inWsl,
+        account,
+        run: typeof run === 'string' ? run : null,
       });
       deps.usage.learnModelName(payload.modelId, payload.modelName);
-      // A session a schedule opened is new, never resumed: its running total is the run's cost.
-      if (!session.resumed) deps.schedules?.observeCost(id, payload.costUsd);
+      // What the run of a schedule cost: what this session spent, not the running total of a
+      // conversation it continues (a launcher's `claude --continue`), which holds earlier runs.
+      deps.schedules?.observeCost(id, deps.usage.spent(id));
       noteConversation(id, rawStatus);
       if (payload.modelName) manager.setModel(id, payload.modelName);
       const reported = rawStatus as { cwd?: unknown; workspace?: { current_dir?: unknown } | null };
       manager.setLiveCwd(id, reported.workspace?.current_dir ?? reported.cwd);
-      manager.noteStatusLine(id);
+      manager.noteStatusLine(id, reportedConversation(rawStatus), run);
       deps.onClaudeStatus?.(id);
       send(res, 204);
       return;
@@ -482,7 +578,25 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
 
     if (path === '/api/sessions') {
       if (method === 'GET') return send(res, 200, manager.list());
-      if (method === 'POST') return send(res, 201, manager.create(toCreateRequest(await readObject(req))));
+      if (method === 'POST') {
+        const create = toCreateRequest(await readObject(req));
+        // A conversation that is not on Windows is looked for in WSL here, where it can be waited
+        // for: its share may take seconds to answer, and the manager creates without waiting.
+        if (create.resume === undefined || !deps.wslConversations) return send(res, 201, manager.create(create));
+        // Listed in a distribution, it is that one's copy the user chose, even if Windows has one:
+        // never the Windows copy instead, which may be older, in another folder and environment.
+        // A distribution that did not answer in time is said so, to try again; one that answered
+        // without it makes the session say the conversation was not found.
+        const wsl = deps.wslConversations;
+        const wslDistro = create.resumeWsl;
+        const conversation = wslDistro
+          ? await wsl.locate(create.resume, wslDistro).catch((e: unknown) => {
+              if (e instanceof LocateTimeout) throw new HttpError(503, `${wslDistro} is not answering yet. Try again in a moment, once it has started.`);
+              throw e;
+            })
+          : (manager.savedConversation(create.resume) ?? (await wsl.locate(create.resume).catch(() => null)));
+        return send(res, 201, manager.create(create, { conversation }));
+      }
       throw new HttpError(405, 'Method not allowed');
     }
 
@@ -556,6 +670,10 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
         if (worktree.prunable) throw new HttpError(422, 'The folder of that worktree is missing');
         const restarted = manager.restartIn(id, worktree.path);
         if (!restarted) throw new HttpError(404, 'No such session');
+        // The new process counts from its own first report: one that continues a conversation
+        // (a WSL launcher's `claude --continue`) is not set against the totals of the old one.
+        // What it spent so far stays its own (the cost of a schedule's run, say).
+        deps.usage.forgetSession(id, { keepSpent: true });
         return send(res, 200, restarted);
       }
       if (sessionMatch[2] === '/editor') {
@@ -801,7 +919,7 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
           throw new HttpError(409, session.error);
         }
         // The ended session it came from may still be listed; it has been replaced.
-        if (manager.get(entry.sessionId)?.status === 'exited') manager.remove(entry.sessionId);
+        if (manager.get(entry.sessionId)?.status === 'exited' && manager.remove(entry.sessionId)) deps.usage.forgetSession(entry.sessionId);
         return send(res, 201, session);
       }
       if (method !== 'DELETE') throw new HttpError(405, 'Method not allowed');
@@ -812,7 +930,10 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
     if (path === '/api/conversations') {
       if (method !== 'GET') throw new HttpError(405, 'Method not allowed');
       const open = manager.openConversations();
-      const items: ConversationItem[] = listConversations().map((c) => ({ ...c, openIn: open.get(c.id) ?? null }));
+      // Those held in WSL come with the others, newest first, each saying where it was held.
+      const inWsl = (await deps.wslConversations?.list()) ?? [];
+      const all = inWsl.length ? [...listConversations(), ...inWsl].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, CONVERSATIONS_SHOWN) : listConversations();
+      const items: ConversationItem[] = all.map((c) => ({ ...c, openIn: open.get(c.id) ?? null }));
       return send(res, 200, items);
     }
 
@@ -1017,6 +1138,37 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
       config.profiles = normalizeProfiles(body);
       saveConfig(config);
       return send(res, 200, config.profiles);
+    }
+
+    if (path === '/api/launchers/export') {
+      if (method !== 'GET') throw new HttpError(405, 'Method not allowed');
+      const { config } = loadConfig();
+      return send(res, 200, exportLaunchers(config, manager.profiles().map((p) => p.id)));
+    }
+
+    if (path === '/api/launchers/import') {
+      if (method !== 'POST') throw new HttpError(405, 'Method not allowed');
+      const body = await readJson(req, MAX_IMPORT_BYTES);
+      if (typeof body !== 'object' || body === null || Array.isArray(body)) throw new HttpError(400, 'Body must be a JSON object');
+      const { document, mode = 'merge' } = body as Record<string, unknown>;
+      if (mode !== 'merge' && mode !== 'replace') throw new HttpError(400, "mode must be 'merge' or 'replace'");
+      assertConfigWritable();
+      const { config } = loadConfig();
+      let result;
+      try {
+        result = importLaunchers(
+          config,
+          document,
+          mode,
+          manager.profiles().filter((p) => p.id.startsWith('builtin-')),
+        );
+      } catch (e) {
+        if (e instanceof LaunchersFileError) throw new HttpError(400, e.message);
+        throw e;
+      }
+      saveConfig(config);
+      // Saving launchers tells no one by itself: the page reads the launchers again when this answers.
+      return send(res, 200, result);
     }
 
     if (path === '/api/shutdown') {
