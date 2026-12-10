@@ -44,6 +44,7 @@ Add the kind to `SESSION_KINDS`, give it an entry in `AGENT_TRAITS` and a place 
 | `conversations` | Its conversations are saved and a new process can continue them | Restarting the server or moving a session to another worktree starts the tool afresh |
 | `models` | A model can be chosen when a session starts | The model field is hidden |
 | `listedModels` | The model list in the settings (Claude Code's aliases) applies to it | The model is typed in |
+| `richInput` | The terminal sends it keys a plain terminal does not: Shift+Enter as a new line, and the image-paste key when a picture is pasted | Shift+Enter and image paste behave as in any terminal, because other programs would read those keys as something else |
 
 A saved kind that this version does not know is read as `agent`, followed from its output, so
 an older ShellYard can still open a newer one's files.
@@ -53,15 +54,27 @@ To offer the tool with no setup, add a built-in launcher in `src/server/shells.t
 
 ## 2. An adapter
 
-An adapter (`AgentAdapter` in `src/server/agents.ts`) has four members:
+An adapter (`AgentAdapter` in `src/server/agents.ts`) has these members:
 
 - **`launch(context)`** returns the command-line arguments and environment variables for a start.
   It is called again on every restart. The context holds:
-  - the launcher's own arguments, which go after the adapter's;
+  - `command`: the command the launcher runs (`wsl.exe` when the program runs inside WSL);
+  - `args`: the launcher's own arguments, which go after the adapter's;
+  - `ownArgs`: arguments of ShellYard's own for the program, such as a schedule's permission
+    mode. They are never the launcher's, which matters in WSL, where the launcher's arguments are
+    `wsl.exe`'s;
+  - `env`: the environment the session would get without the adapter. The adapter returns only
+    what it adds, but can read this (Claude Code merges `WSLENV` instead of replacing it);
+  - `resumeIfPresent`: continue the conversation if the program finds it where it keeps it,
+    otherwise start it. It is set for a session brought back after a restart in a place only the
+    program itself can look, such as a WSL distribution;
   - the chosen model;
-  - a conversation to resume;
+  - `resumeId`, a conversation to resume, or `conversationId`, the new one to start;
   - the paths of ShellYard's scripts;
   - the port and token the tool needs to report back.
+
+  When the command line cannot be prepared, `launch` throws `AgentLaunchError`; its message is
+  shown to the user as the reason the session did not start.
 - **`namesConversation`**: whether ShellYard can choose the id of a new conversation. Claude Code
   accepts `--session-id`, so it can. Most tools cannot: their conversation is known only once
   they report it.
@@ -70,6 +83,13 @@ An adapter (`AgentAdapter` in `src/server/agents.ts`) has four members:
   report.
 - **`cleanup(sessionId)`** removes anything `launch` wrote to disk, once the process has ended.
   It must never throw.
+- **`inWsl(command)`**: whether a session run by this command is the tool running inside WSL.
+  Its conversations are then in Linux, and ShellYard looks for them there.
+- **`wslResumeArgs(distro, cwd, configDir?)`**: the arguments of `wsl.exe` that continue a
+  conversation held in a WSL distribution.
+
+A tool with no WSL support answers `inWsl` with `false` and `wslResumeArgs` with `[]`, as the
+Codex adapter does.
 
 Register the adapter in `ADAPTERS`.
 
@@ -131,7 +151,18 @@ A provider is a `UsageProvider` and needs:
 - `reportsCost`: when false, its cost shows as "not reported", never as $0, and the **All** tab
   says which providers' costs are left out;
 - an `about` text for the view;
-- its `limits`, each with a key, labels, and whether it is the *hero* dial shown large.
+- its `limits`, each with a key, labels, and whether it is the *hero* dial shown large. A limit
+  marked `optional` is shown only once a report has carried it (Claude's Fable weekly limit);
+- `accountKey`, only if its plan limits belong to accounts (Claude plans). It is the shape of the
+  key that names an account. Without it the provider has one account, which needs no name.
+
+Limits are kept per account: `limits[provider].accounts[key] = { label, readings, readAt }` in
+`usage.json`, and the summary's `ProviderUsage` carries them as `accounts` plus `sessionAccounts`,
+the account each running session reported with. With `accountKey`, readings are kept only for a
+report that names its account (in `ReportContext`) with a matching key, so two accounts never
+share a reading. Without it, as for Codex, all readings go to the provider's single account, and
+`accounts` is empty: the provider's `limits` and `limitsReadAt` carry its readings. A cost can be
+null: it means "not reported", never 0.
 
 List the provider in `USAGE_PROVIDERS` in `src/server/usage-providers.ts`. It gets its figures in
 one of two ways.
@@ -145,7 +176,8 @@ one of two ways.
 - `scan(text, prev, fallbackAt)` reads complete lines, continuing from the state reached
   earlier. It returns:
   - the amounts: time, model, tokens, and cost if the tool gives one;
-  - the latest limit readings, if any;
+  - the latest limit readings, if any. A file does not say whose limits they are, so only a
+  provider without `accountKey` takes them;
   - the new state.
 
   The state can keep running totals per model, and the model in use for formats that name it
@@ -197,7 +229,7 @@ Its support is:
 // src/shared/agents.ts
 export const SESSION_KINDS = ['claude', 'codex', 'mytool', 'agent', 'shell'] as const;
 // in AGENT_TRAITS:
-mytool: { label: 'My Tool', status: 'output', prompts: false, conversations: true, models: true, listedModels: false },
+mytool: { label: 'My Tool', status: 'output', prompts: false, conversations: true, models: true, listedModels: false, richInput: false },
 // in KIND_ORDER, before 'agent'.
 
 // src/server/agents.ts
@@ -219,6 +251,8 @@ const mytool: AgentAdapter = {
     return { turnEnd: o.event === 'turn-end', conversationId: str(o.session), cwd: str(o.cwd) };
   },
   cleanup() {},
+  inWsl: () => false,
+  wslResumeArgs: () => [],
 };
 const ADAPTERS: Partial<Record<SessionKind, AgentAdapter>> = { claude, codex, mytool };
 
