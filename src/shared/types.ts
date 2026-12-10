@@ -601,6 +601,13 @@ export interface FileDiff {
   diff: string;
 }
 
+/** A branch of a remote as the repository last fetched it: `ref` is "origin/feature/x". */
+export interface RemoteBranch {
+  remote: string;
+  name: string;
+  ref: string;
+}
+
 export interface WorktreeListing {
   /** The worktree the asked folder belongs to. */
   current: string;

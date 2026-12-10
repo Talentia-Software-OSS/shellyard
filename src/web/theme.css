@@ -4329,6 +4329,22 @@ button.worktree-chip[aria-expanded='true'] {
   overflow-wrap: anywhere;
 }
 
+/* The fetch of the remotes in the branch dialogs: what it gave, and a button to fetch again. */
+.remote-fetch {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.remote-fetch-error {
+  flex-basis: 100%;
+  color: var(--warn);
+  font-size: 0.85em;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
 .worktree-form {
   display: flex;
   flex-direction: column;
