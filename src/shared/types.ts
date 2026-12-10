@@ -1,4 +1,6 @@
-export type SessionKind = 'claude' | 'shell';
+import type { SessionKind } from './agents.js';
+
+export type { SessionKind };
 export type Status = 'idle' | 'working' | 'attention' | 'running' | 'exited';
 export type Reason = 'blocked' | 'finished' | 'maybe-waiting' | null;
 export type HookName = 'UserPromptSubmit' | 'PreToolUse' | 'PostToolUse' | 'Notification' | 'Stop' | 'PermissionRequest' | 'SessionStart' | 'SessionEnd';

@@ -96,3 +96,44 @@ describe('reduce (shell)', () => {
     expect(reduce('shell', running, { type: 'exit' })).toEqual(exited);
   });
 });
+
+describe('reduce (agent, status from output)', () => {
+  const typed: StatusEvent = { type: 'output', recentInput: true };
+  it('starts idle', () => expect(initialState('agent')).toEqual(idle));
+  it('works while it writes', () => {
+    expect(reduce('agent', maybe, { type: 'output' })).toEqual(working);
+    expect(reduce('agent', idle, typed)).toEqual(working);
+  });
+  it('a banner at launch or a redraw while idle calls for nobody', () => {
+    let s = initialState('agent');
+    s = reduce('agent', s, { type: 'output' });
+    s = reduce('agent', s, { type: 'output', recentInput: false });
+    expect(s).toEqual(idle);
+    expect(reduce('agent', s, { type: 'silence' })).toEqual(idle);
+  });
+  it('real work after the user typed goes working, then needs the user', () => {
+    let s = reduce('agent', idle, { type: 'input' });
+    s = reduce('agent', s, typed);
+    expect(s).toEqual(working);
+    expect(reduce('agent', s, { type: 'silence' })).toEqual(maybe);
+  });
+  it('may be waiting once quiet', () => expect(reduce('agent', working, { type: 'silence' })).toEqual(maybe));
+  it('is idle once the user has seen it, or typed', () => {
+    expect(reduce('agent', maybe, { type: 'ack' })).toEqual(idle);
+    expect(reduce('agent', maybe, { type: 'input' })).toEqual(idle);
+  });
+  it('ignores hooks, and typing while working or idle', () => {
+    const events: StatusEvent[] = [{ type: 'hook', name: 'Stop' }, { type: 'hook', name: 'Notification' }];
+    for (const from of [idle, working, maybe]) for (const e of events) expect(reduce('agent', from, e)).toEqual(from);
+    for (const from of [idle, working]) expect(reduce('agent', from, { type: 'input' })).toEqual(from);
+  });
+  it('silence and ack outside their state change nothing', () => {
+    expect(reduce('agent', idle, { type: 'silence' })).toEqual(idle);
+    expect(reduce('agent', working, { type: 'ack' })).toEqual(working);
+  });
+  it('exits', () => expect(reduce('agent', working, { type: 'exit' })).toEqual(exited));
+  it('does not change Claude Code: possibly waiting is not acked, and output still resumes it', () => {
+    expect(reduce('claude', maybe, { type: 'ack' })).toEqual(maybe);
+    expect(reduce('claude', maybe, { type: 'output' })).toEqual(working);
+  });
+});

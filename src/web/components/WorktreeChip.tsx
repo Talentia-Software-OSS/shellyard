@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { traitsOf } from '../../shared/agents.js';
 import { createPortal } from 'react-dom';
 import type { SessionInfo, WorktreeListing } from '../../shared/types.js';
 import { api } from '../api.js';
@@ -75,8 +76,8 @@ export function WorktreeChip({ session }: { session: SessionInfo }): React.JSX.E
   const move = (target: string): void => {
     setOpen(false);
     if (!confirmShared(sessionsIn(sessions, target, session.id), `Move "${session.name}" to ${worktreeName(target)}`)) return;
-    const claude = session.kind === 'claude';
-    if (!window.confirm(`Restart "${session.name}" in ${target}? Its process will be stopped.${claude ? ' Claude starts a new conversation.' : ''}`)) return;
+    const conversation = traitsOf(session.kind).conversations;
+    if (!window.confirm(`Restart "${session.name}" in ${target}? Its process will be stopped.${conversation ? ' A new conversation is started.' : ''}`)) return;
     api.moveSessionToWorktree(session.id, target).catch(report);
   };
 

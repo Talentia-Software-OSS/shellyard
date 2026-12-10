@@ -1,3 +1,4 @@
+import { followsStatus, traitsOf } from '../shared/agents.js';
 import type { HookName, Reason, SessionKind, Status } from '../shared/types.js';
 
 export interface StatusState {
@@ -8,16 +9,39 @@ export interface StatusState {
 export type StatusEvent =
   | { type: 'hook'; name: HookName; idleReminder?: boolean }
   | { type: 'input' }
-  | { type: 'output' }
+  /** recentInput: the user typed lately, so what the program writes is likely its answer. */
+  | { type: 'output'; recentInput?: boolean }
   | { type: 'silence' }
   | { type: 'ack' }
   | { type: 'exit' };
 
 const WORKING: StatusState = { status: 'working', reason: null };
 const EXITED: StatusState = { status: 'exited', reason: null };
+const IDLE: StatusState = { status: 'idle', reason: null };
+
+/**
+ * A tool that tells ShellYard nothing: it is working while it writes, possibly waiting for the
+ * user once it has gone quiet, and idle once the user has seen that (the button, or typing a
+ * reply). From idle it only starts working after the user typed: a banner at launch, a redraw or
+ * a late echo is output too, and must not call for the user five seconds later.
+ */
+function fromOutput(s: StatusState, e: StatusEvent): StatusState {
+  switch (e.type) {
+    case 'output':
+      if (s.status === 'idle') return e.recentInput ? WORKING : s;
+      return s.status === 'working' ? s : WORKING;
+    case 'silence':
+      return s.status === 'working' ? { status: 'attention', reason: 'maybe-waiting' } : s;
+    case 'input':
+    case 'ack':
+      return s.status === 'attention' ? IDLE : s;
+    default:
+      return s;
+  }
+}
 
 export function initialState(kind: SessionKind): StatusState {
-  return kind === 'claude' ? { status: 'idle', reason: null } : { status: 'running', reason: null };
+  return followsStatus(kind) ? { status: 'idle', reason: null } : { status: 'running', reason: null };
 }
 
 /**
@@ -27,7 +51,9 @@ export function initialState(kind: SessionKind): StatusState {
 export function reduce(kind: SessionKind, s: StatusState, e: StatusEvent): StatusState {
   if (s.status === 'exited') return s;
   if (e.type === 'exit') return EXITED;
-  if (kind === 'shell') return s;
+  const source = traitsOf(kind).status;
+  if (source === 'none') return s;
+  if (source === 'output') return fromOutput(s, e);
 
   switch (e.type) {
     case 'hook':

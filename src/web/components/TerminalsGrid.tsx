@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { SessionInfo } from '../../shared/types.js';
+import { canMarkSeen } from '../../shared/agents.js';
 import { api } from '../api.js';
 import { ackIfSeen } from '../ack.js';
 import { reasonLabel } from '../attention.js';
@@ -228,7 +229,7 @@ export function SingleTerminal({ id, grid }: { id: string; grid?: GridFilters })
         <span className="hint">
           {reasonLabel(session)} <Elapsed since={session.statusSince} />
         </span>
-        {session.status === 'attention' && session.reason === 'finished' && (
+        {canMarkSeen(session) && (
           <button type="button" onClick={() => void api.ackSession(session.id).catch(() => undefined)}>
             Mark as seen
           </button>

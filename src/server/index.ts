@@ -23,6 +23,7 @@ import { SessionManager } from './session-manager.js';
 import { SoundStore } from './sounds.js';
 import { StoryStore } from './stories.js';
 import { UsageStore } from './usage.js';
+import { traitsOf } from '../shared/agents.js';
 import { AccountResolver } from './accounts.js';
 import type { Schedule } from '../shared/types.js';
 import { attachWebSocket } from './ws.js';
@@ -194,7 +195,7 @@ async function serve(
   const launchSchedule = (schedule: Schedule): LaunchResult => {
     const profile = manager.profiles().find((p) => p.id === schedule.profileId);
     if (!profile) return { error: 'The launcher of this schedule no longer exists.' };
-    if (profile.kind !== 'claude') return { error: `The launcher "${profile.name}" does not start Claude Code.` };
+    if (!traitsOf(profile.kind).prompts) return { error: `The launcher "${profile.name}" does not start a tool ShellYard can type a prompt into.` };
     const storyId = schedule.storyId !== null && stories.list().some((s) => s.id === schedule.storyId) ? schedule.storyId : null;
     // The permission mode is for Claude Code itself, not the launcher's command line: in WSL
     // that one is wsl.exe's.

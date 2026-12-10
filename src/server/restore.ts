@@ -1,4 +1,6 @@
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { kindFromSaved, traitsOf } from '../shared/agents.js';
+import { adapterOf } from './agents.js';
 import { isWslCommand } from './wsl.js';
 import type { Conversation, SessionInfo, SessionKind, TerminalBackground, TerminalFont } from '../shared/types.js';
 import { normalizeBackground } from './backgrounds.js';
@@ -48,7 +50,7 @@ function toEntry(v: unknown): RestoreEntry | null {
   const command = str(o.command);
   if (!name || !cwd || !command) return null;
   return {
-    kind: o.kind === 'claude' ? 'claude' : 'shell',
+    kind: kindFromSaved(o.kind),
     profileId: str(o.profileId),
     name,
     color: str(o.color) ?? '#888888',
@@ -89,14 +91,16 @@ export function saveRestorable(file: string, entries: RestoreEntry[]): void {
 }
 
 /**
- * Starts again the session an entry describes. A Claude session resumes its conversation if
- * the transcript is there; if it never got as far as having one, it starts fresh.
+ * Starts again the session an entry describes. A session that keeps conversations resumes its
+ * conversation if the transcript is there; if it never got as far as having one, it starts fresh.
  */
 export function reopenEntry(manager: SessionManager, e: RestoreEntry, findConversation: (id: string) => Conversation | null): SessionInfo {
-  // Claude Code in WSL keeps its transcripts in Linux: the session itself looks there when it
-  // starts (see wsl.ts), and its folder stays the Windows one it was started from.
-  const inWsl = e.kind === 'claude' && isWslCommand(e.command);
-  const resume = !inWsl && e.kind === 'claude' && e.conversationId && findConversation(e.conversationId) ? e.conversationId : undefined;
+  // A program that keeps conversations, run in WSL (Claude Code), keeps its transcripts in
+  // Linux: the session itself looks there when it starts (see wsl.ts), and its folder stays the
+  // Windows one it was started from.
+  const keeps = traitsOf(e.kind).conversations;
+  const inWsl = keeps && isWslCommand(e.command);
+  const resume = !inWsl && keeps && e.conversationId && findConversation(e.conversationId) ? e.conversationId : undefined;
   const profile = manager.profiles().find((p) => p.id === e.profileId);
   const known = profile !== undefined;
   // Lists saved before the choice was kept: a name or colour equal to the default was not chosen.
@@ -105,7 +109,7 @@ export function reopenEntry(manager: SessionManager, e: RestoreEntry, findConver
   const coloured = e.coloured ?? e.color !== (story?.color || profile?.color);
   const options = {
     ...(inWsl && e.conversationId ? { continueConversation: e.conversationId } : {}),
-    ...(e.kind === 'claude' && e.claudeArgs?.length ? { claudeArgs: e.claudeArgs } : {}),
+    ...(adapterOf(e.kind) && e.claudeArgs?.length ? { claudeArgs: e.claudeArgs } : {}),
   };
   return manager.create({
     kind: e.kind,

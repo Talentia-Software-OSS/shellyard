@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { kindFromSaved, traitsOf } from '../shared/agents.js';
 import type { ClosedSession } from '../shared/types.js';
 import { normalizeBackground } from './backgrounds.js';
 import { normalizeFont } from './fonts.js';
@@ -34,7 +35,7 @@ function toStored(v: unknown): Stored | null {
     id,
     sessionId: str(o.sessionId) ?? '',
     closedAt: typeof o.closedAt === 'number' && Number.isFinite(o.closedAt) ? o.closedAt : 0,
-    kind: o.kind === 'claude' ? 'claude' : 'shell',
+    kind: kindFromSaved(o.kind),
     profileId: str(o.profileId),
     name,
     color: str(o.color) ?? '#888888',
@@ -63,7 +64,7 @@ function toPublic(s: Stored): ClosedSession {
     color: s.color,
     cwd: s.cwd,
     storyId: s.storyId,
-    resumes: s.kind === 'claude' && s.conversationId !== null,
+    resumes: traitsOf(s.kind).conversations && s.conversationId !== null,
   };
 }
 

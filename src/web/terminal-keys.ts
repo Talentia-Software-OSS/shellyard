@@ -1,3 +1,4 @@
+import { traitsOf } from '../shared/agents.js';
 import type { SessionKind } from '../shared/types.js';
 
 /**
@@ -16,5 +17,5 @@ export function isNewlineKey(
   e: { key: string; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; altKey: boolean; isComposing: boolean },
   kind: SessionKind,
 ): boolean {
-  return kind === 'claude' && e.key === 'Enter' && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && !e.isComposing;
+  return traitsOf(kind).richInput && e.key === 'Enter' && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && !e.isComposing;
 }

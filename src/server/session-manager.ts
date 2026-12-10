@@ -7,8 +7,9 @@ import { normalizeBackground } from './backgrounds.js';
 import { normalizeFont } from './fonts.js';
 import { findConversation } from './conversations.js';
 import type { RestoreEntry } from './restore.js';
-import { ClaudeLaunchError, cleanupClaudeLaunch, prepareClaudeLaunch, withoutClaudeSessionMarkers, type HookRequest } from './claude-launch.js';
-import { isWslCommand, wslResumeArgs } from './wsl.js';
+import { withoutClaudeSessionMarkers, type HookRequest } from './claude-launch.js';
+import { AgentLaunchError, adapterOf, cleanupLaunch, CONVERSATION_KIND, CONVERSATION_LAUNCHER } from './agents.js';
+import { traitsOf } from '../shared/agents.js';
 import type { Config } from './config.js';
 import { headOf, isInside, samePath, worktreesOf } from './git.js';
 import { isTerminalReport } from './input.js';
@@ -49,8 +50,6 @@ export interface ManagerDeps {
   headOf?: (worktree: string) => { branch: string | null; head: string } | null;
 }
 
-const CLAUDE_PROFILE = 'builtin-claude';
-
 /** wsl.exe by full path on Windows (see systemProgram); elsewhere, where it is never real, by name. */
 export function defaultWslProgram(platform: NodeJS.Platform = process.platform): string {
   return platform === 'win32' ? systemProgram('wsl.exe') : 'wsl';
@@ -63,6 +62,8 @@ const DEFAULT_ROWS = 30;
 const DEFAULT_COLOR = '#888888';
 /** Output arriving this soon after the user typed is taken to be the echo of that typing. */
 const ECHO_WINDOW_MS = 500;
+/** An idle session of a tool followed from its output starts working only if the user typed this recently. */
+const ANSWER_WINDOW_MS = 120_000;
 /**
  * Output arriving this soon after a resize is taken to be the program repainting. Showing a
  * waiting session resizes its terminal, so without this the repaint would read as "it is
@@ -304,20 +305,21 @@ export class SessionManager {
     // A conversation held in WSL is continued there, in its folder; the session's own folder
     // stays a Windows one (the Linux one would not exist for the terminal).
     const inWsl = conversation?.wsl ?? null;
-    const profileId = req.profileId ?? (req.resume !== undefined && !inWsl ? CLAUDE_PROFILE : undefined);
+    const profileId = req.profileId ?? (req.resume !== undefined && !inWsl ? CONVERSATION_LAUNCHER : undefined);
     if (profileId) {
       profile = this.profiles().find((p) => p.id === profileId);
       // A resumed session may name its command itself (when it is brought back after a restart).
       if (!profile && !(req.resume !== undefined && req.command)) problem ??= `Launcher not found: ${profileId}`;
     }
 
-    const kind: SessionKind = req.resume !== undefined ? 'claude' : (req.kind ?? profile?.kind ?? 'shell');
+    const kind: SessionKind = req.resume !== undefined ? CONVERSATION_KIND : (req.kind ?? profile?.kind ?? 'shell');
+    const traits = traitsOf(kind);
     const command = (req.command ?? (inWsl ? (this.deps.wslProgram ?? defaultWslProgram()) : profile?.command) ?? '').trim();
-    const args = req.args ?? (inWsl && conversation ? wslResumeArgs(inWsl, conversation.cwd, conversation.wslConfigDir) : (profile?.args ?? []));
+    const args = req.args ?? (inWsl && conversation ? (adapterOf(CONVERSATION_KIND)?.wslResumeArgs(inWsl, conversation.cwd, conversation.wslConfigDir) ?? []) : (profile?.args ?? []));
     const story = req.storyId ? this.story(req.storyId) : undefined;
     // A session started inside a story works in the story's folder unless told otherwise.
     const cwd = (inWsl ? '' : conversation?.cwd) || (req.cwd ?? '').trim() || story?.cwd || profile?.cwd || homedir();
-    const model = kind === 'claude' ? (req.model !== undefined ? req.model : (profile?.model ?? null)) || null : null;
+    const model = traits.models ? (req.model !== undefined ? req.model : (profile?.model ?? null)) || null : null;
     const name = (req.name ?? '').trim() || conversation?.title.slice(0, 48) || profile?.name || basename(command) || 'session';
     const color = (req.color ?? '').trim() || story?.color || profile?.color || DEFAULT_COLOR;
 
@@ -353,8 +355,8 @@ export class SessionManager {
       lastResizeAt: 0,
       profileId: profile?.id ?? null,
       launchModel: model,
-      // A new Claude session is started under its own id, which is then its conversation's id.
-      conversationId: kind === 'claude' ? (conversation?.id ?? opts.continueConversation ?? id) : null,
+      // A new session that keeps conversations is started under its own id, which is then its conversation's id.
+      conversationId: traits.conversations ? (conversation?.id ?? opts.continueConversation ?? id) : null,
       gitSeq: 0,
       generation: 0,
       exitedAt: null,
@@ -371,10 +373,10 @@ export class SessionManager {
       endedConversation: null,
       run: null,
       endedRuns: new Map(),
-      resumeIfPresent: kind === 'claude' && opts.continueConversation !== undefined && !conversation,
-      // Given by the server (never by a request): for Claude Code, not for the launcher's command,
+      resumeIfPresent: traits.conversations && opts.continueConversation !== undefined && !conversation,
+      // Given by the server (never by a request): for the program, not for the launcher's command,
       // which in WSL is wsl.exe's (see prepareClaudeLaunch).
-      claudeArgs: kind === 'claude' ? [...(opts.claudeArgs ?? [])] : [],
+      claudeArgs: adapterOf(kind) ? [...(opts.claudeArgs ?? [])] : [],
     };
     this.entries.set(id, entry);
 
@@ -409,20 +411,22 @@ export class SessionManager {
     try {
       let launchArgs = args;
       const env: Record<string, string> = { ...withoutClaudeSessionMarkers(process.env), ...entry.env };
-      if (info.kind === 'claude') {
-        const launch = prepareClaudeLaunch({
+      const adapter = adapterOf(info.kind);
+      if (adapter) {
+        const launch = adapter.launch({
           sessionId: info.id,
           port: this.deps.port,
           hookToken: this.deps.hookToken,
-          model: entry.launchModel,
           hookScriptPath: this.deps.hookScriptPath,
           statusScriptPath: this.deps.statusScriptPath,
-          extraArgs: args,
-          claudeArgs: entry.claudeArgs,
+          command,
+          args,
+          ownArgs: entry.claudeArgs,
+          env,
+          model: entry.launchModel,
           resumeId,
-          conversationId: entry.conversationId ?? undefined,
-          // Claude Code inside WSL: ShellYard's arguments go in through the shell in Linux.
-          wsl: isWslCommand(command) ? { wslenv: env.WSLENV, resumeIfPresent: entry.resumeIfPresent } : undefined,
+          conversationId: entry.conversationId,
+          resumeIfPresent: entry.resumeIfPresent,
         });
         launchArgs = launch.args;
         Object.assign(env, launch.env);
@@ -436,7 +440,7 @@ export class SessionManager {
       this.wire(entry);
       return null;
     } catch (e) {
-      if (e instanceof ClaudeLaunchError) return e.message;
+      if (e instanceof AgentLaunchError) return e.message;
       return `Could not start ${command}: ${(e as Error).message}`;
     }
   }
@@ -445,7 +449,7 @@ export class SessionManager {
     entry.info.status = 'exited';
     entry.info.reason = null;
     entry.info.error = problem;
-    cleanupClaudeLaunch(entry.info.id);
+    cleanupLaunch(entry.info.id);
   }
 
   /**
@@ -475,7 +479,7 @@ export class SessionManager {
     const { info } = entry;
     if (info.status !== 'exited') return 'running';
     if (shell && info.kind !== 'shell') {
-      // Explicit: relaunch() retires a conversation only while the kind is still 'claude', and
+      // Explicit: relaunch() retires a conversation only while the kind keeps conversations, and
       // the kind is switched to 'shell' just below, so it would never retire this one.
       if (entry.conversationId) entry.retired.add(entry.conversationId);
       if (!entry.named) info.name = shell.name;
@@ -507,7 +511,7 @@ export class SessionManager {
     entry.exitedAt = null;
     this.clearGrace(entry);
     this.stop(entry);
-    cleanupClaudeLaunch(id);
+    cleanupLaunch(id);
 
     Object.assign(info, initialState(info.kind));
     info.statusSince = now;
@@ -527,7 +531,7 @@ export class SessionManager {
     entry.run = null;
     delete info.claudeEnded;
     info.cwd = cwd;
-    if (info.kind === 'claude') {
+    if (traitsOf(info.kind).conversations) {
       if (entry.conversationId) entry.retired.add(entry.conversationId);
       entry.conversationId = randomUUID();
       entry.resumeIfPresent = false;
@@ -591,7 +595,7 @@ export class SessionManager {
   /** The folder Claude Code says it is working in. Only an existing absolute folder counts. */
   setLiveCwd(id: string, cwd: unknown): void {
     const e = this.entries.get(id);
-    if (!e || e.info.kind !== 'claude' || e.info.status === 'exited') return;
+    if (!e || traitsOf(e.info.kind).status !== 'reports' || e.info.status === 'exited') return;
     if (typeof cwd !== 'string' || !isAbsolute(cwd) || !isDirectory(cwd)) return;
     const previous = e.info.liveCwd;
     if (previous !== null && samePath(previous, cwd)) return;
@@ -634,13 +638,13 @@ export class SessionManager {
       // Only output the program produced on its own shows that it is busy.
       if (echo || repaint) return;
       entry.lastOutputAt = now;
-      this.dispatch(entry, { type: 'output' });
+      this.dispatch(entry, { type: 'output', recentInput: entry.lastInputAt > 0 && now - entry.lastInputAt <= ANSWER_WINDOW_MS });
     });
     pty.onExit((code) => {
       // A process replaced by restartIn: the session has moved on to another one.
       if (entry.generation !== generation) return;
       info.exitCode = code;
-      cleanupClaudeLaunch(info.id);
+      cleanupLaunch(info.id);
       // Removed by the user (reported then) or by the server stopping (not a closing at all).
       if (!this.entries.has(info.id)) return;
       entry.exitedAt = this.deps.now();
@@ -854,7 +858,7 @@ export class SessionManager {
    */
   startedContinued(id: string): void {
     const entry = this.entries.get(id);
-    if (!entry || entry.info.kind !== 'claude' || entry.info.resumed || !isWslCommand(entry.info.command)) return;
+    if (!entry || !traitsOf(entry.info.kind).conversations || entry.info.resumed || !adapterOf(entry.info.kind)?.inWsl(entry.info.command)) return;
     entry.info.resumed = true;
     this.emitChange();
   }
@@ -872,7 +876,7 @@ export class SessionManager {
    */
   setConversation(id: string, conversationId: string): void {
     const e = this.entries.get(id);
-    if (!e || e.info.kind !== 'claude' || !CONVERSATION_ID.test(conversationId)) return;
+    if (!e || !traitsOf(e.info.kind).conversations || !CONVERSATION_ID.test(conversationId)) return;
     e.retired.clear();
     if (e.conversationId === conversationId) return;
     e.conversationId = conversationId;
@@ -1139,7 +1143,7 @@ export class SessionManager {
     this.entries.delete(id);
     this.clearGrace(e);
     this.stop(e);
-    cleanupClaudeLaunch(id);
+    cleanupLaunch(id);
     this.emitChange();
     return true;
   }
@@ -1167,7 +1171,7 @@ export class SessionManager {
       this.clearGrace(e);
       e.pty?.kill();
       e.pty?.dispose();
-      cleanupClaudeLaunch(id);
+      cleanupLaunch(id);
     }
   }
 

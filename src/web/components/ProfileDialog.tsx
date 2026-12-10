@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { AGENT_TRAITS, KIND_ORDER } from '../../shared/agents.js';
 import type { Profile, SessionKind, TerminalBackground, TerminalFont } from '../../shared/types.js';
 import { api } from '../api.js';
 import { useEscape } from '../escape.js';
@@ -116,8 +117,11 @@ function ProfileForm({
         <label>
           <span>Type</span>
           <select value={kind} onChange={(e) => setKind(e.target.value as SessionKind)}>
-            <option value="shell">Shell or other program</option>
-            <option value="claude">Claude Code</option>
+            {KIND_ORDER.map((k) => (
+              <option key={k} value={k}>
+                {AGENT_TRAITS[k].label}
+              </option>
+            ))}
           </select>
         </label>
         {wslClaudeAsShell && (

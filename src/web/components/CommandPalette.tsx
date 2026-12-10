@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
+import { followsStatus } from '../../shared/agents.js';
 import type { ConversationItem } from '../../shared/types.js';
 import { api } from '../api.js';
 import { useEscape } from '../escape.js';
@@ -97,7 +98,7 @@ export function CommandPalette(props: { onClose: () => void; onNewSession: () =>
         title: `Start ${p.name}`,
         keywords: 'launch new',
         run: () => {
-          if (p.kind === 'claude') requestPermissionOnce();
+          if (followsStatus(p.kind)) requestPermissionOnce();
           api
             .createSession({ profileId: p.id })
             .then((s) => setView({ kind: 'single', id: s.id }))
