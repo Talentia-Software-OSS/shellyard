@@ -4,13 +4,14 @@ import { UnicodeGraphemesAddon } from '@xterm/addon-unicode-graphemes';
 import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 import { useEffect, useRef, useState } from 'react';
-import type { TerminalBackground, TerminalFont } from '../../shared/types.js';
+import type { SessionKind, TerminalBackground, TerminalFont } from '../../shared/types.js';
 import { backgroundUrl } from '../api.js';
 import { browserPlatform, clearAfterCopy, copyText, ctrlCCopies, imagePasteKeys, inDesktopApp, isSecondaryClick, multiLinePasteQuestion, pasteNeedsConfirm, rightClickAction, rightClickKeptFromProgram, watchClipboardRead } from '../clipboard-keys.js';
 import type { DesktopBridge } from '../notify.js';
 import { getSocket, getState, onThemeChange } from '../store.js';
 import { hostStyle, terminalFont, terminalLook } from '../terminal-look.js';
 import { HIGHLIGHT_LIMIT, isSearchKey, isValidPattern, searchCountText } from '../terminal-search.js';
+import { NEWLINE_SEQUENCE, isNewlineKey } from '../terminal-keys.js';
 import { TOUCH_KEYS, touchKeySequence, useTouchScreen, type TouchKeyName } from '../touch-keys.js';
 import { attachTouchScroll } from '../touch-scroll.js';
 
@@ -82,8 +83,12 @@ export function TerminalView(props: {
   font?: TerminalFont | null;
   /** The size the session has on the server, which another page may have set. */
   size?: { cols: number; rows: number };
+  /** What runs in it: Shift+Enter starts a new line only in a Claude Code session. */
+  kind: SessionKind;
 }): React.JSX.Element {
   const { sessionId, autoFocus } = props;
+  const kind = useRef(props.kind);
+  kind.current = props.kind;
   const host = useRef<HTMLDivElement>(null);
   const onFocusChange = useRef(props.onFocusChange);
   onFocusChange.current = props.onFocusChange;
@@ -437,6 +442,16 @@ export function TerminalView(props: {
       if (e.type === 'keydown' && isSearchKey(e)) {
         e.preventDefault();
         openSearch.current();
+        return false;
+      }
+      // xterm asks again on keypress and keyup: all three are kept from it, or the keypress
+      // would still send a plain CR.
+      if (isNewlineKey(e, kind.current)) {
+        if (e.type === 'keydown') {
+          e.preventDefault();
+          // As if typed: it reaches the session through onData, like any key.
+          term.input(NEWLINE_SEQUENCE, true);
+        }
         return false;
       }
       if (e.type !== 'keydown' || !e.ctrlKey || e.altKey) return true;
