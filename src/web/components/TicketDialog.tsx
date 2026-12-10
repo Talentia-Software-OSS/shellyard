@@ -260,7 +260,7 @@ export function TicketDialog({ onClose }: { onClose: () => void }): React.JSX.El
                   Area <strong>{plan.areaName}</strong> with its own colour, in <code>{plan.worktree}</code>
                 </li>
                 <li>
-                  Worktree on branch <code>{plan.branch}</code>, new from <code>{plan.base}</code> (or the branch as it is, if it exists here; or tracking the remote one, if it was pushed from elsewhere; that branch is fetched first)
+                  Worktree on branch <code>{plan.branch}</code>, new from <code>{plan.base}</code> (as the remote has it) (or the branch as it is, if it exists here; or tracking the remote one, if it was pushed from elsewhere; that branch is fetched first)
                 </li>
                 {plan.sessions.map((s, i) => (
                   <li key={i}>

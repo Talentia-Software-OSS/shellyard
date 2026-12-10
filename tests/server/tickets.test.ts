@@ -19,7 +19,7 @@ const recipe: Recipe = {
 
 const profile = (id: string, kind: 'claude' | 'shell'): Profile => ({ id, name: id, kind, command: 'x', args: [], cwd: '', color: '#888888', env: {}, model: null });
 
-function fakes(over: { branches?: string[]; remote?: RemoteBranch[]; fetchFails?: boolean; blocked?: boolean; fetchedBase?: boolean; worktreeFails?: boolean; storyFails?: boolean; stories?: Story[] } = {}) {
+function fakes(over: { branches?: string[]; remote?: RemoteBranch[]; fetchFails?: boolean; blocked?: boolean; fetchedBase?: boolean; answers?: Record<string, string | null>; worktreeFails?: boolean; storyFails?: boolean; stories?: Story[] } = {}) {
   const calls: string[] = [];
   const created: CreateSessionRequest[] = [];
   const delivered: Array<[string, string]> = [];
@@ -47,6 +47,7 @@ function fakes(over: { branches?: string[]; remote?: RemoteBranch[]; fetchFails?
       fetchBranch: async (repo, branch) => {
         calls.push(`fetch ${repo} ${branch}`);
         if (over.fetchFails) throw new Error('fatal: unable to access: could not resolve host\nmore');
+        if (over.answers && branch in over.answers) return over.answers[branch]!;
         // The remote has the ticket's branch when remoteBranches lists it, and the base when asked to.
         return (over.remote ?? []).some((b) => b.name === branch) || (over.fetchedBase && branch === 'main') ? 'origin' : null;
       },
@@ -119,6 +120,38 @@ describe('startFromTicket', () => {
     const out = await startFromTicket(f.deps, 'r1', 'PROJ-7912');
     expect(f.calls[2]).toBe('worktree /r/project /r/project-proj-7912 feat/proj-7912 new=true base=origin/main');
     expect(out.warning).toBeNull();
+  });
+
+  it('creates a new branch when the remote says the branch is gone, whatever a stale ref says', async () => {
+    const f = fakes({ answers: { 'feat/proj-7912': null, main: 'origin' }, remote: [{ remote: 'origin', name: 'feat/proj-7912', ref: 'origin/feat/proj-7912' }] });
+    const out = await startFromTicket(f.deps, 'r1', 'PROJ-7912');
+    expect(f.calls[2]).toBe('worktree /r/project /r/project-proj-7912 feat/proj-7912 new=true base=origin/main');
+    expect(out).toMatchObject({ newBranch: true, tracking: null });
+  });
+
+  it('tracks the remote that answered when origin has only a stale ref', async () => {
+    const remote: RemoteBranch[] = [
+      { remote: 'origin', name: 'feat/proj-7912', ref: 'origin/feat/proj-7912' },
+      { remote: 'upstream', name: 'feat/proj-7912', ref: 'upstream/feat/proj-7912' },
+    ];
+    const f = fakes({ remote, answers: { 'feat/proj-7912': 'upstream' } });
+    const out = await startFromTicket(f.deps, 'r1', 'PROJ-7912');
+    expect(f.calls[1]).toBe('worktree /r/project /r/project-proj-7912 feat/proj-7912 new=false base=- track=upstream/feat/proj-7912');
+    expect(out.tracking).toBe('upstream/feat/proj-7912');
+  });
+
+  it('starts from the base of the remote that has it, and gives both fetches one deadline', async () => {
+    const f = fakes({ answers: { main: 'upstream' } });
+    const seen: Array<number | undefined> = [];
+    const fetch = f.deps.git.fetchBranch;
+    f.deps.git.fetchBranch = (r, b, o) => {
+      seen.push(o?.deadline);
+      return fetch(r, b, o);
+    };
+    await startFromTicket(f.deps, 'r1', 'PROJ-7912');
+    expect(f.calls[2]).toContain('new=true base=upstream/main');
+    expect(seen[0]).toBeTypeOf('number');
+    expect(seen[1]).toBe(seen[0]);
   });
 
   it('keeps the local base when the remote has no such branch', async () => {

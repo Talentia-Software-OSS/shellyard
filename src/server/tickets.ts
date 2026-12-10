@@ -1,5 +1,6 @@
 import type { CreateSessionRequest, Profile, RemoteBranch, SessionInfo, Story, WorktreeListing } from '../shared/types.js';
 import { planTicket, type Recipe, type TicketPlan } from '../shared/recipes.js';
+import { FETCH_BRANCH_TIMEOUT_MS } from './git.js';
 
 // Starts the work on a ticket in one step: the worktree on its branch, an area in it, and the
 // sessions of the recipe there, each Claude one given its prompt once it is ready. Only the
@@ -24,7 +25,7 @@ export interface TicketDeps {
     branches(folder: string): Promise<string[]>;
     remoteBranches(folder: string): Promise<RemoteBranch[]>;
     /** Fetches the one branch from the remotes: the remote that has it, or null when none does. Throws when none could be reached. */
-    fetchBranch(folder: string, branch: string): Promise<string | null>;
+    fetchBranch(folder: string, branch: string, o?: { deadline?: number }): Promise<string | null>;
     /** Why a worktree cannot be made in this folder, or null. */
     folderProblem(path: string): string | null;
     createWorktree(repo: string, o: { path: string; branch: string; newBranch: boolean; base?: string; track?: string }): Promise<WorktreeListing>;
@@ -71,27 +72,33 @@ export async function startFromTicket(deps: TicketDeps, recipeId: string, rawTic
 
   // A branch that already exists (the ticket was started here before) is checked out as is; one
   // that only a remote has (it was started elsewhere and pushed) is checked out tracking it. For
-  // that only this branch is fetched, and (for a new branch) the base, with a short time: an
-  // unreachable remote must not hold the start for long. The branches as last fetched are used
-  // then, and the dialog is told. No fetch when the worktree cannot be made anyway.
+  // that only this branch is fetched, and (for a new branch) the base, in one short time in all: an
+  // unreachable remote must not hold the start for long. A remote that answered is trusted over
+  // the refs on disk, which may be of a branch deleted there since. When it cannot be reached, the
+  // branches as last fetched are used, and the dialog is told. No fetch when the worktree cannot be made anyway.
   const local = (await deps.git.branches(plan.repo)).includes(plan.branch);
   let tracking: string | null = null;
-  let baseFetched = false;
   let base = plan.base;
   let warning: string | null = null;
   if (!local) {
+    let fetched = false;
     if (!deps.git.folderProblem(plan.worktree)) {
+      const deadline = Date.now() + FETCH_BRANCH_TIMEOUT_MS;
       try {
-        const has = await deps.git.fetchBranch(plan.repo, plan.branch);
+        const has = await deps.git.fetchBranch(plan.repo, plan.branch, { deadline });
+        fetched = true;
+        tracking = has === null ? null : `${has}/${plan.branch}`;
         // A new branch starts from the base as the remote has it now, not from a local one that may be behind.
-        if (has === null) baseFetched = (await deps.git.fetchBranch(plan.repo, plan.base)) !== null;
+        if (has === null) {
+          const baseRemote = await deps.git.fetchBranch(plan.repo, plan.base, { deadline });
+          if (baseRemote !== null) base = `${baseRemote}/${plan.base}`;
+        }
       } catch (e) {
         warning = `Could not reach the remote${e instanceof Error && e.message ? ` (${firstLine(e.message)})` : ''}; `;
       }
     }
-    const found = await deps.git.remoteBranches(plan.repo);
-    tracking = remoteOf(found, plan.branch);
-    if (tracking === null && baseFetched) base = remoteOf(found, plan.base) ?? plan.base;
+    // Without an answer (no fetch, or it failed), the branches as last fetched.
+    if (!fetched) tracking = remoteOf(await deps.git.remoteBranches(plan.repo), plan.branch);
     if (warning !== null) {
       warning += tracking !== null ? `the branch was checked out from ${tracking}, as last fetched.` : `the branch was created from ${plan.base}.`;
     }

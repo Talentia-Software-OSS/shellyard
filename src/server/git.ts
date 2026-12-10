@@ -314,7 +314,7 @@ export async function branches(folder: string): Promise<string[]> {
 
 /** How long a fetch of everything may take before it is stopped: a remote can be slow, or ask for a password. */
 export const FETCH_TIMEOUT_MS = 60 * 1000;
-/** How long the fetch of one branch (Start from ticket, which waits for it) may take, in all. */
+/** How long the fetches of one branch (Start from ticket, which waits for them) may take, in all, waiting included. */
 export const FETCH_BRANCH_TIMEOUT_MS = 15 * 1000;
 
 /**
@@ -376,15 +376,27 @@ const fetching = new Map<string, { scope: string; promise: Promise<unknown> }>()
 /**
  * Runs `fn` as the one fetch of the repository: asked for the same thing while it runs, a caller
  * gets the same promise; asked for something else, it waits for the running one first. Two
- * fetches at once fail on the lock of a ref ("cannot lock ref 'refs/remotes/...'").
+ * fetches at once fail on the lock of a ref ("cannot lock ref 'refs/remotes/...'"). With a
+ * `deadline` (a time in ms), that wait ends there too, with a GitTimeout.
  */
-async function onlyFetch<T>(folder: string, scope: string, fn: () => Promise<T>): Promise<T> {
+async function onlyFetch<T>(folder: string, scope: string, fn: () => Promise<T>, deadline?: number): Promise<T> {
   const key = await repositoryKey(folder);
   for (;;) {
     const running = fetching.get(key);
     if (!running) break;
     if (running.scope === scope) return running.promise as Promise<T>;
-    await running.promise.catch(() => undefined);
+    if (deadline === undefined) {
+      await running.promise.catch(() => undefined);
+      continue;
+    }
+    const left = deadline - Date.now();
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<true>((r) => {
+      timer = setTimeout(() => r(true), Math.max(left, 0));
+    });
+    const timedOut = await Promise.race([running.promise.then(() => false, () => false), late]);
+    clearTimeout(timer);
+    if (timedOut) throw new GitTimeout('git fetch did not finish in time and was stopped.');
   }
   const entry = { scope, promise: fn() };
   fetching.set(key, entry);
@@ -410,16 +422,19 @@ export function fetchRemotes(folder: string, o: { timeoutMs?: number } = {}): Pr
 /**
  * Fetches the one branch `branch` from the remotes (origin first), until one has it, and answers
  * its name; null when none has it (or there is no remote, or `branch` is no branch name). Throws GitError when no remote could be
- * asked and none has the branch: unreachable, refused. The whole call is bound by `timeoutMs`.
+ * asked and none has the branch: unreachable, refused. A remote that says it has no such branch
+ * loses its copy of it (refs/remotes/<remote>/<branch>), as a prune would. The whole call,
+ * waiting for another fetch included, ends at `deadline` (a time in ms; by default
+ * FETCH_BRANCH_TIMEOUT_MS from now), so that callers can share one budget.
  */
-export async function fetchBranch(folder: string, branch: string, o: { timeoutMs?: number } = {}): Promise<string | null> {
+export async function fetchBranch(folder: string, branch: string, o: { deadline?: number } = {}): Promise<string | null> {
   // What is no branch name (a tag, "HEAD", a commit) is on no remote as a branch.
   if (!(await validateBranch(folder, branch).then(() => true, () => false))) return null;
+  const until = o.deadline ?? Date.now() + FETCH_BRANCH_TIMEOUT_MS;
   return onlyFetch(folder, `branch ${branch}`, async () => {
     const remotes = (await runGit(['remote'], folder)).split(/\r?\n/).filter((l) => l.length > 0);
     remotes.sort((a, b) => Number(b === 'origin') - Number(a === 'origin'));
     const env = await noPromptEnv(folder);
-    const until = Date.now() + (o.timeoutMs ?? FETCH_BRANCH_TIMEOUT_MS);
     let failure: GitError | null = null;
     for (const remote of remotes) {
       const left = until - Date.now();
@@ -433,12 +448,13 @@ export async function fetchBranch(folder: string, branch: string, o: { timeoutMs
       } catch (e) {
         if (!(e instanceof GitError)) throw e;
         // A remote without the branch is an answer, not a failure.
-        if (!/couldn't find remote ref/i.test(e.message)) failure ??= e;
+        if (/couldn't find remote ref/i.test(e.message)) await runGit(['update-ref', '-d', `refs/remotes/${remote}/${branch}`], folder).catch(() => undefined);
+        else failure ??= e;
       }
     }
     if (failure) throw failure;
     return null;
-  });
+  }, until);
 }
 
 function refuseDash(label: string, value: string): void {

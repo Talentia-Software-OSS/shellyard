@@ -486,6 +486,13 @@ describe.skipIf(!hasGit)('remote branches', () => {
       expect(await fetchBranch(join(root, 'seed'), 'main')).toBeNull();
     });
 
+    it('drops its stale copy of a branch the remote no longer has', async () => {
+      await fetchBranch(repo, 'feat/pushed');
+      git(other, 'push', '--quiet', 'origin', '--delete', 'feat/pushed');
+      expect(await fetchBranch(repo, 'feat/pushed')).toBeNull();
+      expect(await refs(repo)).toEqual(['origin/main']);
+    });
+
     it('fails when the only remote cannot be reached', async () => {
       git(repo, 'remote', 'set-url', 'origin', join(root, 'nowhere.git'));
       await expect(fetchBranch(repo, 'feat/pushed')).rejects.toBeInstanceOf(GitError);
@@ -511,6 +518,27 @@ describe.skipIf(!hasGit)('remote branches', () => {
       expect(readFileSync(log, 'utf8').trim().split('\n')).toHaveLength(1);
       expect(await refs(repo)).toEqual(['origin/feat/pushed', 'origin/main']);
     });
+
+    it('waits for a running fetch of another scope without overlapping it, or gives up at its deadline', async () => {
+      const log = join(root, 'spans.log').replace(/\\/g, '/');
+      const wrapper = script(
+        'span.cjs',
+        `const fs=require('fs');fs.appendFileSync(${JSON.stringify(log)},'start\\n');` +
+          `const r=require('child_process').spawnSync('git',['upload-pack',process.argv[2]],{stdio:'inherit'});` +
+          `setTimeout(()=>{fs.appendFileSync(${JSON.stringify(log)},'end\\n');process.exit(r.status??1);},600);`,
+      );
+      git(repo, 'config', 'remote.origin.uploadpack', `node ${wrapper}`);
+      const all = fetchRemotes(repo);
+      await new Promise((r) => setTimeout(r, 150));
+      const one = fetchBranch(repo, 'feat/pushed');
+      await expect(Promise.all([all, one])).resolves.toEqual([undefined, 'origin']);
+      expect(readFileSync(log, 'utf8').trim().split('\n')).toEqual(['start', 'end', 'start', 'end']);
+
+      const slow = fetchRemotes(repo);
+      await new Promise((r) => setTimeout(r, 150));
+      await expect(fetchBranch(repo, 'feat/pushed', { deadline: Date.now() + 100 })).rejects.toBeInstanceOf(GitTimeout);
+      await slow;
+    }, 20000);
 
     it('stops a fetch that takes too long, with the processes it started', async () => {
       const pidFile = join(root, 'hang.pid').replace(/\\/g, '/');
