@@ -1,4 +1,4 @@
-import type { AreaRule, ConversationItem, ErrorReport, FileDiff, WorktreeChanges, FlowSummary, CreateSessionRequest, FolderListing, Meta, PermissionChoice, Profile, RemoteBranch, Schedule, ScheduleRun, SessionInfo, SoundFile, SoundLibrary, SoundSettings, Story, TerminalBackground, TerminalFont, WorktreeListing } from '../shared/types.js';
+import type { AreaRule, ConversationItem, ErrorReport, FileDiff, WorktreeChanges, FlowSummary, CreateSessionRequest, FolderListing, LaunchersDocument, LaunchersImportMode, LaunchersImportResult, Meta, PermissionChoice, Profile, RemoteBranch, Schedule, ScheduleRun, SessionInfo, SoundFile, SoundLibrary, SoundSettings, Story, TerminalBackground, TerminalFont, WorktreeListing } from '../shared/types.js';
 import type { SendOutcome } from './selection.js';
 import type { Recipe } from '../shared/recipes.js';
 
@@ -159,6 +159,10 @@ export const api = {
   trimSound: (id: string, trim: { start: number; end: number | null }): Promise<SoundFile> => call('PATCH', `/api/sounds/${encodeURIComponent(id)}`, trim),
   saveSoundSettings: (settings: SoundSettings): Promise<SoundSettings> => call('PUT', '/api/sounds/settings', settings),
   saveProfiles: (profiles: Profile[]): Promise<Profile[]> => call('PUT', '/api/profiles', profiles),
+  /** The saved launchers as a file, with the background images they use. */
+  exportLaunchers: (): Promise<LaunchersDocument> => call('GET', '/api/launchers/export'),
+  /** `document` is the content of a launchers file as read, checked by the server. */
+  importLaunchers: (document: unknown, mode: LaunchersImportMode): Promise<LaunchersImportResult> => call('POST', '/api/launchers/import', { document, mode }),
   conversations: (): Promise<ConversationItem[]> => call('GET', '/api/conversations'),
   /** Reopens a closed session; `storyId` puts it in that area (null: in none), omitted: where it was. */
   reopenClosed: (id: string, storyId?: string | null): Promise<SessionInfo> =>
