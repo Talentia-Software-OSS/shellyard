@@ -84,7 +84,16 @@ export function runGit(args: string[], cwd: string, o: { timeoutMs?: number; env
     const child = execFile(
       'git',
       args,
-      { cwd, windowsHide: true, maxBuffer: 16 * 1024 * 1024, env: { ...process.env, ...o.env, LC_ALL: 'C', LANG: 'C' } },
+      {
+        cwd,
+        windowsHide: true,
+        maxBuffer: 16 * 1024 * 1024,
+        env: { ...process.env, ...o.env, LC_ALL: 'C', LANG: 'C' },
+        // Elsewhere than Windows git gets a process group of its own, so that a timeout can stop
+        // the helpers it started along with it (see killTree). Node passes it on to spawn,
+        // although ExecFileOptions does not declare it.
+        ...({ detached: process.platform !== 'win32' } as object),
+      },
       (error, stdout, stderr) => {
         clearTimeout(timer);
         if (error) {
@@ -115,12 +124,21 @@ export function runGit(args: string[], cwd: string, o: { timeoutMs?: number; env
  * Stops a process and what it started. Killing git.exe alone (all Node's timeout does) leaves
  * git-remote-https or ssh running on Windows, holding the connection and the lock of the refs.
  * The root is killed by taskkill together with the rest (killing it first would hide its children
- * from taskkill), and by Node only when taskkill is not there. Elsewhere git passes the signal on
- * to its helpers.
+ * from taskkill), and by Node only when taskkill is not there. Elsewhere git does not pass a
+ * signal on to its helpers (upload-pack, ssh), and they keep its output open, so the whole
+ * process group git leads is killed.
  */
 function killTree(child: ChildProcess): void {
-  if (process.platform !== 'win32' || child.pid === undefined) {
+  if (child.pid === undefined) {
     child.kill();
+    return;
+  }
+  if (process.platform !== 'win32') {
+    try {
+      process.kill(-child.pid, 'SIGKILL');
+    } catch {
+      child.kill('SIGKILL');
+    }
     return;
   }
   try {
