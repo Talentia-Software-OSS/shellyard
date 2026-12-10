@@ -12,6 +12,7 @@ import { getSocket, getState, onThemeChange } from '../store.js';
 import { hostStyle, terminalFont, terminalLook } from '../terminal-look.js';
 import { HIGHLIGHT_LIMIT, isSearchKey, isValidPattern, searchCountText } from '../terminal-search.js';
 import { NEWLINE_SEQUENCE, isNewlineKey } from '../terminal-keys.js';
+import { openTerminalLink } from '../terminal-links.js';
 import { TOUCH_KEYS, touchKeySequence, useTouchScreen, type TouchKeyName } from '../touch-keys.js';
 import { attachTouchScroll } from '../touch-scroll.js';
 
@@ -207,6 +208,8 @@ export function TerminalView(props: {
       allowProposedApi: true,
       // Needed for an image to show through; it has to be decided when the terminal is made.
       allowTransparency: true,
+      // Links printed by programs (OSC 8) open on their own address: see terminal-links.ts.
+      linkHandler: { activate: (_e, uri) => openTerminalLink(uri) },
       ...look(),
     });
     applyLook.current = () => {
