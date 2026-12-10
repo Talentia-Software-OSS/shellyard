@@ -238,6 +238,9 @@ export interface CreateSessionRequest {
   background?: TerminalBackground | null;
   /** Overrides the profile's font; null asks for the default. */
   font?: TerminalFont | null;
+  /** Set when a session is brought back: whether the user chose the name and colour (else the launcher's). */
+  named?: boolean;
+  coloured?: boolean;
 }
 
 export interface Meta {

@@ -55,6 +55,7 @@ export function SessionBody({ session, autoFocus, onFocusChange, inOwnWindow }: 
       <div className="session-error" role="alert">
         <strong>This session could not start.</strong>
         <span>{session.error}</span>
+        <ExitedBar session={session} />
       </div>
     );
   }
@@ -64,7 +65,41 @@ export function SessionBody({ session, autoFocus, onFocusChange, inOwnWindow }: 
     if (focused) ackIfSeen(session.id);
     onFocusChange?.(focused);
   };
-  return <TerminalView sessionId={session.id} autoFocus={autoFocus} onFocusChange={focusChange} background={session.background} font={session.font} size={{ cols: session.cols, rows: session.rows }} kind={session.kind} />;
+  return (
+    <>
+      <TerminalView sessionId={session.id} autoFocus={autoFocus} onFocusChange={focusChange} background={session.background} font={session.font} size={{ cols: session.cols, rows: session.rows }} kind={session.kind} />
+      {session.status === 'exited' && <ExitedBar session={session} />}
+    </>
+  );
+}
+
+/**
+ * Under the terminal of a session whose program ended (an agent left with /exit, a shell
+ * closed): carry on in the same place, with the same command or with a shell.
+ */
+function ExitedBar({ session }: { session: SessionInfo }): React.JSX.Element {
+  const [busy, setBusy] = useState(false);
+  const restart = (shell: boolean): void => {
+    setBusy(true);
+    api
+      .restartSession(session.id, shell)
+      .catch((e: unknown) => window.alert((e as Error).message))
+      .finally(() => setBusy(false));
+  };
+  const what = session.error ? '' : `${session.name} has ended${session.exitCode !== null ? ` (exit code ${session.exitCode})` : ''}.`;
+  return (
+    <div className="exited-bar" role="status">
+      <span>{what}</span>
+      <button type="button" disabled={busy} onClick={() => restart(false)} title={session.kind === 'shell' ? 'Run the same command again here' : 'Run the same command again here, in a new conversation'}>
+        Start again
+      </button>
+      {session.kind !== 'shell' && (
+        <button type="button" disabled={busy} onClick={() => restart(true)} title="Open a shell in the same folder, in this same place">
+          Open a shell here
+        </button>
+      )}
+    </div>
+  );
 }
 
 /**
