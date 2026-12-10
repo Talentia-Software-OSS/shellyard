@@ -862,6 +862,25 @@ describe('http api', () => {
     });
   });
 
+  it('starts an exited session again, with its command or as a shell, and not while it runs', async () => {
+    const s = await newSession('claude');
+    const restart = (id: string, body: unknown) => call('POST', `/api/sessions/${id}/restart`, { body: JSON.stringify(body) });
+    expect((await restart(s.id, {})).status).toBe(409);
+    ptys.last().exit(0);
+    await vi.waitFor(() => expect(mgr.get(s.id)!.status).toBe('exited'));
+    const again = await restart(s.id, {});
+    expect(again.status).toBe(200);
+    expect(again.json()).toMatchObject({ id: s.id, kind: 'claude', status: 'idle' });
+    ptys.last().exit(0);
+    await vi.waitFor(() => expect(mgr.get(s.id)!.status).toBe('exited'));
+    const shell = await restart(s.id, { shell: true });
+    expect(shell.status).toBe(200);
+    expect(shell.json()).toMatchObject({ id: s.id, kind: 'shell', command: builtin.command, status: 'running' });
+    expect((await restart('nope', {})).status).toBe(404);
+    expect((await restart('nope', { shell: true })).status).toBe(404);
+    expect((await call('GET', `/api/sessions/${s.id}/restart`)).status).toBe(405);
+  });
+
   it('shuts down on request', async () => {
     expect((await call('POST', '/api/shutdown')).status).toBe(204);
     expect(shutdowns).toBe(1);
@@ -948,6 +967,8 @@ describe.skipIf(!hasGit)('http api: git', () => {
     expect((await call('POST', '/api/git/worktrees', { ...none, body })).status).toBe(401);
     expect((await call('DELETE', '/api/git/worktrees', { ...none, body })).status).toBe(401);
     expect((await call('POST', '/api/git/switch', { ...none, body })).status).toBe(401);
+    expect((await call('GET', `/api/git/remote-branches?path=${q(repo)}`, none)).status).toBe(401);
+    expect((await call('POST', '/api/git/fetch', { ...none, body })).status).toBe(401);
     expect((await call('POST', '/api/sessions/x/worktree', { ...none, body })).status).toBe(401);
     expect((await call('GET', `/api/git/worktrees?path=${q(repo)}`, { auth: 'hook' })).status).toBe(401);
   });
@@ -994,6 +1015,28 @@ describe.skipIf(!hasGit)('http api: git', () => {
     expect((await call('GET', `/api/git/diff?path=${q(repo)}`)).status).toBe(400);
     expect((await call('GET', `/api/git/changes?path=relative`)).status).toBe(400);
     expect((await call('GET', `/api/git/changes?path=${q(plain)}`)).json()).toBeNull();
+  });
+
+  it('fetches the remotes and lists their branches, and checks one out tracking it', async () => {
+    const origin = join(root, 'origin.git');
+    git(root, 'clone', '--quiet', '--bare', repo, origin);
+    git(repo, 'remote', 'add', 'origin', origin);
+    expect((await call('GET', `/api/git/remote-branches?path=${q(repo)}`)).json()).toEqual([]);
+    const f = await post('/api/git/fetch', { path: repo });
+    expect(f.status).toBe(200);
+    expect(f.json().map((b: { ref: string }) => b.ref).sort()).toEqual(['origin/feature', 'origin/main']);
+    git(repo, 'push', '--quiet', 'origin', 'main:remote-only');
+    await post('/api/git/fetch', { path: repo });
+    const wt = join(root, 'tracking');
+    const c = await post('/api/git/worktrees', { repo, path: wt, branch: 'remote-only', newBranch: false, track: 'origin/remote-only' });
+    expect(c.status).toBe(201);
+    expect(git(wt, 'rev-parse', '--abbrev-ref', '@{upstream}')).toBe('origin/remote-only');
+    expect((await post('/api/git/worktrees', { repo, path: join(root, 'y'), branch: 'y', newBranch: false, track: 7 })).status).toBe(400);
+    expect((await post('/api/git/fetch', { path: 'relative' })).status).toBe(400);
+    git(repo, 'remote', 'set-url', 'origin', join(root, 'gone.git'));
+    const failed = await post('/api/git/fetch', { path: repo });
+    expect(failed.status).toBe(400);
+    expect(failed.json().error).toMatch(/gone\.git.*does not appear to be a git repository|Could not read from remote repository/is);
   });
 
   it('lists branches and tells whether a worktree is dirty', async () => {

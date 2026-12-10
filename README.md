@@ -232,7 +232,13 @@ dialog shows the numbered steps before anything is done.
 A recipe names the repository, the base branch, the branch and the folder of the worktree (with
 `{ticket}`, `{ticket-lower}` and `{repo}` in them) and up to ten sessions, each with a launcher, a
 model and a first prompt. Recipes are edited in the same dialog and kept in `recipes.json`. An
-existing branch is checked out as it is. A ticket that already has an area, or a recipe whose
+existing branch is checked out as it is. A branch that only a remote has (the ticket was started
+elsewhere and pushed) is checked out tracking it: ShellYard first fetches that one branch (and, for
+a new branch, the base), for 15 seconds in all, a wait for another running fetch included. A remote
+that answers is trusted: a branch it no longer has is not checked out from an old copy. If the remote
+cannot be reached, the start goes on with what was last fetched, and the dialog says so ("Could not reach the remote; the branch was
+created from `main`."). A new branch starts from the base as the remote has it after that fetch, or
+from the local base when the remote has none. A ticket that already has an area, or a recipe whose
 launcher is gone, is refused before git is touched; if the area cannot be made, the new worktree
 and branch are taken away again.
 
@@ -459,6 +465,17 @@ still open in it, uncommitted changes, commits that are on no branch, and the fi
 (like `.env`), which are deleted too. Commits on no branch are never lost without that
 confirmation: the server refuses to delete such a worktree otherwise. You can also delete the
 worktree's branch; if that branch is not merged, the branch is kept and a warning says so.
+
+The branches of the remotes are offered too. When the dialog opens, ShellYard fetches every remote
+(never asking for a password or a passphrase: a remote that needs one fails instead, and the
+branches of the last fetch are shown with the reason), and **↻ Fetch** fetches again. Existing
+branch lists, after the local ones, a group *Only on the remote*: choosing one makes a local branch
+of the same name that tracks it. The *From* list of a new branch also offers the remote refs
+(like `origin/main`), each one, as the remote may differ from the local branch of that name. Only
+one fetch runs at a time in a repository; a fetch that takes more than a minute is stopped, with
+the processes it started. Git stopped that way can leave a `.lock` file under `refs/remotes`: the
+next fetch then says which, and it is safe to delete once no git runs. The same applies to
+**Switch branch** in the chip's menu.
 
 When other sessions are working in a worktree, moving a session there or switching the branch of
 that worktree asks first: they all share the same files, and the branch changes under all of them.

@@ -240,6 +240,9 @@ export interface CreateSessionRequest {
   background?: TerminalBackground | null;
   /** Overrides the profile's font; null asks for the default. */
   font?: TerminalFont | null;
+  /** Set when a session is brought back: whether the user chose the name and colour (else the launcher's). */
+  named?: boolean;
+  coloured?: boolean;
 }
 
 export interface Meta {
@@ -598,6 +601,13 @@ export interface FileDiff {
   /** True when the diff is too long to show; `diff` is then empty. */
   tooLarge: boolean;
   diff: string;
+}
+
+/** A branch of a remote as the repository last fetched it: `ref` is "origin/feature/x". */
+export interface RemoteBranch {
+  remote: string;
+  name: string;
+  ref: string;
 }
 
 export interface WorktreeListing {

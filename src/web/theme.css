@@ -746,6 +746,35 @@ code {
   word-break: break-all;
 }
 
+/* Under the terminal of a session whose program ended: carry on in the same place. */
+.exited-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-top: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  flex: none;
+}
+
+.exited-bar span {
+  flex: 1;
+  min-width: 10em;
+  color: var(--muted);
+}
+
+.session-error .exited-bar {
+  border-top: none;
+  padding: 8px 0 0;
+  background: none;
+}
+
+.session-error .exited-bar span {
+  font-family: inherit;
+}
+
 /* Dialog */
 
 .overlay {
@@ -4298,6 +4327,22 @@ button.worktree-chip[aria-expanded='true'] {
   color: var(--warn);
   margin: 0;
   overflow-wrap: anywhere;
+}
+
+/* The fetch of the remotes in the branch dialogs: what it gave, and a button to fetch again. */
+.remote-fetch {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.remote-fetch-error {
+  flex-basis: 100%;
+  color: var(--warn);
+  font-size: 0.85em;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
 .worktree-form {
