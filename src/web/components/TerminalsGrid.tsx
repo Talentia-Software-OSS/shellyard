@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { SessionInfo } from '../../shared/types.js';
 import { canMarkSeen } from '../../shared/agents.js';
 import { api } from '../api.js';
+import { ackIfSeen } from '../ack.js';
 import { reasonLabel } from '../attention.js';
 import { inStory } from '../selectors.js';
 import { inState, type ChipState } from '../board.js';
@@ -44,6 +45,11 @@ export function detachOrWarn(id: string): void {
  */
 export function SessionBody({ session, autoFocus, onFocusChange, inOwnWindow }: { session: SessionInfo; autoFocus?: boolean; onFocusChange?: (focused: boolean) => void; inOwnWindow?: boolean }): React.JSX.Element {
   const detached = useDetached();
+  const isFocused = useRef(false);
+  // A session that finishes under the user's eyes (its terminal focused, the page in front) is seen at once.
+  useEffect(() => {
+    if (isFocused.current && document.hasFocus()) ackIfSeen(session.id);
+  }, [session.id, session.status, session.reason]);
   if (!inOwnWindow && detached.has(session.id)) return <DetachedPlaceholder session={session} />;
   if (session.error) {
     return (
@@ -53,7 +59,13 @@ export function SessionBody({ session, autoFocus, onFocusChange, inOwnWindow }: 
       </div>
     );
   }
-  return <TerminalView sessionId={session.id} autoFocus={autoFocus} onFocusChange={onFocusChange} background={session.background} font={session.font} size={{ cols: session.cols, rows: session.rows }} kind={session.kind} />;
+  // Focusing the terminal is looking at the session: it is seen, here and in its own window.
+  const focusChange = (focused: boolean): void => {
+    isFocused.current = focused;
+    if (focused) ackIfSeen(session.id);
+    onFocusChange?.(focused);
+  };
+  return <TerminalView sessionId={session.id} autoFocus={autoFocus} onFocusChange={focusChange} background={session.background} font={session.font} size={{ cols: session.cols, rows: session.rows }} kind={session.kind} />;
 }
 
 /**

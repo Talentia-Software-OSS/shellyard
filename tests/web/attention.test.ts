@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { elapsedLabel, newlyWaiting, reasonLabel, titleFor, visibleCards } from '../../src/web/attention.js';
+import { ackOnFocus, elapsedLabel, newlyWaiting, reasonLabel, titleFor, visibleCards } from '../../src/web/attention.js';
 import { session } from './session-fixture.js';
 
 const a = session('a', 'attention', 'blocked', 1);
@@ -69,5 +69,14 @@ describe('labels', () => {
     expect(elapsedLabel(4 * 60_000 + 59_000)).toBe('4 min');
     expect(elapsedLabel(3 * 3_600_000 + 5 * 60_000)).toBe('3 h 5 min');
     expect(elapsedLabel(-500)).toBe('0 s');
+  });
+});
+
+describe('ackOnFocus', () => {
+  it('acks a finished session', () => expect(ackOnFocus(session('a', 'attention', 'finished'))).toBe(true));
+  it('leaves a possibly waiting session, which may still be working', () => expect(ackOnFocus(session('a', 'attention', 'maybe-waiting'))).toBe(false));
+  it('leaves a blocked session, which needs an answer', () => expect(ackOnFocus(session('a', 'attention', 'blocked'))).toBe(false));
+  it('leaves sessions that are not in attention', () => {
+    for (const status of ['idle', 'working', 'running', 'exited'] as const) expect(ackOnFocus(session('a', status))).toBe(false);
   });
 });

@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import type { UsageLine, UsagePeriod } from '../../src/shared/types.js';
-import { breakdownFor, hasBothPlaces } from '../../src/web/usage-where.js';
+import type { UsageLine } from '../../src/shared/types.js';
+import { breakdownFor, hasBothPlaces, type Places } from '../../src/web/usage-where.js';
 
 const line = (key: string, costUsd: number, tokensIn = 0, tokensOut = 0): UsageLine => ({ key, label: key.toUpperCase(), tokensIn, tokensOut, costUsd });
-const both: UsagePeriod = {
+const both: Places = {
   costUsd: 10,
   byModel: [line('opus', 7, 700, 70), line('haiku', 3, 300, 30)],
   byStory: [line('a', 6), line('', 4)],
@@ -22,13 +22,13 @@ describe('breakdownFor', () => {
   });
 
   it('takes a period without WSL as the machine itself, and its WSL part as empty', () => {
-    const plain: UsagePeriod = { costUsd: 2, byModel: [line('opus', 2)], byStory: [line('', 2)] };
+    const plain: Places = { costUsd: 2, byModel: [line('opus', 2)], byStory: [line('', 2)] };
     expect(breakdownFor(plain, 'host')).toBe(plain);
     expect(breakdownFor(plain, 'wsl')).toEqual({ costUsd: 0, byModel: [], byStory: [] });
   });
 
   it('drops what a subtraction of sums leaves behind', () => {
-    const p: UsagePeriod = { costUsd: 0.3, byModel: [line('opus', 0.1 + 0.2)], byStory: [], wsl: { costUsd: 0.3, byModel: [line('opus', 0.3)], byStory: [] } };
+    const p: Places = { costUsd: 0.3, byModel: [line('opus', 0.1 + 0.2)], byStory: [], wsl: { costUsd: 0.3, byModel: [line('opus', 0.3)], byStory: [] } };
     expect(breakdownFor(p, 'host').byModel).toEqual([]);
   });
 });

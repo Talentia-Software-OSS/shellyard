@@ -671,8 +671,9 @@ describe('http api', () => {
     it('is empty at first, and needs the token', async () => {
       expect((await call('GET', '/api/usage', { auth: 'none' })).status).toBe(401);
       const u = (await call('GET', '/api/usage')).json();
-      expect(u.today).toEqual({ costUsd: 0, byModel: [], byStory: [] });
-      expect(u.accounts).toEqual([]);
+      expect(u.providers[0].today).toEqual({ costUsd: 0, tokensIn: 0, tokensOut: 0, byModel: [], byStory: [] });
+      expect(u.providers[0].limits.map((l: { reading: unknown }) => l.reading)).toEqual([null, null]);
+      expect(u.providers[0].accounts).toEqual([]);
     });
 
     it('records what a session reports as it goes, under its story, and updates its model', async () => {
@@ -681,10 +682,10 @@ describe('http api', () => {
       const r = await call('POST', `/api/status/${c.id}`, { auth: 'hook', body: status(1.25, 'Haiku') });
       expect(r.status).toBe(204);
       const u = (await call('GET', '/api/usage')).json();
-      expect(u.today.costUsd).toBeCloseTo(1.25);
-      expect(u.today.byModel).toEqual([{ key: 'claude-haiku', label: 'Haiku', tokensIn: 1000, tokensOut: 50, costUsd: 1.25 }]);
-      expect(u.today.byStory.map((l: { label: string }) => l.label)).toEqual(['Payroll']);
-      expect(u.accounts[0].fiveHour).toEqual({ usedPercentage: 58, resetsAt: resets5 * 1000 });
+      expect(u.providers[0].today.costUsd).toBeCloseTo(1.25);
+      expect(u.providers[0].today.byModel).toEqual([{ key: 'claude-haiku', label: 'Haiku', tokensIn: 1000, tokensOut: 50, costUsd: 1.25 }]);
+      expect(u.providers[0].today.byStory.map((l: { label: string }) => l.label)).toEqual(['Payroll']);
+      expect(u.providers[0].accounts[0].limits.find((l: { key: string }) => l.key === 'five_hour').reading).toEqual({ usedPercentage: 58, resetsAt: resets5 * 1000 });
       expect(mgr.get(c.id)!.model).toBe('Haiku');
     });
 
@@ -701,7 +702,7 @@ describe('http api', () => {
       expect((await call('POST', `/api/status/${c.id}`, { auth: 'hook', body: line(3, ended) })).status).toBe(204);
       expect(mgr.conversationOf(c.id)).toBe(fresh);
       await call('POST', `/api/status/${c.id}`, { auth: 'hook', body: line(0.75, fresh) });
-      expect((await call('GET', '/api/usage')).json().today.costUsd).toBeCloseTo(2.25);
+      expect((await call('GET', '/api/usage')).json().providers[0].today.costUsd).toBeCloseTo(2.25);
     });
 
     it('still drops the late reports of a Claude Code that ended once a new one on another conversation has started', async () => {
@@ -720,7 +721,7 @@ describe('http api', () => {
       expect(mgr.get(c.id)!.status).toBe('idle');
       expect(mgr.conversationOf(c.id)).toBe(fresh);
       await call('POST', `/api/status/${c.id}`, { auth: 'hook', body: line(0.75, fresh) });
-      expect((await call('GET', '/api/usage')).json().today.costUsd).toBeCloseTo(2.25);
+      expect((await call('GET', '/api/usage')).json().providers[0].today.costUsd).toBeCloseTo(2.25);
     });
 
     it('tells the runs of Claude Code apart by the run they name, the ended one late however late it comes', async () => {
@@ -739,7 +740,7 @@ describe('http api', () => {
       expect((await hook({ hook_event_name: 'Stop' }, 'run-a')).status).toBe(204);
       expect(mgr.get(c.id)!.status).toBe('idle');
       await statusLine(2.5, 'run-b');
-      expect((await call('GET', '/api/usage')).json().today.costUsd).toBeCloseTo(2.5);
+      expect((await call('GET', '/api/usage')).json().providers[0].today.costUsd).toBeCloseTo(2.5);
       expect((await hook({ hook_event_name: 'UserPromptSubmit' }, 'run-b')).status).toBe(204);
       expect(mgr.get(c.id)!.status).toBe('working');
     });
@@ -758,12 +759,12 @@ describe('http api', () => {
       await hook({ hook_event_name: 'SessionStart', source: 'resume', session_id: other }, 'run-b');
       await statusLine(40, other, 'run-b');
       await statusLine(40.5, other, 'run-b');
-      expect((await call('GET', '/api/usage')).json().today.costUsd).toBeCloseTo(1.5);
+      expect((await call('GET', '/api/usage')).json().providers[0].today.costUsd).toBeCloseTo(1.5);
       await hook({ hook_event_name: 'SessionEnd', reason: 'prompt_input_exit', session_id: other }, 'run-b');
       // A plain `claude` after it: all it reports is its own.
       await hook({ hook_event_name: 'SessionStart', source: 'startup', session_id: third }, 'run-c');
       await statusLine(0.25, third, 'run-c');
-      expect((await call('GET', '/api/usage')).json().today.costUsd).toBeCloseTo(1.75);
+      expect((await call('GET', '/api/usage')).json().providers[0].today.costUsd).toBeCloseTo(1.75);
     });
 
     it('follows a new Claude Code continuing the ended conversation from its SessionStart', async () => {
@@ -793,9 +794,10 @@ describe('http api', () => {
       await call('POST', `/api/status/${a.id}`, { auth: 'hook', body: status(1), headers: { 'x-shellyard-claude-home': dirA } });
       await call('POST', `/api/status/${b.id}`, { auth: 'hook', body: JSON.stringify(other), headers: { 'x-shellyard-claude-home': dirB } });
       const u = (await call('GET', '/api/usage')).json();
-      const byLabel = Object.fromEntries(u.accounts.map((x: { label: string; fiveHour: { usedPercentage: number } }) => [x.label, x.fiveHour.usedPercentage]));
+      const claude = u.providers[0];
+      const byLabel = Object.fromEntries(claude.accounts.map((x: { label: string; limits: Array<{ key: string; reading: { usedPercentage: number } }> }) => [x.label, x.limits.find((l) => l.key === 'five_hour')!.reading.usedPercentage]));
       expect(byLabel).toEqual({ Alpha: 58, Beta: 7 });
-      expect(u.sessionAccounts[a.id]).not.toBe(u.sessionAccounts[b.id]);
+      expect(claude.sessionAccounts[a.id]).not.toBe(claude.sessionAccounts[b.id]);
     });
 
     it('accepts a status report only with the hook token, for a session that exists', async () => {
@@ -805,7 +807,7 @@ describe('http api', () => {
       expect((await call('POST', '/api/status/nope', { auth: 'hook', body: status(1) })).status).toBe(404);
       expect((await call('POST', `/api/status/${c.id}`, { auth: 'hook', body: '{ nope' })).status).toBe(400);
       expect((await call('POST', `/api/status/${c.id}`, { auth: 'hook', body: '"text"' })).status).toBe(400);
-      expect((await call('GET', '/api/usage')).json().today.costUsd).toBe(0);
+      expect((await call('GET', '/api/usage')).json().providers[0].today.costUsd).toBe(0);
     });
 
     it('still accepts the last report of a session that has just exited', async () => {
@@ -813,8 +815,8 @@ describe('http api', () => {
       ptys.last().exit(0);
       expect((await call('POST', `/api/status/${c.id}`, { auth: 'hook', body: status(2) })).status).toBe(204);
       const u = (await call('GET', '/api/usage')).json();
-      expect(u.accounts[0].fiveHour.usedPercentage).toBe(58);
-      expect(u.today.costUsd).toBeCloseTo(2);
+      expect(u.providers[0].accounts[0].limits.find((l: { key: string }) => l.key === 'five_hour').reading.usedPercentage).toBe(58);
+      expect(u.providers[0].today.costUsd).toBeCloseTo(2);
     });
   });
 
@@ -1083,7 +1085,7 @@ describe.skipIf(!hasGit)('http api: git', () => {
     expect(mgr.get(s.id)!.liveCwd).toBeNull();
     expect(mgr.get(s.id)!.status).toBe('idle');
     expect(mgr.get(s.id)!.model).toBeNull();
-    expect((await call('GET', '/api/usage')).json().today.costUsd).toBe(0);
+    expect((await call('GET', '/api/usage')).json().providers[0].today.costUsd).toBe(0);
 
     const current = await call('POST', `/api/hooks/${s.id}`, { auth: 'hook', body: JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: fresh, cwd: plain }) });
     expect(current.status).toBe(204);

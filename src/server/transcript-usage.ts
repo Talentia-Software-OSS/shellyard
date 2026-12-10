@@ -1,4 +1,5 @@
 import { open } from 'node:fs/promises';
+import { CLAUDE_USAGE } from './claude-usage.js';
 import { listTranscriptFilesAsync } from './conversations.js';
 import type { CostSpan, FileState, ModelTotals, ScannedAmount, UsageStore } from './usage.js';
 
@@ -192,7 +193,7 @@ export class TranscriptScanner {
 
     const complete = chunk.subarray(0, lastNewline + 1);
     const scanned = scanText(complete.toString('utf8'), state, t.mtimeMs);
-    usage.applyScan(t.file, { ...scanned.state, offset: state.offset + complete.length }, scanned.amounts, this.deps.storyOf(t.id), t.id, scanned.spans);
+    usage.applyScan(CLAUDE_USAGE.id, t.file, { ...scanned.state, offset: state.offset + complete.length }, scanned.amounts, this.deps.storyOf(t.id), t.id, scanned.spans);
     return complete.length;
   }
 }

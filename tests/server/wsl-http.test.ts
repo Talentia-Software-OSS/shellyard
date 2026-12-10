@@ -208,7 +208,7 @@ describe('http api: Claude Code in WSL', () => {
   describe('a session brought back after a restart', () => {
     const report = (cost: number): string => JSON.stringify({ model: { id: 'claude-opus', display_name: 'Opus' }, cost: { total_cost_usd: cost }, context_window: { total_input_tokens: 10, total_output_tokens: 5 } });
     const back = (): SessionInfo => mgr.create({ kind: 'claude', command: 'wsl', args: ['-d', 'Ubuntu', '--', 'bash', '-lic', 'claude'], cwd: home.dir() }, { continueConversation: ID });
-    const spent = async (): Promise<number> => (await call('GET', '/api/usage')).json().today.costUsd;
+    const spent = async (): Promise<number> => (await call('GET', '/api/usage')).json().providers[0].today.costUsd;
 
     it('counts from where the conversation was when Linux continued it', async () => {
       const s = back();

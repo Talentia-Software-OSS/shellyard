@@ -3,7 +3,7 @@ import type { UsageLine, UsagePeriod } from '../../src/shared/types.js';
 import { fableShare, isFable, shareLabel } from '../../src/web/fable.js';
 
 const line = (key: string, costUsd: number, tokensIn = 0, tokensOut = 0, label = key): UsageLine => ({ key, label, costUsd, tokensIn, tokensOut });
-const period = (byModel: UsageLine[]): UsagePeriod => ({ costUsd: byModel.reduce((s, l) => s + l.costUsd, 0), byModel, byStory: [] });
+const period = (byModel: UsageLine[]): UsagePeriod => ({ costUsd: byModel.reduce((s, l) => s + (l.costUsd ?? 0), 0), tokensIn: 0, tokensOut: 0, byModel, byStory: [] });
 
 describe('isFable', () => {
   it('knows Fable models by id or by name', () => {
