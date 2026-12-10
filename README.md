@@ -542,6 +542,8 @@ Claude Code sends no event when you deny a permission or interrupt a turn with E
 cases ShellYard watches the terminal: a session that is supposedly working but has printed nothing for
 5 seconds is shown as "possibly waiting". The delay is `silenceMs` in the config file.
 
+A finished session is marked as seen when you focus its terminal, or when it finishes while you are in that terminal. "Possibly waiting" and blocked sessions are not, and moving through the answer queue with J and K marks nothing.
+
 Known limits:
 
 - A terminal has one size. The same session open in two browser tabs will follow whichever tab

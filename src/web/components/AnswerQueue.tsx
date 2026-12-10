@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { PermissionChoice, SessionInfo } from '../../shared/types.js';
+import { ackIfSeen } from '../ack.js';
 import { api } from '../api.js';
 import { nextSelection, queueAction, step, type QueueAction } from '../answer-queue.js';
 import { visibleCards } from '../attention.js';
@@ -11,7 +12,7 @@ import { setView, useStore } from '../store.js';
 import { useNow } from './Cluster.js';
 import { StoryFilter } from './SessionBits.js';
 import { StatusGlyph } from './StatusGlyph.js';
-import { ackIfSeen, SessionBody } from './TerminalsGrid.js';
+import { SessionBody } from './TerminalsGrid.js';
 
 /** Leaving a terminal lets go of its session a moment later: focus moves on mouse-down, before the click lands. */
 const RELEASE_DELAY_MS = 400;
@@ -98,9 +99,6 @@ export function AnswerQueue({ storyFilter }: { storyFilter?: string | null }): R
   const select = (id: string | null): void => {
     setError(null);
     setTrack((t) => ({ ...t, selected: id }));
-    // Selecting a finished session is reading it: it is acked, and held so the card stays.
-    clearTimeout(release.current);
-    setHeld(id !== null && ackIfSeen(id) ? id : null);
   };
 
   const answer = async (s: SessionInfo, choice: PermissionChoice): Promise<void> => {
@@ -128,7 +126,10 @@ export function AnswerQueue({ storyFilter }: { storyFilter?: string | null }): R
     else if (action === 'always') void answer(selected, 'area');
     else if (action === 'deny') void answer(selected, 'deny');
     else if (action === 'reply') reply();
-    else if (action === 'open') setView({ kind: 'single', id: selected.id });
+    else if (action === 'open') {
+      ackIfSeen(selected.id);
+      setView({ kind: 'single', id: selected.id });
+    }
   };
 
   const areaIds = new Set(stories.map((x) => x.id));

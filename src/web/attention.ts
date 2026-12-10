@@ -18,11 +18,12 @@ export function visibleCards(attention: SessionInfo[], previous: string[], focus
 }
 
 /**
- * Whether looking at a session settles it: one that finished or is only maybe waiting has
- * been seen once the user focuses it. A blocked one still needs an answer, so focus leaves it.
+ * Whether looking at a session settles it: a finished one has been seen once the user focuses
+ * it. A blocked one still needs an answer, and a possibly waiting one is only a guess (it may
+ * still be working), so focus leaves both.
  */
 export function ackOnFocus(s: SessionInfo): boolean {
-  return s.status === 'attention' && (s.reason === 'finished' || s.reason === 'maybe-waiting');
+  return s.status === 'attention' && s.reason === 'finished';
 }
 
 export function titleFor(count: number): string {

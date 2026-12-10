@@ -27,7 +27,6 @@ describe('reduce (claude)', () => {
     ['output on maybe-waiting', { type: 'output' }, [maybe], working],
     ['silence on working', { type: 'silence' }, [working], maybe],
     ['ack on finished', { type: 'ack' }, [finished], idle],
-    ['ack on maybe-waiting', { type: 'ack' }, [maybe], idle],
     ['exit', { type: 'exit' }, live, exited],
   ];
   for (const [label, event, froms, to] of table) {
@@ -42,7 +41,7 @@ describe('reduce (claude)', () => {
     ['input', { type: 'input' }, [idle, working, finished, maybe]],
     ['output', { type: 'output' }, [idle, working, blocked, finished]],
     ['silence', { type: 'silence' }, [idle, blocked, finished, maybe]],
-    ['ack', { type: 'ack' }, [idle, working, blocked]],
+    ['ack', { type: 'ack' }, [idle, working, blocked, maybe]],
     ['idle reminder', { type: 'hook', name: 'Notification', idleReminder: true }, [idle, blocked, finished, maybe]],
     // The menu may never show (another hook or the permission mode answers): only the notification blocks.
     ['PermissionRequest', { type: 'hook', name: 'PermissionRequest' }, live],
@@ -65,6 +64,12 @@ describe('reduce (claude)', () => {
   });
   it('an idle reminder does not resurface an acknowledged session', () => {
     expect(reduce('claude', idle, { type: 'hook', name: 'Notification', idleReminder: true })).toEqual(idle);
+  });
+  it('an ack leaves a possibly waiting session alone, so output still takes it back to working', () => {
+    // Possibly waiting is a guess (a long think prints nothing too): looking at it must not settle it.
+    const acked = reduce('claude', maybe, { type: 'ack' });
+    expect(acked).toEqual(maybe);
+    expect(reduce('claude', acked, { type: 'output' })).toEqual(working);
   });
   it('exited is terminal', () => {
     const events: StatusEvent[] = [

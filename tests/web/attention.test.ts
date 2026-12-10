@@ -74,7 +74,7 @@ describe('labels', () => {
 
 describe('ackOnFocus', () => {
   it('acks a finished session', () => expect(ackOnFocus(session('a', 'attention', 'finished'))).toBe(true));
-  it('acks a possibly waiting session', () => expect(ackOnFocus(session('a', 'attention', 'maybe-waiting'))).toBe(true));
+  it('leaves a possibly waiting session, which may still be working', () => expect(ackOnFocus(session('a', 'attention', 'maybe-waiting'))).toBe(false));
   it('leaves a blocked session, which needs an answer', () => expect(ackOnFocus(session('a', 'attention', 'blocked'))).toBe(false));
   it('leaves sessions that are not in attention', () => {
     for (const status of ['idle', 'working', 'running', 'exited'] as const) expect(ackOnFocus(session('a', status))).toBe(false);
