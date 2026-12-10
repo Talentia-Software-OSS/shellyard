@@ -291,8 +291,9 @@ window first.
 When the server is stopped and started again, the sessions that were open come back by
 themselves: Claude Code sessions resume their conversation, and shells are reopened in the same
 folder under the same name and story (a shell's running programs and history are not
-recoverable). Sessions you had closed do not come back by themselves. To switch this off, set
-`"restoreSessions": false` in `config.json`.
+recoverable). Sessions you had closed do not come back by themselves; a session whose terminal was
+killed or failed in the last five minutes before the stop (an installer does that) does come back.
+To switch this off, set `"restoreSessions": false` in `config.json`.
 
 Sessions you closed, or that ended, can be opened again by hand: on the board, the `↺` button
 of an area lists them, those closed in that area first and then those closed anywhere else.
@@ -662,6 +663,8 @@ line of your own it is still shown: ShellYard's passes your status line's output
 Claude Code sends no event when you deny a permission or interrupt a turn with Esc. For those
 cases ShellYard watches the terminal: a session that is supposedly working but has printed nothing for
 5 seconds is shown as "possibly waiting". The delay is `silenceMs` in the config file.
+
+A finished session is marked as seen when you focus its terminal, or when it finishes while you are in that terminal. "Possibly waiting" and blocked sessions are not, and moving through the answer queue with J and K marks nothing.
 
 Known limits:
 
