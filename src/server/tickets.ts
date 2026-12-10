@@ -23,7 +23,10 @@ export interface TicketDeps {
   git: {
     branches(folder: string): Promise<string[]>;
     remoteBranches(folder: string): Promise<RemoteBranch[]>;
-    fetchRemotes(folder: string): Promise<void>;
+    /** Fetches the one branch from the remotes: the remote that has it, or null when none does. Throws when none could be reached. */
+    fetchBranch(folder: string, branch: string): Promise<string | null>;
+    /** Why a worktree cannot be made in this folder, or null. */
+    folderProblem(path: string): string | null;
     createWorktree(repo: string, o: { path: string; branch: string; newBranch: boolean; base?: string; track?: string }): Promise<WorktreeListing>;
     removeWorktree(repo: string, path: string, o: { force: boolean; deleteBranch: boolean }): Promise<unknown>;
   };
@@ -40,12 +43,18 @@ export interface TicketStart {
   newBranch: boolean;
   /** The remote branch ("origin/x") the new local branch tracks, when the ticket was started elsewhere and pushed. */
   tracking: string | null;
+  /** What did not go as hoped but did not stop the start (the remote could not be reached), or null. */
+  warning: string | null;
 }
 
 /** The remote branch to track for `branch`: origin's when several remotes have it. */
 function remoteOf(found: RemoteBranch[], branch: string): string | null {
   const same = found.filter((b) => b.name === branch);
   return (same.find((b) => b.remote === 'origin') ?? same[0])?.ref ?? null;
+}
+
+function firstLine(message: string): string {
+  return message.split(/\r?\n/)[0]!.trim();
 }
 
 export async function startFromTicket(deps: TicketDeps, recipeId: string, rawTicket: string): Promise<TicketStart> {
@@ -61,13 +70,31 @@ export async function startFromTicket(deps: TicketDeps, recipeId: string, rawTic
   if (missing) throw new TicketError(409, `The recipe starts the launcher "${missing.profileId}", which no longer exists. Edit the recipe.`);
 
   // A branch that already exists (the ticket was started here before) is checked out as is; one
-  // that only a remote has (it was started elsewhere and pushed) is checked out tracking it, after
-  // a fetch that may fail (offline): the remote branches as last fetched are used then.
+  // that only a remote has (it was started elsewhere and pushed) is checked out tracking it. For
+  // that only this branch is fetched, and (for a new branch) the base, with a short time: an
+  // unreachable remote must not hold the start for long. The branches as last fetched are used
+  // then, and the dialog is told. No fetch when the worktree cannot be made anyway.
   const local = (await deps.git.branches(plan.repo)).includes(plan.branch);
   let tracking: string | null = null;
+  let baseFetched = false;
+  let base = plan.base;
+  let warning: string | null = null;
   if (!local) {
-    await deps.git.fetchRemotes(plan.repo).catch(() => undefined);
-    tracking = remoteOf(await deps.git.remoteBranches(plan.repo), plan.branch);
+    if (!deps.git.folderProblem(plan.worktree)) {
+      try {
+        const has = await deps.git.fetchBranch(plan.repo, plan.branch);
+        // A new branch starts from the base as the remote has it now, not from a local one that may be behind.
+        if (has === null) baseFetched = (await deps.git.fetchBranch(plan.repo, plan.base)) !== null;
+      } catch (e) {
+        warning = `Could not reach the remote${e instanceof Error && e.message ? ` (${firstLine(e.message)})` : ''}; `;
+      }
+    }
+    const found = await deps.git.remoteBranches(plan.repo);
+    tracking = remoteOf(found, plan.branch);
+    if (tracking === null && baseFetched) base = remoteOf(found, plan.base) ?? plan.base;
+    if (warning !== null) {
+      warning += tracking !== null ? `the branch was checked out from ${tracking}, as last fetched.` : `the branch was created from ${plan.base}.`;
+    }
   }
   const newBranch = !local && tracking === null;
   try {
@@ -75,7 +102,7 @@ export async function startFromTicket(deps: TicketDeps, recipeId: string, rawTic
       path: plan.worktree,
       branch: plan.branch,
       newBranch,
-      base: newBranch ? plan.base : undefined,
+      base: newBranch ? base : undefined,
       ...(tracking ? { track: tracking } : {}),
     });
   } catch (e) {
@@ -97,5 +124,5 @@ export async function startFromTicket(deps: TicketDeps, recipeId: string, rawTic
     return session;
   });
   await deps.refreshGit(plan.repo).catch(() => undefined);
-  return { plan, story, sessions, newBranch, tracking };
+  return { plan, story, sessions, newBranch, tracking, warning };
 }

@@ -140,7 +140,7 @@ export const api = {
   updateRecipe: (id: string, r: Omit<Recipe, 'id'>): Promise<Recipe> => call('PUT', `/api/recipes/${encodeURIComponent(id)}`, r),
   deleteRecipe: (id: string): Promise<void> => call('DELETE', `/api/recipes/${encodeURIComponent(id)}`),
   /** Worktree, area and sessions for a ticket, in one step. */
-  startTicket: (recipeId: string, ticket: string): Promise<{ story: Story; sessions: SessionInfo[]; newBranch: boolean; tracking: string | null }> => call('POST', '/api/tickets', { recipeId, ticket }),
+  startTicket: (recipeId: string, ticket: string): Promise<{ story: Story; sessions: SessionInfo[]; newBranch: boolean; tracking: string | null; warning: string | null }> => call('POST', '/api/tickets', { recipeId, ticket }),
   /** Opens VS Code on the folder of an area. */
   openAreaEditor: (storyId: string): Promise<void> => call('POST', `/api/stories/${encodeURIComponent(storyId)}/editor`),
   deleteSession: (id: string): Promise<void> => call('DELETE', `/api/sessions/${encodeURIComponent(id)}`),

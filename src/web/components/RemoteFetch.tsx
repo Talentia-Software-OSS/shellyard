@@ -21,6 +21,8 @@ export function useRemoteBranches(folder: string): RemoteBranches {
   const [error, setError] = useState<string | null>(null);
   const live = useRef(true);
   const fetched = useRef(false);
+  // Counts the folders the hook has been given: an answer for an earlier one is dropped.
+  const generation = useRef(0);
 
   useEffect(() => {
     live.current = true;
@@ -31,27 +33,36 @@ export function useRemoteBranches(folder: string): RemoteBranches {
 
   const fetch = useCallback((): void => {
     if (!folder) return;
+    const mine = generation.current;
+    const current = (): boolean => live.current && generation.current === mine;
     setFetching(true);
     setError(null);
     api
       .fetchRemotes(folder)
       .then((list) => {
+        if (!current()) return;
         fetched.current = true;
-        if (live.current) setBranches(list);
+        setBranches(list);
       })
-      .catch((e: unknown) => live.current && setError((e as Error).message))
-      .finally(() => live.current && setFetching(false));
+      .catch((e: unknown) => current() && setError((e as Error).message))
+      .finally(() => current() && setFetching(false));
   }, [folder]);
 
   useEffect(() => {
-    if (!folder) return;
+    generation.current += 1;
+    const mine = generation.current;
+    const current = (): boolean => live.current && generation.current === mine;
     fetched.current = false;
     setBranches(null);
+    setError(null);
+    // The folder changed under a fetch still running: this one is not fetching.
+    setFetching(false);
+    if (!folder) return;
     api
       .remoteBranches(folder)
       // The fetch may have answered first: its list is the newer one.
-      .then((list) => live.current && !fetched.current && setBranches(list))
-      .catch(() => live.current && !fetched.current && setBranches([]));
+      .then((list) => current() && !fetched.current && setBranches(list))
+      .catch(() => current() && !fetched.current && setBranches([]));
     fetch();
   }, [folder, fetch]);
 

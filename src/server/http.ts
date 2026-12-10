@@ -23,7 +23,7 @@ import type { ClosedStore } from './closed.js';
 import { findConversation } from './conversations.js';
 import { reopenEntry } from './restore.js';
 import { FolderError, listFolders } from './folders.js';
-import { branches, createWorktree, fetchRemotes, GitError, remoteBranches, removeWorktree, retryWhileBusy, samePath, switchBranch, worktreesOf, worktreeStatus } from './git.js';
+import { branches, createWorktree, fetchBranch, fetchRemotes, GitError, remoteBranches, removeWorktree, retryWhileBusy, samePath, switchBranch, worktreeFolderProblem, worktreesOf, worktreeStatus } from './git.js';
 import { assertConfigWritable, ConfigInvalidError, loadConfig, normalizeProfiles, saveConfig } from './config.js';
 import { parseTrim, TRIM_RULE } from '../shared/trim.js';
 import { listConversations } from './conversations.js';
@@ -878,7 +878,7 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
             profiles: () => manager.profiles(),
             createSession: (r) => manager.create(r),
             deliverPrompt: (sid, prompt) => deps.deliverPrompt?.(sid, prompt),
-            git: { branches, remoteBranches, fetchRemotes, createWorktree, removeWorktree },
+            git: { branches, remoteBranches, fetchBranch, folderProblem: worktreeFolderProblem, createWorktree, removeWorktree },
             gitMessage: (e) => {
               if (e instanceof GitError) return e.message;
               throw e;

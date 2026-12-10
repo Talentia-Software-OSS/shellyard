@@ -806,7 +806,8 @@ describe.skipIf(!hasGit)('http api: git', () => {
     expect((await post('/api/git/fetch', { path: 'relative' })).status).toBe(400);
     git(repo, 'remote', 'set-url', 'origin', join(root, 'gone.git'));
     const failed = await post('/api/git/fetch', { path: repo });
-    expect(failed.status).toBeGreaterThanOrEqual(400);
+    expect(failed.status).toBe(400);
+    expect(failed.json().error).toMatch(/gone\.git.*does not appear to be a git repository|Could not read from remote repository/is);
   });
 
   it('lists branches and tells whether a worktree is dirty', async () => {
