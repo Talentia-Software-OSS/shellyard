@@ -44,7 +44,7 @@ describe('UsageStore', () => {
   it('starts with nothing: no limits, zero cost, empty tables', () => {
     const empty = { costUsd: 0, tokensIn: 0, tokensOut: 0, byModel: [], byStory: [] };
     const s = store.summary();
-    expect(s.providers.map((p) => [p.id, p.seen])).toEqual([['claude', false]]);
+    expect(s.providers.map((p) => [p.id, p.seen])).toEqual([['claude', false], ['codex', false]]);
     expect(s.providers[0]).toMatchObject({ limitsReadAt: null, accounts: [], sessionAccounts: {}, today: empty, week: empty, month: empty });
     expect(s.providers[0]!.limits.map((l) => l.reading)).toEqual([null, null]);
     expect(s.all).toMatchObject({ scope: [], costScope: [], today: { tokensIn: 0, tokensOut: 0, costUsd: null, byProvider: [], byStory: [] } });

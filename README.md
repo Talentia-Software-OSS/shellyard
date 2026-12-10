@@ -558,6 +558,17 @@ What these figures are, and are not:
   the limit has reset since the last reading. Accounts without plan limits (API keys) show
   "no data".
 
+Each AI tool's usage is kept apart. When more than one has been used on this machine, the Usage
+view has a tab per tool and an **All** tab that adds them up: tokens of every tool, and cost only
+of the tools that report one (it says which). Limits are never added up: each tool has its own
+dials, and the header shows those of the tool that has a reading.
+
+- **Codex CLI.** Its tokens are read from the conversation files Codex keeps (under
+  `$CODEX_HOME/sessions`, `~/.codex` by default), by day, model and area, whoever started the
+  session. Codex reports no cost, so its cost shows as "not reported", never $0. Its 5-hour and
+  weekly limits are those of your ChatGPT plan as Codex last wrote them. The format of these
+  files is not documented by OpenAI: lines that are not understood are skipped.
+
 History is kept for 90 days in `usage.json`.
 
 When a Fable model was used in the last 30 days, the Usage view also has a **Fable** panel: Fable's
@@ -636,7 +647,8 @@ program*. When `codex` is on the PATH, a **Codex CLI** launcher is offered with 
   conversation.
 - **Not yet for Codex:** prompts typed by ShellYard (tickets, recipes, schedules, sending to
   several sessions), since nothing says when Codex is ready for one; Codex conversations in the
-  **Conversations** list; usage figures; permission requests in the attention panel.
+  **Conversations** list; permission requests in the attention panel. Its usage is in the Usage
+  view (see Usage).
 
 An *AI tool (any other)* is followed from its output only. Supporting another tool takes traits
 for its kind (`src/shared/agents.ts`) and an adapter (`src/server/agents.ts`). A tool that can run a
@@ -700,7 +712,7 @@ Everything is in `~/.shellyard/`:
 | `rules.json` | The area rules: Bash commands an area's sessions run without asking |
 | `recipes.json` | The recipes of Start from ticket |
 | `flow.json` | Time blocked on you and answer times, per day, for two weeks |
-| `usage.json` | Usage history (version 3): cost and tokens per day, per tool, model and story (90 days), the limits each tool last reported, and how far each of Claude Code's conversation files has been read. An older ShellYard does not read a version 3 file: it sets it aside as `usage.json.newer` and starts a new one |
+| `usage.json` | Usage history (version 3): cost and tokens per day, per tool, model and story (90 days), the limits each tool last reported, and how far each AI tool's conversation files have been read. An older ShellYard does not read a version 3 file: it sets it aside as `usage.json.newer` and starts a new one |
 | `open.html` | The private page `shellyard` opens in your browser (readable by you only) |
 | `run/` | Per-session settings files (and, for Claude Code in WSL, the scripts its shell, hooks and status line run, and the folder of ShellYard's `claude`), removed when a session ends |
 | `errors/` | One report per unexpected error, the newest fifty (see [When something goes wrong](#when-something-goes-wrong)) |
