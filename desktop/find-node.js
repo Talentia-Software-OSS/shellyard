@@ -17,7 +17,10 @@ function isFile(p) {
  */
 export function findNode(env = process.env, platform = process.platform) {
   const pathVar = Object.keys(env).find((k) => k.toLowerCase() === 'path');
-  const dirs = ((pathVar && env[pathVar]) || '').split(delimiter).filter(Boolean);
+  // A relative entry (".", or an empty one) would depend on the folder the app runs in, and the
+  // node.exe checked here could then differ from the one realNode runs from the home folder: the
+  // server refuses them too (resolveExecutable).
+  const dirs = ((pathVar && env[pathVar]) || '').split(delimiter).filter((dir) => dir && isAbsolute(dir));
   const names = platform === 'win32' ? ['node.exe'] : ['node'];
   for (const dir of dirs) for (const n of names) if (isFile(join(dir, n))) return join(dir, n);
   return null;

@@ -14,7 +14,7 @@ import { headOf, isInside, samePath, worktreesOf } from './git.js';
 import { isTerminalReport } from './input.js';
 import { PtySession, type PtyFactory, type Snapshot } from './pty-session.js';
 import { applyOrder } from './order.js';
-import { detectProfiles, resolveExecutable, toLaunch } from './shells.js';
+import { detectProfiles, resolveExecutable, systemProgram, toLaunch } from './shells.js';
 import { initialState, reduce, type StatusEvent } from './state.js';
 import { pasteOf } from './prompt-delivery.js';
 import { promptRefusal, type PromptRefusal } from '../shared/sessions.js';
@@ -38,6 +38,11 @@ export interface ManagerDeps {
   findConversation?: (id: string) => Conversation | null;
   /** A conversation held in WSL that is known already, without reading anything (see wsl-conversations.ts). */
   findWslConversation?: (id: string, distro?: string) => Conversation | null;
+  /**
+   * The wsl.exe a conversation held in WSL is continued with. Defaults to the one in System32 on
+   * Windows: a bare name is looked up on PATH, where a user-writable folder may come first.
+   */
+  wslProgram?: string;
   /** Reads the git worktrees around a folder. Defaults to running git. */
   gitOf?: (folder: string) => Promise<WorktreeListing | null>;
   /** Reads the branch and commit of a worktree. Defaults to reading its HEAD file. */
@@ -45,6 +50,12 @@ export interface ManagerDeps {
 }
 
 const CLAUDE_PROFILE = 'builtin-claude';
+
+/** wsl.exe by full path on Windows (see systemProgram); elsewhere, where it is never real, by name. */
+export function defaultWslProgram(platform: NodeJS.Platform = process.platform): string {
+  return platform === 'win32' ? systemProgram('wsl.exe') : 'wsl';
+}
+
 const CONVERSATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const DEFAULT_COLS = 120;
@@ -261,8 +272,10 @@ export class SessionManager {
     if (req.resume !== undefined) {
       // Looked up already by a caller that could wait for it (a conversation held in WSL), or here.
       // Listed in a distribution, it is that one's copy that was chosen, even if Windows has one.
-      const inWslFirst = req.resumeWsl ? this.deps.findWslConversation?.(req.resume, req.resumeWsl) : null;
-      conversation = opts.conversation !== undefined ? opts.conversation : (inWslFirst ?? this.savedConversation(req.resume) ?? this.deps.findWslConversation?.(req.resume, req.resumeWsl) ?? null);
+      // Never the Windows copy in its place: it may be older, in another folder and environment.
+      if (opts.conversation !== undefined) conversation = opts.conversation;
+      else if (req.resumeWsl) conversation = this.deps.findWslConversation?.(req.resume, req.resumeWsl) ?? null;
+      else conversation = this.savedConversation(req.resume) ?? this.deps.findWslConversation?.(req.resume) ?? null;
       if (!conversation) problem = 'Conversation not found. It may have been deleted, or nothing was ever asked in it.';
       else {
         problem = this.alreadyOpen(conversation.id);
@@ -283,7 +296,7 @@ export class SessionManager {
     }
 
     const kind: SessionKind = req.resume !== undefined ? 'claude' : (req.kind ?? profile?.kind ?? 'shell');
-    const command = (req.command ?? (inWsl ? 'wsl' : profile?.command) ?? '').trim();
+    const command = (req.command ?? (inWsl ? (this.deps.wslProgram ?? defaultWslProgram()) : profile?.command) ?? '').trim();
     const args = req.args ?? (inWsl && conversation ? wslResumeArgs(inWsl, conversation.cwd, conversation.wslConfigDir) : (profile?.args ?? []));
     const story = req.storyId ? this.story(req.storyId) : undefined;
     // A session started inside a story works in the story's folder unless told otherwise.

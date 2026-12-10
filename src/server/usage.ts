@@ -364,6 +364,10 @@ export class UsageStore {
     // A new run said to have begun a new conversation has nothing of earlier runs in its totals:
     // all it reports is its own, what it spent before its first report included.
     const freshRun = newRun && this.freshRuns.get(sessionId)?.has(run!) === true;
+    // Used at most once, by the run's first report: a late report of an earlier run that slipped
+    // in between would otherwise make this run's next report count its whole total from zero a
+    // second time. A run that has reported is never marked fresh afterwards (see noteRunStart).
+    if (run !== undefined && this.freshRuns.get(sessionId)?.has(run)) this.noteRunStart(sessionId, run, false);
     const zero = { costUsd: 0, tokensIn: 0, tokensOut: 0 };
     const base = freshRun
       ? zero
@@ -525,6 +529,9 @@ export class UsageStore {
    * kept per session: a run is asked about at its first report, just after it starts.
    */
   noteRunStart(sessionId: string, run: string, fresh: boolean): void {
+    // Its hook came after its first report (two processes, two requests): that report set where
+    // to count from already, and the mark would only make a later report count from zero again.
+    if (fresh && this.baselines.get(sessionId)?.run === run) return;
     const runs = this.freshRuns.get(sessionId) ?? new Set<string>();
     if (fresh) runs.add(run);
     else runs.delete(run);

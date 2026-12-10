@@ -190,9 +190,25 @@ describe('prepareClaudeLaunch for WSL', () => {
   });
 });
 
-/** sh, where there is one (Git Bash on Windows): the shim is run for real, with a stand-in claude. */
+/**
+ * sh, where there is one: the shim is run for real, with a stand-in claude. On Windows only Git's
+ * (MSYS) sh, whose paths and aliases the tests expect: another first on PATH (Cygwin's) would fail
+ * them for reasons of its own, so Git's is looked for first and any other is skipped.
+ */
 function findSh(): string | null {
-  for (const sh of ['sh', 'C:\\Program Files\\Git\\bin\\sh.exe']) if (spawnSync(sh, ['-c', 'exit 0']).status === 0) return sh;
+  if (process.platform !== 'win32') return spawnSync('sh', ['-c', 'exit 0']).status === 0 ? 'sh' : null;
+  const fromGit = (): string | null => {
+    const out = spawnSync('git', ['--exec-path'], { encoding: 'utf8' });
+    // <root>/mingw64/libexec/git-core: Git's sh is <root>/usr/bin/sh.exe (bin/sh.exe is a launcher that
+    // puts Git's own folders first on PATH, ahead of the stand-ins the tests put there).
+    return out.status === 0 && out.stdout.trim() ? resolve(out.stdout.trim(), '..', '..', '..', 'usr', 'bin', 'sh.exe') : null;
+  };
+  const candidates = [fromGit(), join(process.env.ProgramFiles ?? 'C:\\Program Files', 'Git', 'usr', 'bin', 'sh.exe'), 'sh'];
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    const kind = spawnSync(candidate, ['-c', 'uname -s'], { encoding: 'utf8' });
+    if (kind.status === 0 && /^(MINGW|MSYS)/.test(kind.stdout.trim())) return candidate;
+  }
   return null;
 }
 const sh = findSh();

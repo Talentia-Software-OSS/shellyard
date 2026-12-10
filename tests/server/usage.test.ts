@@ -449,6 +449,29 @@ describe('UsageStore', () => {
       expect(store.spent('s')).toBeCloseTo(1.3);
     });
 
+    it('counts a fresh run from zero only once, even when a late report of the earlier run comes between', () => {
+      store.record('s', payload({ costUsd: 1 }), { ...noStory, run: 'r1' });
+      store.noteRunStart('s', 'r2', true);
+      store.record('s', payload({ costUsd: 0.3 }), { ...noStory, run: 'r2' });
+      expect(store.spent('s')).toBeCloseTo(1.3);
+      // r1's last figures, sent before it ended, arrive late.
+      store.record('s', payload({ costUsd: 1 }), { ...noStory, run: 'r1' });
+      // r2's step across the late report (0.3 to 0.4) is lost on purpose: better than counting
+      // its whole total a second time. The server drops such a late report before it gets here.
+      store.record('s', payload({ costUsd: 0.4 }), { ...noStory, run: 'r2' });
+      expect(store.spent('s')).toBeCloseTo(1.3);
+    });
+
+    it('does not mark a run fresh once it has reported, its hook arriving after its first report', () => {
+      store.record('s', payload({ costUsd: 1 }), { ...noStory, run: 'r1' });
+      store.record('s', payload({ costUsd: 0.3 }), { ...noStory, run: 'r2' });
+      store.noteRunStart('s', 'r2', true);
+      store.record('s', payload({ costUsd: 0.4 }), { ...noStory, run: 'r2' });
+      store.record('s', payload({ costUsd: 1 }), { ...noStory, run: 'r1' });
+      store.record('s', payload({ costUsd: 0.5 }), { ...noStory, run: 'r2' });
+      expect(store.spent('s')).toBeCloseTo(1.1);
+    });
+
     it('is the running total for a new session, and nothing before its first report', () => {
       expect(store.spent('n')).toBeNull();
       store.record('n', payload({ costUsd: 1.5 }), noStory);

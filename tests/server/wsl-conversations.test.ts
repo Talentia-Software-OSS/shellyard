@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { projectsDirOf, uncPath, WslConversations } from '../../src/server/wsl-conversations.js';
+import { LocateTimeout, projectsDirOf, uncPath, WslConversations } from '../../src/server/wsl-conversations.js';
 import type { Conversation } from '../../src/shared/types.js';
 import { FakeClock, useTempHome } from '../helpers.js';
 
@@ -167,9 +167,53 @@ describe('WslConversations', () => {
       t.s.learn('Ubuntu', `/home/u/.claude/projects/p/${ID_A}.jsonl`);
       let finds = 0;
       const s = new WslConversations({ file: file(), now: new FakeClock().now, locateTimeoutMs: 20, running: async () => ['Ubuntu'], find: () => (finds++, new Promise(() => undefined)) });
-      expect(await s.locate(ID_B, 'Ubuntu')).toBeNull();
-      expect(await s.locate(ID_B, 'Ubuntu')).toBeNull();
+      // Not answering is told apart from not found: the caller must not take another copy instead.
+      await expect(s.locate(ID_B, 'Ubuntu')).rejects.toBeInstanceOf(LocateTimeout);
+      await expect(s.locate(ID_B, 'Ubuntu')).rejects.toBeInstanceOf(LocateTimeout);
       expect(finds).toBe(1);
+    });
+
+    it('answers null, not a timeout, when the folders were read and the conversation is in none', async () => {
+      const t = store({ running: ['Ubuntu'] });
+      t.s.learn('Ubuntu', `/home/u/.claude/projects/p/${ID_A}.jsonl`);
+      const s = new WslConversations({ file: file(), now: new FakeClock().now, locateTimeoutMs: 1_000, running: async () => ['Ubuntu'], find: async () => null });
+      expect(await s.locate(ID_B, 'Ubuntu')).toBeNull();
+    });
+
+    it('lists without a folder that does not answer, shows what it showed last, and does not read it again while that read is out', async () => {
+      const ubuntu = uncPath('Ubuntu', '/home/u/.claude/projects');
+      const debian = uncPath('Debian', '/home/d/.claude/projects');
+      const t = store({ running: ['Ubuntu'] });
+      t.s.learn('Ubuntu', `/home/u/.claude/projects/p/${ID_A}.jsonl`);
+      t.s.learn('Debian', `/home/d/.claude/projects/p/${ID_B}.jsonl`);
+      const reads: string[] = [];
+      let hang = false;
+      const s = new WslConversations({
+        file: file(),
+        now: new FakeClock().now,
+        listTimeoutMs: 20,
+        running: async () => ['Ubuntu', 'Debian'],
+        list: (dir) => {
+          reads.push(dir);
+          if (dir === ubuntu && hang) return new Promise<Conversation[]>(() => undefined);
+          return dir === ubuntu ? [conversation(ID_A, '/home/u/app')] : [conversation(ID_B, '/home/d/x')];
+        },
+      });
+      expect((await s.list()).map((c) => c.id).sort()).toEqual([ID_A, ID_B].sort());
+      hang = true;
+      // The share hangs: what it showed last stands in for it, and the other one is not held up.
+      expect((await s.list()).map((c) => c.id).sort()).toEqual([ID_A, ID_B].sort());
+      expect((await s.list()).map((c) => c.id).sort()).toEqual([ID_A, ID_B].sort());
+      // Read once more when it began to hang, then never again while that read is out.
+      expect(reads.filter((d) => d === ubuntu)).toHaveLength(2);
+      expect(reads.filter((d) => d === debian)).toHaveLength(3);
+    });
+
+    it('lists nothing from a folder that never answered at all', async () => {
+      const t = store({ running: ['Ubuntu'] });
+      t.s.learn('Ubuntu', `/home/u/.claude/projects/p/${ID_A}.jsonl`);
+      const s = new WslConversations({ file: file(), now: new FakeClock().now, listTimeoutMs: 20, running: async () => ['Ubuntu'], list: () => new Promise<Conversation[]>(() => undefined) });
+      expect(await s.list()).toEqual([]);
     });
 
     it('asks which distributions run at most every ten seconds', async () => {

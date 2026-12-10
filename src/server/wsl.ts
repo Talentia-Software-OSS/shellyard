@@ -394,6 +394,10 @@ export function wslShimScript(i: WslShimInput): string {
     // believed only from the server holding the hook token, whose answer the shim was handed.
     // The token itself is never sent to find out (see wslHookScript). A loopback of Linux's own
     // refuses at once; the short limit is for one that drops what it is sent.
+    // Asked once per shell: SHELLYARD_LINUX_FWD is inherited. A Linux process that outlives the
+    // server (tmux) keeps it, and the bodies of its hooks would then go to whatever holds the
+    // port next on a mirrored loopback. Accepted as low impact: a later ShellYard refuses them
+    // (the hook token is a new one at every start), and the token they carry opens nothing then.
     'shellyard_ping() {',
     '  [ -z "${SHELLYARD_LINUX_FWD:-}" ] && [ -n "${SHELLYARD_HOOK_PROOF:-}" ] && command -v curl >/dev/null 2>&1 || return 0',
     `  shellyard_heard=$(curl -q -s --noproxy '*' --connect-timeout 0.3 --max-time 1 "http://127.0.0.1:$SHELLYARD_PORT/api/hook-ping/$SHELLYARD_HOOK_PING" 2>/dev/null) || shellyard_heard=`,

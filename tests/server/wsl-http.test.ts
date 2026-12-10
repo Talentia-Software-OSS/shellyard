@@ -27,6 +27,7 @@ describe('http api: Claude Code in WSL', () => {
   let wsl: WslConversations;
   let previousPath: string | undefined;
   let folders: Record<string, Conversation[]>;
+  let hang = false;
   const file = (): string => join(home.dir(), 'wsl-claude.json');
 
   const call = (method: string, path: string, opts: { body?: string; headers?: Record<string, string>; hook?: boolean } = {}): Promise<{ status: number; json: () => any }> => {
@@ -70,14 +71,17 @@ describe('http api: Claude Code in WSL', () => {
       builtins: () => [],
       gitOf: async () => null,
       headOf: () => null,
+      wslProgram: 'wsl',
     });
+    hang = false;
     wsl = new WslConversations({
       file: file(),
       now: Date.now,
       running: async () => ['Ubuntu'],
       list: (dir) => folders[dir] ?? [],
-      // Answers later, as the share of a distribution does.
-      find: async (id, dir) => folders[dir]?.find((c) => c.id === id) ?? null,
+      // Answers later, as the share of a distribution does; or never, as a share that hangs.
+      find: (id, dir) => (hang ? new Promise<Conversation | null>(() => undefined) : Promise.resolve(folders[dir]?.find((c) => c.id === id) ?? null)),
+      locateTimeoutMs: 100,
     });
     server.on(
       'request',
@@ -150,6 +154,25 @@ describe('http api: Claude Code in WSL', () => {
     expect(missing.json().error).toMatch(/Conversation not found/);
     const again = await call('POST', '/api/sessions', { body: JSON.stringify({ resume: ID }) });
     expect(again.json().error).toBeTruthy();
+  });
+
+  it('never continues the Windows copy of a conversation chosen in a distribution that does not answer', async () => {
+    const onWindows: Conversation = { id: ID, title: 'On Windows', cwd: home.dir(), updatedAt: 9 };
+    mgr.savedConversation = (id) => ({ ...onWindows, id });
+    wsl.learn('Ubuntu', `/home/u/.claude/projects/p/${ID}.jsonl`);
+    hang = true;
+    const r = await call('POST', '/api/sessions', { body: JSON.stringify({ resume: ID, resumeWsl: 'Ubuntu' }) });
+    expect(r.status).toBe(503);
+    expect(r.json().error).toMatch(/Ubuntu is not answering yet\. Try again/);
+    expect(mgr.list()).toEqual([]);
+
+    // Answered, without it: not found, still not the Windows copy. (Another conversation: the look
+    // for the first one is still out, and a click on it again waits for that same look.)
+    hang = false;
+    const other = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+    const missing = await call('POST', '/api/sessions', { body: JSON.stringify({ resume: other, resumeWsl: 'Ubuntu' }) });
+    expect(missing.status).toBe(201);
+    expect(missing.json()).toMatchObject({ status: 'exited', error: expect.stringMatching(/Conversation not found/) });
   });
 
   describe('the hook ping a shim in WSL asks before its hooks use curl', () => {

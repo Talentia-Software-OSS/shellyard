@@ -64,6 +64,18 @@ export function runningDistros(): Promise<string[]> {
  */
 export const LOCATE_TIMEOUT_MS = 60_000;
 
+/**
+ * locate gave up waiting (LOCATE_TIMEOUT_MS): the distribution did not answer, which is not the
+ * same as the conversation not being there. A caller that must not continue another copy instead
+ * (the one on Windows) tells the user to try again.
+ */
+export class LocateTimeout extends Error {
+  constructor() {
+    super('The distribution did not answer in time.');
+    this.name = 'LocateTimeout';
+  }
+}
+
 export class WslConversations {
   private known: Known[] = [];
   /** Learned but not yet in the file (writing it failed). */
@@ -202,6 +214,7 @@ export class WslConversations {
    * conversation there. The running distributions are read too (a conversation moved between
    * them); any other stopped one is never started. With no distribution named, or one that was
    * never learned, only the running ones are read: a name from a request never makes a path.
+   * Rejects with LocateTimeout when the folders did not answer in time: not found is null.
    */
   locate(id: string, distro?: string): Promise<Conversation | null> {
     const key = id.toLowerCase();
@@ -218,8 +231,8 @@ export class WslConversations {
       this.locating.set(searchKey, search);
     }
     const looking = search;
-    return new Promise((resolve) => {
-      const timer = setTimeout(() => resolve(null), this.deps.locateTimeoutMs ?? LOCATE_TIMEOUT_MS);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new LocateTimeout()), this.deps.locateTimeoutMs ?? LOCATE_TIMEOUT_MS);
       timer.unref?.();
       looking.then(
         (found) => {

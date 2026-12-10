@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 // @ts-expect-error plain JavaScript module of the desktop app, without types
-import { realNode, rememberedRealNode } from '../../desktop/find-node.js';
+import { findNode, realNode, rememberedRealNode } from '../../desktop/find-node.js';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { delimiter, join, relative } from 'node:path';
 
 describe('realNode', () => {
   it('asks a Windows node.exe for the program that really runs, with its console hidden', async () => {
@@ -67,5 +69,23 @@ describe('realNode', () => {
     expect(await realNode('/usr/local/bin/node', 'darwin', run)).toBe('/usr/local/bin/node');
     expect(await realNode(null, 'win32', run)).toBe(null);
     expect(run).not.toHaveBeenCalled();
+  });
+});
+
+describe('findNode', () => {
+  it('skips a relative PATH entry, whose node would depend on the folder the app runs in', () => {
+    // Under the working folder: from the temporary one, on another drive (CI), no relative path leads.
+    const dir = mkdtempSync(join(process.cwd(), '.find-node-test-'));
+    try {
+      const bin = join(dir, 'bin');
+      mkdirSync(bin);
+      const name = process.platform === 'win32' ? 'node.exe' : 'node';
+      writeFileSync(join(bin, name), '');
+      const rel = relative(process.cwd(), bin);
+      expect(findNode({ PATH: rel }, process.platform)).toBeNull();
+      expect(findNode({ PATH: [rel, bin].join(delimiter) }, process.platform)).toBe(join(bin, name));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

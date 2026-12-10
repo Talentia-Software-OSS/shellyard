@@ -412,7 +412,9 @@ command line there.
 - Conversations held in WSL are listed in **Conversations**, and resumed in their distribution,
   only while that distribution is running. Resuming one that is not listed any more looks only in
   the distribution it was listed in (started if need be) and in the running ones; no other
-  stopped distribution is started.
+  stopped distribution is started. A conversation listed in a distribution is always continued
+  there, never from a Windows copy of it: if the distribution does not answer within a minute,
+  ShellYard says so, and you try again once it has started.
 
 A WSL launcher saved as a shell that runs `claude` says so in its dialog, with a **Make it a Claude
 Code launcher** button. Claude Code started by hand in a plain WSL shell runs, but ShellYard does

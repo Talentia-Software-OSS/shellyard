@@ -4,7 +4,7 @@ import { delimiter, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { defaultConfig } from '../../src/server/config.js';
 import { reopenEntry } from '../../src/server/restore.js';
-import { SessionManager } from '../../src/server/session-manager.js';
+import { defaultWslProgram, SessionManager } from '../../src/server/session-manager.js';
 import type { Conversation } from '../../src/shared/types.js';
 import { FakeClock, fakePtyFactory, useTempHome } from '../helpers.js';
 
@@ -57,7 +57,62 @@ describe('SessionManager: a conversation held in WSL', () => {
         return null;
       },
       findWslConversation: (id) => (id.toLowerCase() === ID ? inWsl : null),
+      wslProgram: 'wsl',
     });
+  });
+
+  it('continues by default with the wsl.exe of System32 on Windows, never one found on PATH', () => {
+    expect(defaultWslProgram('win32').toLowerCase()).toMatch(/[\\/]system32[\\/]wsl\.exe$/);
+    expect(defaultWslProgram('linux')).toBe('wsl');
+  });
+
+  it.runIf(process.platform === 'win32')('starts it with that wsl.exe when none is given', () => {
+    const plain = new SessionManager({
+      ptyFactory: ptys.factory,
+      now: new FakeClock().now,
+      config: () => defaultConfig(),
+      port: 7717,
+      hookToken: 'hook-token',
+      hookScriptPath: '/pkg/dist/hook/hook.js',
+      statusScriptPath: '/pkg/dist/hook/statusline.js',
+      builtins: () => [],
+      gitOf: async () => null,
+      headOf: () => null,
+      findConversation: () => null,
+      findWslConversation: (id) => (id.toLowerCase() === ID ? inWsl : null),
+    });
+    expect(plain.create({ resume: ID }).command).toBe(defaultWslProgram('win32'));
+  });
+
+  it('never continues the Windows copy of a conversation chosen in a distribution that does not hold it', () => {
+    const onWindows: Conversation = { id: ID, title: 'Windows copy', cwd: home.dir(), updatedAt: 9 };
+    const both = new SessionManager({
+      ptyFactory: ptys.factory,
+      now: new FakeClock().now,
+      config: () => defaultConfig(),
+      port: 7717,
+      hookToken: 'hook-token',
+      hookScriptPath: '/pkg/dist/hook/hook.js',
+      statusScriptPath: '/pkg/dist/hook/statusline.js',
+      builtins: () => [],
+      gitOf: async () => null,
+      headOf: () => null,
+      findConversation: () => onWindows,
+      findWslConversation: (id, distro) => (id.toLowerCase() === ID && distro === 'Ubuntu-22.04' ? inWsl : null),
+      wslProgram: 'wsl',
+    });
+    // Listed in the distribution: that one's copy, though Windows has one too.
+    const chosen = both.create({ resume: ID, resumeWsl: 'Ubuntu-22.04' });
+    expect(chosen).toMatchObject({ command: 'wsl', error: null, name: 'Fix the parser' });
+    both.remove(chosen.id);
+    // Chosen in a distribution that does not hold it (any more): not found, not the Windows copy.
+    const other = both.create({ resume: ID, resumeWsl: 'Debian' });
+    expect(other.status).toBe('exited');
+    expect(other.error).toMatch(/not found/i);
+    // Chosen with no distribution: the Windows copy, as before.
+    const plain = both.create({ resume: ID });
+    expect(plain).toMatchObject({ name: 'Windows copy', cwd: home.dir() });
+    expect(plain.command).not.toBe('wsl');
   });
 
   it('continues it in its distribution and Linux folder, from a Windows folder', () => {

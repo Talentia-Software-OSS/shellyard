@@ -30,7 +30,7 @@ import { parseTrim, TRIM_RULE } from '../shared/trim.js';
 import { CONVERSATIONS_SHOWN, listConversations } from './conversations.js';
 import { wslOf } from './editor.js';
 import { isWslCommand, splitWslArgs } from './wsl.js';
-import type { WslConversations } from './wsl-conversations.js';
+import { LocateTimeout, type WslConversations } from './wsl-conversations.js';
 import { ScheduleError, type ScheduleStore } from './schedules.js';
 import type { SessionManager } from './session-manager.js';
 import type { StoryInput, StoryStore } from './stories.js';
@@ -515,8 +515,13 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
           ? await deps.accounts.of({ home, distro: inWsl ? (distro as string) : null })
           : null;
       // The lookup may have waited: a session removed, or restarted in another worktree, meanwhile
-      // makes this a late report of the process replaced, whose totals would be counted again.
-      if (!manager.get(id) || manager.isRetiredConversation(id, reportedConversation(rawStatus))) {
+      // makes this a late report of the process replaced, whose totals would be counted again; so
+      // does a new run of Claude Code that reported in the shell meanwhile.
+      if (
+        !manager.get(id) ||
+        manager.isRetiredConversation(id, reportedConversation(rawStatus)) ||
+        (manager.isLateReport(id, reportedConversation(rawStatus), run) && !manager.get(id)!.claudeEnded)
+      ) {
         send(res, 204);
         return;
       }
@@ -578,10 +583,18 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
         // A conversation that is not on Windows is looked for in WSL here, where it can be waited
         // for: its share may take seconds to answer, and the manager creates without waiting.
         if (create.resume === undefined || !deps.wslConversations) return send(res, 201, manager.create(create));
-        // Listed in a distribution, it is that one's copy the user chose, even if Windows has one.
-        const conversation = create.resumeWsl
-          ? ((await deps.wslConversations.locate(create.resume, create.resumeWsl)) ?? manager.savedConversation(create.resume))
-          : (manager.savedConversation(create.resume) ?? (await deps.wslConversations.locate(create.resume)));
+        // Listed in a distribution, it is that one's copy the user chose, even if Windows has one:
+        // never the Windows copy instead, which may be older, in another folder and environment.
+        // A distribution that did not answer in time is said so, to try again; one that answered
+        // without it makes the session say the conversation was not found.
+        const wsl = deps.wslConversations;
+        const wslDistro = create.resumeWsl;
+        const conversation = wslDistro
+          ? await wsl.locate(create.resume, wslDistro).catch((e: unknown) => {
+              if (e instanceof LocateTimeout) throw new HttpError(503, `${wslDistro} is not answering yet. Try again in a moment, once it has started.`);
+              throw e;
+            })
+          : (manager.savedConversation(create.resume) ?? (await wsl.locate(create.resume).catch(() => null)));
         return send(res, 201, manager.create(create, { conversation }));
       }
       throw new HttpError(405, 'Method not allowed');
