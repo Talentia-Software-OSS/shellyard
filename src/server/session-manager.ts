@@ -52,6 +52,8 @@ const DEFAULT_ROWS = 30;
 const DEFAULT_COLOR = '#888888';
 /** Output arriving this soon after the user typed is taken to be the echo of that typing. */
 const ECHO_WINDOW_MS = 500;
+/** An idle session of a tool followed from its output starts working only if the user typed this recently. */
+const ANSWER_WINDOW_MS = 120_000;
 /**
  * Output arriving this soon after a resize is taken to be the program repainting. Showing a
  * waiting session resizes its terminal, so without this the repaint would read as "it is
@@ -490,7 +492,7 @@ export class SessionManager {
       // Only output the program produced on its own shows that it is busy.
       if (echo || repaint) return;
       entry.lastOutputAt = now;
-      this.dispatch(entry, { type: 'output' });
+      this.dispatch(entry, { type: 'output', recentInput: entry.lastInputAt > 0 && now - entry.lastInputAt <= ANSWER_WINDOW_MS });
     });
     pty.onExit((code) => {
       // A process replaced by restartIn: the session has moved on to another one.
