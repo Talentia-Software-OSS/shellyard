@@ -2,10 +2,11 @@
 // depends on the program asks these traits instead of testing for one program by name, so that
 // another AI tool can be supported by giving it traits (and, on the server, an adapter).
 
-export const SESSION_KINDS = ['claude', 'agent', 'shell'] as const;
+export const SESSION_KINDS = ['claude', 'codex', 'agent', 'shell'] as const;
 
 /**
  * claude: Claude Code, which reports what it does to ShellYard.
+ * codex: the Codex CLI, followed from its output and told apart by the end of each turn it reports.
  * agent: any other AI tool run in a terminal, followed from its output only.
  * shell: a shell or any other program, always "running".
  */
@@ -26,6 +27,8 @@ export interface AgentTraits {
   conversations: boolean;
   /** A model can be chosen when a session starts. */
   models: boolean;
+  /** The models of the settings' list (Claude Code's aliases) are offered for it; otherwise a model is typed in. */
+  listedModels: boolean;
   /**
    * The terminal sends it keys a plain terminal does not: Shift+Enter as a new line, and the
    * image-paste key when a picture is pasted. Other programs would read them as other keys.
@@ -34,9 +37,11 @@ export interface AgentTraits {
 }
 
 export const AGENT_TRAITS: Readonly<Record<SessionKind, AgentTraits>> = {
-  claude: { label: 'Claude Code', status: 'reports', prompts: true, conversations: true, models: true, richInput: true },
-  agent: { label: 'AI tool (any other)', status: 'output', prompts: false, conversations: false, models: false, richInput: false },
-  shell: { label: 'Shell or other program', status: 'none', prompts: false, conversations: false, models: false, richInput: false },
+  claude: { label: 'Claude Code', status: 'reports', prompts: true, conversations: true, models: true, listedModels: true, richInput: true },
+  // No signal says when it is ready for a prompt, so ShellYard does not type one into it.
+  codex: { label: 'Codex CLI', status: 'output', prompts: false, conversations: true, models: true, listedModels: false, richInput: false },
+  agent: { label: 'AI tool (any other)', status: 'output', prompts: false, conversations: false, models: false, listedModels: false, richInput: false },
+  shell: { label: 'Shell or other program', status: 'none', prompts: false, conversations: false, models: false, listedModels: false, richInput: false },
 };
 
 export function traitsOf(kind: SessionKind): AgentTraits {
@@ -74,7 +79,7 @@ export function followsStatus(kind: SessionKind): boolean {
 }
 
 /** The order kinds are offered in where the user picks one. */
-export const KIND_ORDER: readonly SessionKind[] = ['shell', 'claude', 'agent'];
+export const KIND_ORDER: readonly SessionKind[] = ['shell', 'claude', 'codex', 'agent'];
 
 /**
  * Whether "Mark as seen" applies to a session: one that finished, or (for a tool followed from

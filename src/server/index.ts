@@ -159,6 +159,7 @@ async function serve(
     hookToken,
     hookScriptPath: join(here, '..', 'hook', 'hook.js'),
     statusScriptPath: join(here, '..', 'hook', 'statusline.js'),
+    reportScriptPath: join(here, '..', 'hook', 'report.js'),
   });
   const usage = new UsageStore({ now: Date.now, file: join(dataDir(), 'usage.json') });
   const accounts = new AccountResolver();

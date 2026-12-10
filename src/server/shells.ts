@@ -168,6 +168,7 @@ export function detectProfiles(env: Env = process.env, platform: NodeJS.Platform
   const has = (cmd: string): boolean => resolveExecutable(cmd, env, platform) !== null;
 
   if (has('claude')) found.push(profile('builtin-claude', 'Claude Code', 'claude', 'claude', '#d97757'));
+  if (has('codex')) found.push(profile('builtin-codex', 'Codex CLI', 'codex', 'codex', '#10a37f'));
 
   if (platform === 'win32') {
     if (has('pwsh')) found.push(profile('builtin-pwsh', 'PowerShell 7', 'shell', 'pwsh', '#2f6fde'));

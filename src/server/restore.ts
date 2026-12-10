@@ -1,7 +1,6 @@
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { kindFromSaved, traitsOf } from '../shared/agents.js';
-import { adapterOf } from './agents.js';
-import { isWslCommand } from './wsl.js';
+import { adapterOf, CONVERSATION_KIND } from './agents.js';
 import type { Conversation, SessionInfo, SessionKind, TerminalBackground, TerminalFont } from '../shared/types.js';
 import { normalizeBackground } from './backgrounds.js';
 import { normalizeFont } from './fonts.js';
@@ -92,17 +91,20 @@ export function saveRestorable(file: string, entries: RestoreEntry[]): void {
 
 /**
  * Starts again the session an entry describes. A session that keeps conversations resumes its
- * conversation if the transcript is there; if it never got as far as having one, it starts fresh.
+ * conversation if it has one: a Claude Code one if its transcript is there, one of another tool
+ * on its word. If it never got as far as having one, it starts fresh.
  */
 export function reopenEntry(manager: SessionManager, e: RestoreEntry, findConversation: (id: string) => Conversation | null): SessionInfo {
   // A program that keeps conversations, run in WSL (Claude Code), keeps its transcripts in
   // Linux: the session itself looks there when it starts (see wsl.ts), and its folder stays the
   // Windows one it was started from.
   const keeps = traitsOf(e.kind).conversations;
-  const inWsl = keeps && isWslCommand(e.command);
-  const resume = !inWsl && keeps && e.conversationId && findConversation(e.conversationId) ? e.conversationId : undefined;
+  const inWsl = keeps && (adapterOf(e.kind)?.inWsl(e.command) ?? false);
+  // A Claude Code conversation is resumed if its transcript is there; another tool's on its word.
+  const known = (id: string): boolean => e.kind !== CONVERSATION_KIND || findConversation(id) !== null;
+  const resume = !inWsl && keeps && e.conversationId && known(e.conversationId) ? e.conversationId : undefined;
   const profile = manager.profiles().find((p) => p.id === e.profileId);
-  const known = profile !== undefined;
+  const launcherKnown = profile !== undefined;
   // Lists saved before the choice was kept: a name or colour equal to the default was not chosen.
   const story = e.storyId ? manager.storyOf(e.storyId) : undefined;
   const named = e.named ?? !(profile && e.name === profile.name);
@@ -114,7 +116,7 @@ export function reopenEntry(manager: SessionManager, e: RestoreEntry, findConver
   return manager.create({
     kind: e.kind,
     // A profile deleted in the meantime is not a reason to lose the session.
-    profileId: e.profileId && known ? e.profileId : undefined,
+    profileId: e.profileId && launcherKnown ? e.profileId : undefined,
     command: e.command,
     args: e.args,
     name: e.name,

@@ -109,7 +109,7 @@ describe('http api', () => {
     return status;
   };
 
-  const newSession = async (kind: 'shell' | 'claude' = 'shell') =>
+  const newSession = async (kind: 'shell' | 'claude' | 'codex' = 'shell') =>
     (await call('POST', '/api/sessions', { body: JSON.stringify({ kind, command: process.execPath, cwd: home.dir() }) })).json();
 
   describe('gatekeeping', () => {
@@ -687,6 +687,27 @@ describe('http api', () => {
       expect(u.providers[0].today.byStory.map((l: { label: string }) => l.label)).toEqual(['Payroll']);
       expect(u.providers[0].accounts[0].limits.find((l: { key: string }) => l.key === 'five_hour').reading).toEqual({ usedPercentage: 58, resetsAt: resets5 * 1000 });
       expect(mgr.get(c.id)!.model).toBe('Haiku');
+    });
+
+    it('reads the report of another AI tool through its adapter', async () => {
+      const c = await newSession('codex');
+      const report = JSON.stringify({ type: 'agent-turn-complete', 'thread-id': '0199a213-81c0-7800-8aa1-bbab2a035a53', 'turn-id': '1', cwd: home.dir() });
+      expect((await call('POST', `/api/report/${c.id}`, { auth: 'hook', body: report })).status).toBe(204);
+      expect(mgr.get(c.id)).toMatchObject({ status: 'attention', reason: 'finished' });
+      expect(mgr.conversationOf(c.id)).toBe('0199a213-81c0-7800-8aa1-bbab2a035a53');
+    });
+
+    it('accepts a report only with the hook token, for a live session whose kind reads reports', async () => {
+      const c = await newSession('codex');
+      const shell = await newSession('shell');
+      const report = JSON.stringify({ type: 'agent-turn-complete' });
+      expect((await call('POST', `/api/report/${c.id}`, { auth: 'user', body: report })).status).toBe(403);
+      expect((await call('POST', `/api/report/${c.id}`, { auth: 'none', body: report })).status).toBe(403);
+      expect((await call('GET', `/api/report/${c.id}`, { auth: 'hook' })).status).toBe(405);
+      expect((await call('POST', `/api/report/${c.id}`, { auth: 'hook', body: '{ nope' })).status).toBe(400);
+      expect((await call('POST', '/api/report/nope', { auth: 'hook', body: report })).status).toBe(404);
+      expect((await call('POST', `/api/report/${shell.id}`, { auth: 'hook', body: report })).status).toBe(404);
+      expect(mgr.get(c.id)!.status).toBe('idle');
     });
 
     it('drops a late status line of a Claude Code that ended once a new one reports in the same shell', async () => {
