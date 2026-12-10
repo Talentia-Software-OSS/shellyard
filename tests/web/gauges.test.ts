@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { resolveEffects } from '../../src/web/effects.js';
-import { durationLabel, formatCost, formatTokens, formatUsd, limitDisplay, limitsProvider, needleAngle, odometerDigits, revLevel, zoneOf } from '../../src/web/gauges.js';
+import { resolveBarLimits, resolveEffects } from '../../src/web/effects.js';
+import { accountFor, clockLabel, durationLabel, formatCost, formatTokens, formatUsd, limitDisplay, limitsProvider, needleAngle, odometerDigits, revLevel, zoneOf } from '../../src/web/gauges.js';
 import type { ProviderUsage, UsageSummary } from '../../src/shared/types.js';
 
 describe('needleAngle', () => {
@@ -37,10 +37,10 @@ describe('limitDisplay', () => {
   const now = 1_000_000_000_000;
   const hour = 3_600_000;
   it('says there is no data when there is none', () => {
-    expect(limitDisplay(null, null, now)).toEqual({ state: 'no-data', pct: 0, resetsIn: '', age: '' });
+    expect(limitDisplay(null, null, now)).toEqual({ state: 'no-data', pct: 0, resetsIn: '', resetsAt: '', age: '' });
   });
   it('shows a fresh reading with the time left and its age', () => {
-    expect(limitDisplay({ usedPercentage: 58.4, resetsAt: now + hour + 12 * 60_000 }, now - 20_000, now)).toEqual({ state: 'ok', pct: 58, resetsIn: '1h 12m', age: '20s ago' });
+    expect(limitDisplay({ usedPercentage: 58.4, resetsAt: now + hour + 12 * 60_000 }, now - 20_000, now)).toMatchObject({ state: 'ok', pct: 58, resetsIn: '1h 12m', age: '20s ago' });
   });
   it('calls a reading taken this instant "just now"', () => {
     expect(limitDisplay({ usedPercentage: 40, resetsAt: now + hour }, now, now).age).toBe('just now');
@@ -49,7 +49,7 @@ describe('limitDisplay', () => {
     expect(limitDisplay({ usedPercentage: 40, resetsAt: now + hour }, now - 3 * hour, now).age).toBe('3h 0m ago');
   });
   it('does not show a reading as current once its limit has reset', () => {
-    expect(limitDisplay({ usedPercentage: 97, resetsAt: now - 1000 }, now - 2 * hour, now)).toEqual({ state: 'expired', pct: 0, resetsIn: '', age: '2h 0m ago' });
+    expect(limitDisplay({ usedPercentage: 97, resetsAt: now - 1000 }, now - 2 * hour, now)).toEqual({ state: 'expired', pct: 0, resetsIn: '', resetsAt: '', age: '2h 0m ago' });
   });
   it('keeps the percentage within the scale', () => {
     expect(limitDisplay({ usedPercentage: 130, resetsAt: now + hour }, now, now).pct).toBe(100);
@@ -132,6 +132,8 @@ describe('limitsProvider', () => {
     seen: reading,
     limits: [{ key: 'k', label: 'K', short: 'K', hero: true, reading: reading ? { usedPercentage: 5, resetsAt: 1 } : null }],
     limitsReadAt: reading ? 1 : null,
+    accounts: [],
+    sessionAccounts: {},
     today: period,
     week: period,
     month: period,
@@ -158,5 +160,37 @@ describe('limitsProvider', () => {
   it("draws the main provider's declared limits with no readings until the first message", () => {
     const p = limitsProvider(null, 100);
     expect(p.limits.map((l) => [l.key, l.reading])).toEqual([['seven_day', null], ['five_hour', null]]);
+  });
+});
+
+describe('clockLabel', () => {
+  it('gives the time of day for today, and the weekday too for another day', () => {
+    const now = new Date(2026, 11, 4, 10, 0).getTime();
+    expect(clockLabel(new Date(2026, 11, 4, 15, 0).getTime(), now, 'en-GB')).toBe('15:00');
+    expect(clockLabel(new Date(2026, 11, 8, 9, 30).getTime(), now, 'en-GB')).toBe('Tue 09:30');
+  });
+});
+
+describe('accountFor', () => {
+  const acc = (key: string, readAt: number) => ({ key, label: key, limits: [], readAt });
+  const usage = { accounts: [acc('a:new', 2), acc('a:old', 1)], sessionAccounts: { s1: 'a:old', s2: 'a:gone' } };
+
+  it("shows the account of the session looked at, else the one read last, else none", () => {
+    expect(accountFor(usage, 's1')!.key).toBe('a:old');
+    // Its own account has no reading yet: nothing, never another account's figures.
+    expect(accountFor(usage, 's2')).toBeNull();
+    // A session that has said nothing: the account read last.
+    expect(accountFor(usage, 's3')!.key).toBe('a:new');
+    expect(accountFor(usage, null)!.key).toBe('a:new');
+    expect(accountFor({ accounts: [], sessionAccounts: {} }, 's1')).toBeNull();
+    expect(accountFor(null)).toBeNull();
+  });
+});
+
+describe('resolveBarLimits', () => {
+  it('shows both limits unless the user chose one', () => {
+    expect(resolveBarLimits(null)).toBe('both');
+    expect(resolveBarLimits('session')).toBe('session');
+    expect(resolveBarLimits('nonsense')).toBe('both');
   });
 });

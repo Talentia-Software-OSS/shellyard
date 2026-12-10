@@ -1,5 +1,5 @@
 import { CLAUDE_LIMITS } from '../shared/claude-limits.js';
-import type { LimitReading, ProviderUsage, UsageSummary } from '../shared/types.js';
+import type { AccountLimits, LimitReading, ProviderUsage, UsageSummary } from '../shared/types.js';
 
 // The arithmetic behind the dials. Kept free of the DOM so that it can be tested.
 
@@ -38,19 +38,42 @@ export interface LimitDisplay {
   state: 'no-data' | 'expired' | 'ok';
   pct: number;
   resetsIn: string;
+  /** When it resets, as a time of day ("15:00"), with the day when it is not today ("Tue 09:00"). */
+  resetsAt: string;
   age: string;
+}
+
+/** A time as a clock shows it, the weekday added when it is not today. In the page's own locale. */
+export function clockLabel(ms: number, now: number, locale?: string): string {
+  const at = new Date(ms);
+  const time = at.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
+  if (at.toDateString() === new Date(now).toDateString()) return time;
+  return `${at.toLocaleDateString(locale, { weekday: 'short' })} ${time}`;
+}
+
+/**
+ * The account of a provider whose limits to show: the one the session looked at reports with,
+ * else (no session, or one that has said nothing yet) the one read most recently. A session
+ * whose account has no reading yet gets none: another account's figures are never shown for it.
+ */
+export function accountFor(usage: Pick<ProviderUsage, 'accounts' | 'sessionAccounts'> | null, sessionId?: string | null): AccountLimits | null {
+  if (!usage || usage.accounts.length === 0) return null;
+  const key = sessionId ? usage.sessionAccounts[sessionId] : undefined;
+  if (key) return usage.accounts.find((a) => a.key === key) ?? null;
+  return usage.accounts[0]!;
 }
 
 /** What a limit dial should show, given the last reading and how old it is. */
 export function limitDisplay(reading: LimitReading | null, readAt: number | null, now: number): LimitDisplay {
-  if (!reading) return { state: 'no-data', pct: 0, resetsIn: '', age: '' };
+  if (!reading) return { state: 'no-data', pct: 0, resetsIn: '', resetsAt: '', age: '' };
   const elapsed = readAt === null ? '' : durationLabel(now - readAt);
   const age = elapsed === '' ? '' : elapsed === 'now' ? 'just now' : `${elapsed} ago`;
-  if (reading.resetsAt <= now) return { state: 'expired', pct: 0, resetsIn: '', age };
+  if (reading.resetsAt <= now) return { state: 'expired', pct: 0, resetsIn: '', resetsAt: '', age };
   return {
     state: 'ok',
     pct: Math.round(Math.min(100, Math.max(0, reading.usedPercentage))),
     resetsIn: durationLabel(reading.resetsAt - now),
+    resetsAt: clockLabel(reading.resetsAt, now),
     age,
   };
 }
@@ -92,6 +115,9 @@ export function formatCost(v: number | null): string {
 
 const NO_FIGURES = { costUsd: 0, tokensIn: 0, tokensOut: 0, byModel: [], byStory: [] };
 
+/** Whether a reading is of a window still open: one that has ended says nothing about the limit now. */
+const open = (l: { reading: LimitReading | null }, now: number): boolean => l.reading !== null && l.reading.resetsAt > now;
+
 /**
  * What to draw until the first usage message arrives: the main provider's limits (Claude
  * Code's plan) with no readings, so the dials read "no data" as they do when it has none.
@@ -102,8 +128,10 @@ export const PENDING_PROVIDER: ProviderUsage = {
   reportsCost: true,
   about: '',
   seen: false,
-  limits: CLAUDE_LIMITS.map((l) => ({ ...l, reading: null })),
+  limits: CLAUDE_LIMITS.filter((l) => !l.optional).map((l) => ({ ...l, reading: null })),
   limitsReadAt: null,
+  accounts: [],
+  sessionAccounts: {},
   today: NO_FIGURES,
   week: NO_FIGURES,
   month: NO_FIGURES,
@@ -115,5 +143,5 @@ export const PENDING_PROVIDER: ProviderUsage = {
  */
 export function limitsProvider(u: UsageSummary | null, now: number): ProviderUsage {
   if (!u) return PENDING_PROVIDER;
-  return u.providers.find((p) => p.limits.some((l) => l.reading && l.reading.resetsAt > now)) ?? u.providers[0] ?? PENDING_PROVIDER;
+  return u.providers.find((p) => p.limits.some((l) => open(l, now)) || p.accounts.some((a) => a.limits.some((l) => open(l, now)))) ?? u.providers[0] ?? PENDING_PROVIDER;
 }

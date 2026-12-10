@@ -9,20 +9,24 @@ import { useTempHome } from '../helpers.js';
 
 const at = (y: number, m: number, d: number, h = 12, min = 0): number => new Date(y, m - 1, d, h, min).getTime();
 
-type Over = Partial<Omit<StatusReport, 'provider' | 'limits'>> & { fiveHour?: LimitReading | null; sevenDay?: LimitReading | null };
+type Over = Partial<Omit<StatusReport, 'provider' | 'limits'>> & { fiveHour?: LimitReading | null; sevenDay?: LimitReading | null; fable?: LimitReading };
 
 function payload(over: Over = {}): StatusReport {
-  const { fiveHour = null, sevenDay = null, ...rest } = over;
-  return { provider: 'claude', modelId: 'claude-opus', modelName: 'Opus', costUsd: 0, tokensIn: 0, tokensOut: 0, ...rest, limits: { five_hour: fiveHour, seven_day: sevenDay } };
+  const { fiveHour = null, sevenDay = null, fable, ...rest } = over;
+  return { provider: 'claude', modelId: 'claude-opus', modelName: 'Opus', costUsd: 0, tokensIn: 0, tokensOut: 0, ...rest, limits: { five_hour: fiveHour, seven_day: sevenDay, ...(fable && { fable }) } };
 }
-/** The Claude Code limits of a summary, as the store used to give them. */
-function limitsOf(u: UsageSummary): { fiveHour: LimitReading | null; sevenDay: LimitReading | null; readAt: number | null } {
-  const p = u.providers[0]!;
-  const r = (key: string): LimitReading | null => p.limits.find((l) => l.key === key)?.reading ?? null;
-  return { fiveHour: r('five_hour'), sevenDay: r('seven_day'), readAt: p.limitsReadAt };
+/** The accounts of the Claude Code provider, in the shape main's tests expect: one reading per limit. */
+function accountsOf(u: UsageSummary): Array<{ key: string; label: string; fiveHour: LimitReading | null; sevenDay: LimitReading | null; fable?: LimitReading; readAt: number | null }> {
+  return u.providers[0]!.accounts.map((a) => {
+    const r = (key: string): LimitReading | null => a.limits.find((l) => l.key === key)?.reading ?? null;
+    const fable = r('fable');
+    return { key: a.key, label: a.label, fiveHour: r('five_hour'), sevenDay: r('seven_day'), ...(fable && { fable }), readAt: a.readAt };
+  });
 }
 
-const noStory = { storyId: null, storyName: null };
+// Reports name the account of their session, as the status line makes them do.
+const noStory = { storyId: null, storyName: null, account: { key: 'a:1111111111111111', label: 'Me' } };
+const anonymous = { storyId: null, storyName: null };
 
 describe('UsageStore', () => {
   const home = useTempHome();
@@ -41,9 +45,32 @@ describe('UsageStore', () => {
     const empty = { costUsd: 0, tokensIn: 0, tokensOut: 0, byModel: [], byStory: [] };
     const s = store.summary();
     expect(s.providers.map((p) => [p.id, p.seen])).toEqual([['claude', false]]);
-    expect(limitsOf(s)).toEqual({ fiveHour: null, sevenDay: null, readAt: null });
-    expect(s.providers[0]).toMatchObject({ today: empty, week: empty, month: empty });
+    expect(s.providers[0]).toMatchObject({ limitsReadAt: null, accounts: [], sessionAccounts: {}, today: empty, week: empty, month: empty });
+    expect(s.providers[0]!.limits.map((l) => l.reading)).toEqual([null, null]);
     expect(s.all).toMatchObject({ scope: [], costScope: [], today: { tokensIn: 0, tokensOut: 0, costUsd: null, byProvider: [], byStory: [] } });
+  });
+
+  it('keeps apart what Claude Code inside WSL spent, as a part of the whole, across a restart', () => {
+    store.record('win', payload({ costUsd: 2, tokensIn: 200, tokensOut: 20 }), noStory);
+    store.record('lin', payload({ costUsd: 0.5, tokensIn: 50, tokensOut: 5 }), { storyId: 'st', storyName: 'Payroll', wsl: true });
+    store.record('lin', payload({ costUsd: 0.75, tokensIn: 80, tokensOut: 8, modelId: 'claude-haiku', modelName: 'Haiku' }), { storyId: 'st', storyName: 'Payroll', wsl: true });
+    const check = (u: ReturnType<UsageStore['summary']>): void => {
+      expect(u.providers[0]!.today.costUsd).toBeCloseTo(2.75);
+      expect(u.providers[0]!.today.wsl!.costUsd).toBeCloseTo(0.75);
+      expect(u.providers[0]!.today.wsl!.byModel).toEqual([
+        { key: 'claude-opus', label: 'Opus', tokensIn: 50, tokensOut: 5, costUsd: 0.5 },
+        { key: 'claude-haiku', label: 'Haiku', tokensIn: 30, tokensOut: 3, costUsd: 0.25 },
+      ]);
+      expect(u.providers[0]!.today.wsl!.byStory).toEqual([{ key: 'st', label: 'Payroll', tokensIn: 80, tokensOut: 8, costUsd: 0.75 }]);
+    };
+    check(store.summary());
+    store.flush();
+    check(make().summary());
+  });
+
+  it('says nothing of WSL when nothing ran there', () => {
+    store.record('win', payload({ costUsd: 2 }), noStory);
+    expect(store.summary().providers[0]!.today).not.toHaveProperty('wsl');
   });
 
   it('turns a session’s running totals into amounts, counting each increase once', () => {
@@ -177,7 +204,23 @@ describe('UsageStore', () => {
     store.record('s1', payload({ fiveHour: { usedPercentage: 58, resetsAt: r5 }, sevenDay: { usedPercentage: 31, resetsAt: r7 } }), noStory);
     now += 60_000;
     store.record('s2', payload({ fiveHour: { usedPercentage: 60, resetsAt: r5 }, sevenDay: { usedPercentage: 31, resetsAt: r7 } }), noStory);
-    expect(limitsOf(store.summary())).toEqual({ fiveHour: { usedPercentage: 60, resetsAt: r5 }, sevenDay: { usedPercentage: 31, resetsAt: r7 }, readAt: now });
+    expect(accountsOf(store.summary())[0]).toMatchObject({ fiveHour: { usedPercentage: 60, resetsAt: r5 }, sevenDay: { usedPercentage: 31, resetsAt: r7 }, readAt: now });
+  });
+
+  it('keeps a Fable limit reading apart, through payloads without it and a restart', () => {
+    const fable = { usedPercentage: 47, resetsAt: now + 3 * 86_400_000 };
+    store.record('s1', payload({ fable }), noStory);
+    now += 5000;
+    store.record('s1', payload({ costUsd: 1, fiveHour: { usedPercentage: 10, resetsAt: now + 3_600_000 } }), noStory);
+    expect(accountsOf(store.summary())[0]!.fable).toEqual(fable);
+    expect(accountsOf(store.summary())[0]!.readAt).toBe(now);
+    store.flush();
+    expect(accountsOf(make().summary())[0]!.fable).toEqual(fable);
+  });
+
+  it('a summary without a Fable reading has no Fable limit at all', () => {
+    store.record('s1', payload({ fiveHour: { usedPercentage: 10, resetsAt: now + 3_600_000 } }), noStory);
+    expect(accountsOf(store.summary())[0]).not.toHaveProperty('fable');
   });
 
   it('a payload without limits does not erase the reading it had', () => {
@@ -186,7 +229,7 @@ describe('UsageStore', () => {
     const readAt = now;
     now += 5000;
     store.record('s1', payload({ costUsd: 1 }), noStory);
-    expect(limitsOf(store.summary())).toEqual({ fiveHour: { usedPercentage: 58, resetsAt: r5 }, sevenDay: null, readAt });
+    expect(accountsOf(store.summary())[0]).toMatchObject({ fiveHour: { usedPercentage: 58, resetsAt: r5 }, sevenDay: null, readAt });
   });
 
   it('is not fooled by a reading for a limit window that has already ended', () => {
@@ -196,14 +239,14 @@ describe('UsageStore', () => {
     now += 60_000;
     // An idle session re-sends what it knew an hour ago.
     store.record('idle', payload({ fiveHour: { usedPercentage: 95, resetsAt: now - 3_600_000 } }), noStory);
-    expect(limitsOf(store.summary())).toEqual({ fiveHour: live, sevenDay: null, readAt });
+    expect(accountsOf(store.summary())[0]).toMatchObject({ fiveHour: live, sevenDay: null, readAt });
   });
 
   it('prefers the reading of the later window over an earlier one', () => {
     const later = { usedPercentage: 5, resetsAt: now + 5 * 3_600_000 };
     store.record('a', payload({ fiveHour: later }), noStory);
     store.record('b', payload({ fiveHour: { usedPercentage: 90, resetsAt: now + 1 * 3_600_000 } }), noStory);
-    expect(limitsOf(store.summary()).fiveHour).toEqual(later);
+    expect(accountsOf(store.summary())[0]!.fiveHour).toEqual(later);
   });
 
   it('takes a new window once the stored one has ended', () => {
@@ -211,7 +254,7 @@ describe('UsageStore', () => {
     now += 2000;
     const fresh = { usedPercentage: 3, resetsAt: now + 5 * 3_600_000 };
     store.record('a', payload({ fiveHour: fresh }), noStory);
-    expect(limitsOf(store.summary()).fiveHour).toEqual(fresh);
+    expect(accountsOf(store.summary())[0]!.fiveHour).toEqual(fresh);
   });
 
   it('cannot be made to alter every object in the process through a model or story name', () => {
@@ -248,14 +291,144 @@ describe('UsageStore', () => {
     expect(changes).toBe(2);
   });
 
+  describe('per Claude account', () => {
+    const work = { key: 'a:0123456789abcdef', label: 'Work' };
+    const home = { key: 'a:fedcba9876543210', label: 'h…@example.com' };
+
+    it('never mixes the limits of two accounts, whatever their reset times', () => {
+      const w5 = { usedPercentage: 80, resetsAt: now + 1 * 3_600_000 };
+      const h5 = { usedPercentage: 10, resetsAt: now + 4 * 3_600_000 };
+      store.record('win', payload({ fiveHour: w5 }), { ...noStory, account: work });
+      store.record('lin', payload({ fiveHour: h5 }), { ...noStory, account: home, wsl: true });
+      const u = store.summary();
+      expect(accountsOf(u).map((a) => [a.key, a.fiveHour])).toEqual(
+        expect.arrayContaining([
+          [work.key, w5],
+          [home.key, h5],
+        ]),
+      );
+      expect(u.providers[0]!.sessionAccounts).toEqual({ win: work.key, lin: home.key });
+    });
+
+    it('reads limits from a WSL session alone, and keeps them across a restart', () => {
+      const r5 = { usedPercentage: 42, resetsAt: now + 2 * 3_600_000 };
+      store.record('lin', payload({ costUsd: 1, fiveHour: r5 }), { ...noStory, wsl: true, account: home });
+      store.flush();
+      const again = make().summary();
+      expect(accountsOf(again)).toEqual([{ key: home.key, label: home.label, fiveHour: r5, sevenDay: null, readAt: now }]);
+      expect(again.providers[0]!.today.wsl!.costUsd).toBeCloseTo(1);
+    });
+
+    it('keeps no limits for a session that cannot say its account, nor for a key of the wrong shape', () => {
+      store.record('s1', payload({ costUsd: 1, fiveHour: { usedPercentage: 5, resetsAt: now + 3_600_000 } }), anonymous);
+      store.record('s2', payload({ fiveHour: { usedPercentage: 9, resetsAt: now + 3_600_000 } }), { ...noStory, account: { key: '__proto__', label: 'x' } });
+      expect(accountsOf(store.summary())).toEqual([]);
+      expect(store.summary().providers[0]!.sessionAccounts).toEqual({});
+      // What it spent is counted all the same.
+      expect(store.summary().providers[0]!.today.costUsd).toBeCloseTo(1);
+    });
+
+    it('keeps what a session spent when it goes on in a new process', () => {
+      store.record('s', payload({ costUsd: 2 }), noStory);
+      store.forgetSession('s', { keepSpent: true });
+      expect(store.spent('s')).toBeCloseTo(2);
+      store.record('s', payload({ costUsd: 0.5 }), noStory);
+      expect(store.spent('s')).toBeCloseTo(2.5);
+      store.forgetSession('s');
+      expect(store.spent('s')).toBeNull();
+    });
+
+    it('drops limits saved before accounts were kept: whose they were is not known', () => {
+      writeFileSync(file, JSON.stringify({ version: 2, days: {}, limits: { fiveHour: { usedPercentage: 50, resetsAt: now + 3_600_000 }, sevenDay: null, readAt: now } }));
+      expect(accountsOf(make().summary())).toEqual([]);
+    });
+
+    it('forgets a session with its account', () => {
+      store.record('s1', payload({ fiveHour: { usedPercentage: 5, resetsAt: now + 3_600_000 } }), { ...noStory, account: work });
+      store.forgetSession('s1');
+      expect(store.summary().providers[0]!.sessionAccounts).toEqual({});
+      expect(accountsOf(store.summary())).toHaveLength(1);
+    });
+  });
+
+  describe('what a session spent', () => {
+    it('counts from where a continued conversation was, not its earlier runs', () => {
+      store.record('s', payload({ costUsd: 5 }), { ...noStory, resumed: true });
+      expect(store.spent('s')).toBe(0);
+      store.record('s', payload({ costUsd: 5.4 }), { ...noStory, resumed: true });
+      expect(store.spent('s')).toBeCloseTo(0.4);
+    });
+
+    it('counts a later run in the same shell from its own first report', () => {
+      // `claude; exec bash`, then `claude -r B` in the shell kept open: B restores its totals.
+      store.record('s', payload({ costUsd: 1 }), { ...noStory, run: 'r1' });
+      store.record('s', payload({ costUsd: 1.2 }), { ...noStory, run: 'r1' });
+      store.record('s', payload({ costUsd: 7 }), { ...noStory, run: 'r2' });
+      expect(store.spent('s')).toBeCloseTo(1.2);
+      store.record('s', payload({ costUsd: 7.5 }), { ...noStory, run: 'r2' });
+      expect(store.spent('s')).toBeCloseTo(1.7);
+      expect(store.summary().providers[0]!.today.costUsd).toBeCloseTo(1.7);
+    });
+
+    it('counts all of a later run that began a new conversation, what it spent before its first report included', () => {
+      store.record('s', payload({ costUsd: 1 }), { ...noStory, run: 'r1' });
+      store.noteRunStart('s', 'r2', true);
+      store.record('s', payload({ costUsd: 0.3 }), { ...noStory, run: 'r2' });
+      expect(store.spent('s')).toBeCloseTo(1.3);
+      // A run that continued a conversation still counts from its first report.
+      store.noteRunStart('s', 'r3', false);
+      store.record('s', payload({ costUsd: 9 }), { ...noStory, run: 'r3' });
+      expect(store.spent('s')).toBeCloseTo(1.3);
+    });
+
+    it('counts a fresh run from zero only once, even when a late report of the earlier run comes between', () => {
+      store.record('s', payload({ costUsd: 1 }), { ...noStory, run: 'r1' });
+      store.noteRunStart('s', 'r2', true);
+      store.record('s', payload({ costUsd: 0.3 }), { ...noStory, run: 'r2' });
+      expect(store.spent('s')).toBeCloseTo(1.3);
+      // r1's last figures, sent before it ended, arrive late.
+      store.record('s', payload({ costUsd: 1 }), { ...noStory, run: 'r1' });
+      // r2's step across the late report (0.3 to 0.4) is lost on purpose: better than counting
+      // its whole total a second time. The server drops such a late report before it gets here.
+      store.record('s', payload({ costUsd: 0.4 }), { ...noStory, run: 'r2' });
+      expect(store.spent('s')).toBeCloseTo(1.3);
+    });
+
+    it('does not mark a run fresh once it has reported, its hook arriving after its first report', () => {
+      store.record('s', payload({ costUsd: 1 }), { ...noStory, run: 'r1' });
+      store.record('s', payload({ costUsd: 0.3 }), { ...noStory, run: 'r2' });
+      store.noteRunStart('s', 'r2', true);
+      store.record('s', payload({ costUsd: 0.4 }), { ...noStory, run: 'r2' });
+      store.record('s', payload({ costUsd: 1 }), { ...noStory, run: 'r1' });
+      store.record('s', payload({ costUsd: 0.5 }), { ...noStory, run: 'r2' });
+      expect(store.spent('s')).toBeCloseTo(1.1);
+    });
+
+    it('is the running total for a new session, and nothing before its first report', () => {
+      expect(store.spent('n')).toBeNull();
+      store.record('n', payload({ costUsd: 1.5 }), noStory);
+      expect(store.spent('n')).toBeCloseTo(1.5);
+    });
+  });
+
+  it('stops guarding a stretch counted live once no transcript that old is read', () => {
+    store.record('s', payload({ costUsd: 1 }), { ...noStory, conversationId: 'c1' });
+    store.flush();
+    now += 32 * 86_400_000;
+    store.record('t', payload({ costUsd: 1 }), noStory);
+    store.flush();
+    expect(JSON.parse(readFileSync(file, 'utf8')).live).toEqual({});
+  });
+
+
   describe('on disk', () => {
     it('remembers amounts and limits across a restart', () => {
-      store.record('s1', payload({ costUsd: 2, fiveHour: { usedPercentage: 58, resetsAt: now + 3_600_000 } }), { storyId: 'a', storyName: 'Payroll' });
+      store.record('s1', payload({ costUsd: 2, fiveHour: { usedPercentage: 58, resetsAt: now + 3_600_000 } }), { ...noStory, storyId: 'a', storyName: 'Payroll' });
       store.flush();
       const again = make();
       expect(again.summary().providers[0]!.today.costUsd).toBeCloseTo(2);
       expect(again.summary().providers[0]!.today.byStory[0]!.label).toBe('Payroll');
-      expect(limitsOf(again.summary()).fiveHour).toEqual({ usedPercentage: 58, resetsAt: now + 3_600_000 });
+      expect(accountsOf(again.summary())[0]!.fiveHour).toEqual({ usedPercentage: 58, resetsAt: now + 3_600_000 });
     });
 
     it('starts from nothing and keeps a corrupt file aside', () => {
@@ -454,7 +627,7 @@ describe('UsageStore with several providers', () => {
       JSON.stringify({
         version: 2,
         days: { '2026-11-17': { models: { 'claude-opus': { label: 'Opus', costUsd: 4, tokensIn: 30, tokensOut: 3 } }, stories: { a: { label: 'Payroll', costUsd: 4, tokensIn: 30, tokensOut: 3 } } } },
-        limits: { fiveHour: { usedPercentage: 58, resetsAt: r5 }, sevenDay: null, readAt: now },
+        accounts: { 'a:1111111111111111': { label: 'Me', fiveHour: { usedPercentage: 58, resetsAt: r5 }, sevenDay: null, readAt: now } },
         files: {},
         names: {},
       }),
@@ -466,7 +639,7 @@ describe('UsageStore with several providers', () => {
     expect(claude.today.costUsd).toBeCloseTo(4);
     expect(claude.today.byModel.map((l) => l.label)).toEqual(['Opus']);
     expect(claude.today.byStory.map((l) => l.label)).toEqual(['Payroll']);
-    expect(limitsOf(u)).toEqual({ fiveHour: { usedPercentage: 58, resetsAt: r5 }, sevenDay: null, readAt: now });
+    expect(accountsOf(u)).toEqual([{ key: 'a:1111111111111111', label: 'Me', fiveHour: { usedPercentage: 58, resetsAt: r5 }, sevenDay: null, readAt: now }]);
     expect(u.providers.find((p) => p.id === 'codex')!.seen).toBe(false);
     store.flush();
     const saved = JSON.parse(readFileSync(file, 'utf8'));
@@ -511,4 +684,5 @@ describe('ActivityMeter', () => {
     m.forget('a');
     expect(m.rates()).toEqual({});
   });
+
 });

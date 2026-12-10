@@ -1,7 +1,10 @@
 import { useState } from 'react';
-import type { CombinedPeriod, ProviderUsage, UsageLine, UsageSummary } from '../../shared/types.js';
-import { PENDING_PROVIDER, formatCost, formatTokens, limitDisplay, zoneOf, type LimitDisplay } from '../gauges.js';
+import type { AccountLimits, CombinedPeriod, ProviderUsage, UsageLine, UsagePeriod, UsageSummary } from '../../shared/types.js';
+import { fableShare, isFable, shareLabel } from '../fable.js';
+import { PENDING_PROVIDER, accountFor, formatCost, formatTokens, formatUsd, limitDisplay, zoneOf, type LimitDisplay } from '../gauges.js';
+import { modelLabel } from '../session-text.js';
 import { useStore } from '../store.js';
+import { breakdownFor, hasBothPlaces, type Where } from '../usage-where.js';
 import { useNow } from './Cluster.js';
 import { Dial } from './Dial.js';
 import { FlowCards } from './FlowCards.js';
@@ -14,11 +17,17 @@ const PERIODS: Array<{ key: PeriodKey; label: string }> = [
   { key: 'month', label: '30 days' },
 ];
 const ALL = 'all';
+/** Where a tool ran. WSL exists on Windows only, so the machine itself is Windows there. */
+const PLACES: Array<{ key: Where; label: string }> = [
+  { key: 'all', label: 'All' },
+  { key: 'host', label: 'Windows' },
+  { key: 'wsl', label: 'WSL' },
+];
 
 function limitNote(d: LimitDisplay, provider: string): string {
   if (d.state === 'no-data') return `No reading yet. It arrives when a ${provider} session started here answers a prompt.`;
   if (d.state === 'expired') return `This limit has reset since the last reading (${d.age}). Waiting for a new one.`;
-  return `Resets in ${d.resetsIn}. Read ${d.age}.`;
+  return `Resets at ${d.resetsAt}, in ${d.resetsIn}. Read ${d.age}.`;
 }
 
 function LimitDial({ label, d, hero, provider }: { label: string; d: LimitDisplay; hero: boolean; provider: string }): React.JSX.Element {
@@ -74,17 +83,123 @@ function Periods({ period, onPick, total }: { period: PeriodKey; onPick: (p: Per
 const periodLabel = (p: PeriodKey): string => PERIODS.find((x) => x.key === p)?.label ?? '';
 const tokensText = (tin: number, tout: number): string => `${formatTokens(tin)} in, ${formatTokens(tout)} out`;
 
+function ShareMeter({ label, share }: { label: string; share: number }): React.JSX.Element {
+  const text = shareLabel(share);
+  return (
+    <div className="fable-meter">
+      <span className="fable-meter-label">{label}</span>
+      {/* The bar is decoration; the percentage beside it is the reading. */}
+      <span className="fable-meter-track" aria-hidden="true">
+        <span className="fable-meter-fill" style={{ width: `${Math.max(share > 0 ? 2 : 0, Math.round(share * 100))}%` }} />
+      </span>
+      <span className="fable-meter-value">{text}</span>
+    </div>
+  );
+}
+
+/**
+ * Fable on its own: its weekly limit when Claude Code reports one, and its part of the period's
+ * spending. Fable has a weekly allowance of its own on Claude plans, so a week heavy on Fable
+ * can run out of it while the all-models limit still looks comfortable. Only here, never in the
+ * top bar, which keeps to the two limits every session is held to.
+ */
+function FablePanel({ period, periodLabel: label, any, limit: reading, provider }: { period: UsagePeriod; periodLabel: string; any: boolean; limit: LimitDisplay | null; provider: string }): React.JSX.Element | null {
+  // A limit is shown, and spoken of, only while the tool reports one: without a reading in
+  // force there is no Fable limit to show, not an empty dial.
+  const limit = reading?.state === 'ok' ? reading : null;
+  // Nothing to say: no Fable use in the last 30 days and no limit. Say nothing.
+  if (!any && !limit) return null;
+  const share = fableShare(period);
+  return (
+    <section className="fable" aria-labelledby="fable-title">
+      <header className="section-head">
+        <h2 id="fable-title" className="section-name">
+          Fable
+        </h2>
+        <span className="hint">{limit ? `a weekly limit of its own · ${label.toLowerCase()}` : label.toLowerCase()}</span>
+      </header>
+      <div className={limit ? 'fable-body with-limit' : 'fable-body'}>
+        {limit && (
+          <figure className="fable-limit">
+            <Dial size={150} pct={limit.pct} zone={zoneOf(limit.pct)} label="Fable weekly" valueText={`${limit.pct}%`} />
+            <figcaption>{limitNote(limit, provider)}</figcaption>
+          </figure>
+        )}
+        {share ? (
+          <div className="fable-spend">
+            <div className="fable-figure">
+              <span className="flow-value">{formatUsd(share.costUsd)}</span>
+              <span className="fable-figure-note">
+                estimated, of {formatCost(period.costUsd)} · {formatTokens(share.tokensIn)} in, {formatTokens(share.tokensOut)} out
+              </span>
+            </div>
+            <ShareMeter label="Cost" share={share.costShare} />
+            <ShareMeter label="Tokens" share={share.tokenShare} />
+            <ul className="fable-models" aria-label="Fable models used">
+              {share.models.map((m) => (
+                <li key={m.key}>
+                  {modelLabel(m.label) ?? m.label} <span className="fable-model-cost">{formatCost(m.costUsd)}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : (
+          <p className="fable-none">No Fable use in this period.</p>
+        )}
+      </div>
+    </section>
+  );
+}
+
+/**
+ * One account's limits, named as the tool names them. With several accounts each has its row,
+ * under its name: their readings are never put together.
+ */
+function AccountDials({ p, account, now, named }: { p: ProviderUsage; account: AccountLimits | null; now: number; named: boolean }): React.JSX.Element {
+  const held = account ? account.limits : account === null && p.accounts.length === 0 ? p.limits : [];
+  const readAt = account ? account.readAt : p.accounts.length === 0 ? p.limitsReadAt : null;
+  return (
+    <div className="usage-account">
+      {named && account && <h2 className="section-name usage-account-name">{account.label}</h2>}
+      <div className="usage-account-dials">
+        {p.limits
+          .filter((l) => !l.optional)
+          .map((l) => (
+            <LimitDial key={l.key} label={l.label} d={limitDisplay(held.find((h) => h.key === l.key)?.reading ?? null, readAt, now)} hero={l.hero} provider={p.label} />
+          ))}
+      </div>
+    </div>
+  );
+}
+
 /** One provider: its own limits as dials, and what it reported, by model and by area. */
 function ProviderPanel({ p, loaded }: { p: ProviderUsage; loaded: boolean }): React.JSX.Element {
   const now = useNow();
+  const { lastSessionId } = useStore();
   const [period, setPeriod] = useState<PeriodKey>('today');
   const shown = p[period];
+  // The account of the session looked at last comes first; the others follow it. Its Fable limit
+  // is the one the Fable panel shows.
+  const first = accountFor(p, lastSessionId) ?? p.accounts[0] ?? null;
+  const accounts = first ? [first, ...p.accounts.filter((a) => a.key !== first.key)] : [null];
+  // Named whenever another account is in use, even one with no reading yet.
+  const fableReading = first?.limits.find((l) => l.key === 'fable')?.reading ?? null;
+  const named = accounts.length > 1 || Object.values(p.sessionAccounts).some((k) => k !== first?.key);
+  // Offered only when both the machine itself and WSL have something in the last 30 days; with
+  // one alone there is nothing to choose between, and the tables show everything.
+  const [chosen, setWhere] = useState<Where>('all');
+  const places = hasBothPlaces(p.month);
+  const where: Where = places ? chosen : 'all';
+  const inPlace = breakdownFor(shown, where);
+  const placeLabel = PLACES.find((x) => x.key === where)?.label ?? '';
   return (
     <>
       <section className="usage-dials" aria-label={`${p.label} limits`}>
-        {p.limits.map((l) => (
-          <LimitDial key={l.key} label={l.label} d={limitDisplay(l.reading, p.limitsReadAt, now)} hero={l.hero} provider={p.label} />
-        ))}
+        <div className="usage-accounts">
+          {accounts.map((a) => (
+            <AccountDials key={a?.key ?? 'none'} p={p} account={a} now={now} named={named} />
+          ))}
+        </div>
         <figure className="usage-dial trip">
           <div className="trip-panel">
             <span className="trip-caption">{p.reportsCost ? 'Today, estimated' : 'Today, tokens'}</span>
@@ -120,12 +235,41 @@ function ProviderPanel({ p, loaded }: { p: ProviderUsage; loaded: boolean }): Re
             )
           }
         />
-        {shown.byModel.length === 0 ? (
-          <p className="empty">Nothing recorded for {p.label} in this period. On the first start, reading what it saved on this machine takes a moment.</p>
+        {loaded && (
+          <FablePanel
+            period={shown}
+            periodLabel={periodLabel(period)}
+            any={p.month.byModel.some(isFable)}
+            limit={fableReading ? limitDisplay(fableReading, first?.readAt ?? null, now) : null}
+            provider={p.label}
+          />
+        )}
+
+        {places && (
+          <div className="usage-places">
+            <span className="usage-places-label" id="usage-places-label">
+              {p.label} running in
+            </span>
+            <div className="segmented with-amounts" role="group" aria-labelledby="usage-places-label">
+              {PLACES.map((x) => (
+                <button key={x.key} type="button" className={x.key === where ? 'active' : undefined} aria-pressed={x.key === where} onClick={() => setWhere(x.key)}>
+                  {x.label} <span className="segmented-amount">{formatCost(breakdownFor(shown, x.key).costUsd)}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {inPlace.byModel.length === 0 ? (
+          <p className="empty">
+            {where === 'all'
+              ? `Nothing recorded for ${p.label} in this period. On the first start, reading what it saved on this machine takes a moment.`
+              : `Nothing recorded for ${placeLabel} in this period.`}
+          </p>
         ) : (
           <div className="usage-tables">
-            <Table caption="By model (usage goes to the model in use when it was reported)" head="Model" lines={shown.byModel} tokens cost={p.reportsCost} />
-            <Table caption="By area" head="Area" lines={shown.byStory} tokens={!p.reportsCost} cost={p.reportsCost} />
+            <Table caption="By model (usage goes to the model in use when it was reported)" head="Model" lines={inPlace.byModel} tokens cost={p.reportsCost} />
+            <Table caption="By area" head="Area" lines={inPlace.byStory} tokens={!p.reportsCost} cost={p.reportsCost} />
           </div>
         )}
       </section>

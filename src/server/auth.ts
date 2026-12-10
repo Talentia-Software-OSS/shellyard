@@ -35,6 +35,20 @@ export function healthProof(token: string, challenge: string): string {
   return createHmac('sha256', token).update(`shellyard-health:${challenge}`).digest('hex');
 }
 
+/** What a hook-ping asks about: 16 random bytes as hex, one per launch of a Claude session in WSL. */
+export function isHookPing(v: unknown): v is string {
+  return typeof v === 'string' && /^[0-9a-f]{32}$/.test(v);
+}
+
+/**
+ * The answer to a hook-ping: proof that the server listening holds the hook token, without
+ * sending it. The shim of a Claude session in WSL is handed the answer to expect, and lets its
+ * hooks talk to the port from Linux only when it hears it (see wslHookScript).
+ */
+export function hookPingProof(hookToken: string, ping: string): string {
+  return createHmac('sha256', hookToken).update(`shellyard-hook-ping:${ping}`).digest('hex');
+}
+
 // The page is never served on a fixed address. An origin that is the same at every start
 // (http://127.0.0.1:7717) can be prepared in advance: whoever holds the port while ShellYard is
 // down (another user of the machine can) may leave a service worker there, and at the next

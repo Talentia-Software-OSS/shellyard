@@ -1,7 +1,7 @@
 export type SessionKind = 'claude' | 'shell';
 export type Status = 'idle' | 'working' | 'attention' | 'running' | 'exited';
 export type Reason = 'blocked' | 'finished' | 'maybe-waiting' | null;
-export type HookName = 'UserPromptSubmit' | 'PreToolUse' | 'PostToolUse' | 'Notification' | 'Stop' | 'PermissionRequest';
+export type HookName = 'UserPromptSubmit' | 'PreToolUse' | 'PostToolUse' | 'Notification' | 'Stop' | 'PermissionRequest' | 'SessionStart' | 'SessionEnd';
 
 export const HOOK_NAMES: readonly HookName[] = [
   'UserPromptSubmit',
@@ -10,6 +10,8 @@ export const HOOK_NAMES: readonly HookName[] = [
   'Notification',
   'Stop',
   'PermissionRequest',
+  'SessionStart',
+  'SessionEnd',
 ];
 
 /**
@@ -152,6 +154,11 @@ export interface SessionInfo {
   liveCwd: string | null;
   /** While the session is blocked: what it asks, as far as Claude Code said. */
   pending: PendingRequest | null;
+  /**
+   * Set when Claude Code ended (SessionEnd) in a process that runs on, such as `claude; exec bash`:
+   * its conversation is free to resume elsewhere. Absent while Claude Code runs.
+   */
+  claudeEnded?: true;
 }
 
 export interface SessionGit {
@@ -168,6 +175,13 @@ export interface Conversation {
   cwd: string;
   title: string;
   updatedAt: number;
+  /** The WSL distribution the conversation was held in (its folder is then a Linux one). */
+  wsl?: string;
+  /**
+   * For a conversation in WSL, the folder of the Claude Code configuration holding it, in Linux
+   * (e.g. /home/u/.claude-work): one other than ~/.claude was a CLAUDE_CONFIG_DIR of the user's.
+   */
+  wslConfigDir?: string;
 }
 
 /** A session that ended or was closed, and can be opened again in its area. */
@@ -218,6 +232,8 @@ export interface CreateSessionRequest {
   storyId?: string | null;
   /** The id of a saved Claude Code conversation to continue. */
   resume?: string;
+  /** The WSL distribution the page listed that conversation in, if any: the one place to look. */
+  resumeWsl?: string;
   /** Overrides the profile's background; null asks for the theme's. */
   background?: TerminalBackground | null;
   /** Overrides the profile's font; null asks for the default. */
@@ -229,6 +245,40 @@ export interface Meta {
   models: string[];
   /** Ids of the profiles kept in the config file: the user's own, and changed built-ins. */
   saved: string[];
+}
+
+/** An image embedded in a launchers file, so that a launcher keeps its picture on another machine. */
+export interface EmbeddedImage {
+  type: string;
+  /** The bytes of the image, in base64. */
+  data: string;
+}
+
+/** The file the launchers are exported to and imported from. */
+export interface LaunchersDocument {
+  app: 'shellyard';
+  kind: 'launchers';
+  version: 1;
+  /** When it was made, as an ISO date. */
+  exportedAt: string;
+  /** The saved launchers: the user's own, and changed built-ins. */
+  launchers: Profile[];
+  /** Their ids in the order they were shown. */
+  order: string[];
+  /** The background images the launchers use, by the name they refer to them with. */
+  images: Record<string, EmbeddedImage>;
+}
+
+/** 'merge' keeps a launcher that already exists; 'replace' puts the imported one in its place. */
+export type LaunchersImportMode = 'merge' | 'replace';
+
+export interface LaunchersImportResult {
+  added: number;
+  replaced: number;
+  /** Launchers that already existed and were kept as they were. */
+  skipped: number;
+  /** Entries of the file that were not launchers ShellYard can use. */
+  invalid: number;
 }
 
 export interface FolderListing {
@@ -253,6 +303,8 @@ export interface UsageLimit {
   short: string;
   /** Shown largest: the limit the user runs into first. */
   hero: boolean;
+  /** Shown only where the provider's own limits are looked into, and only while it has a reading. */
+  optional?: boolean;
   reading: LimitReading | null;
 }
 
@@ -272,6 +324,26 @@ export interface UsagePeriod {
   tokensOut: number;
   byModel: UsageLine[];
   byStory: UsageLine[];
+  /**
+   * The part of the above that Claude Code running inside WSL accounts for; absent when there
+   * is none in the period. The rest is Claude Code on the machine itself.
+   */
+  wsl?: { costUsd: number | null; byModel: UsageLine[]; byStory: UsageLine[] };
+}
+
+/** The limits of one account of a provider, as its sessions last reported them. */
+export interface AccountLimits {
+  /** Opaque and stable: the same account read from another config folder has the same key. */
+  key: string;
+  /** The organisation, or the email address shortened; never more than the page needs. */
+  label: string;
+  /**
+   * The provider's limits, in its order. An optional limit (Claude's Fable weekly one) is
+   * listed only while there is a reading of it: Claude Code's status line does not send it
+   * today (its /usage screen and SDK usage reply do), so it is ready for when it does.
+   */
+  limits: UsageLimit[];
+  readAt: number | null;
 }
 
 /** What one provider (one AI tool) reported on this machine. */
@@ -285,9 +357,22 @@ export interface ProviderUsage {
   about: string;
   /** Whether it was used on this machine in the last 30 days, or has reported a limit. */
   seen: boolean;
+  /**
+   * Its limits as of the account read last (the only one for a provider without accounts); the
+   * ones it declares, with no reading when none was taken. Optional limits are left out
+   * while they have no reading.
+   */
   limits: UsageLimit[];
-  /** When its limits were last read. */
+  /** When those limits were last read. */
   limitsReadAt: number | null;
+  /**
+   * For a provider whose limits belong to accounts (Claude plans): the limits of each account,
+   * most recently read first. Accounts are never mixed: each session's readings go to the
+   * account it is logged in to. Empty for a provider without accounts.
+   */
+  accounts: AccountLimits[];
+  /** The account each running session of this provider reported with, by session id. */
+  sessionAccounts: Record<string, string>;
   /** Today, the last 7 days and the last 30 days, each including today. */
   today: UsagePeriod;
   week: UsagePeriod;
