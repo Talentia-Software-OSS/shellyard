@@ -55,3 +55,25 @@ export function placeOnScreen(bounds, areas, home) {
   const height = Math.min(bounds.height, home.height);
   return { x: Math.round(home.x + (home.width - width) / 2), y: Math.round(home.y + (home.height - height) / 2), width, height };
 }
+
+/**
+ * The items of the menu a right-click opens, from what Electron says about the place clicked
+ * (`params` of webContents' context-menu event): Copy and Paste as in any Windows program, Cut
+ * and Select all in a field. A terminal counts as a field: xterm puts its own text area under
+ * the mouse on a right-click, so Paste reaches the session as a typed paste would. Empty where
+ * nothing applies (a click on a picture, a label): no menu then.
+ */
+export function contextMenuItems(params) {
+  const flags = params?.editFlags ?? {};
+  const editable = params?.isEditable === true;
+  const selected = typeof params?.selectionText === 'string' && params.selectionText.length > 0;
+  if (!editable && !selected) return [];
+  const items = [];
+  if (editable) items.push({ role: 'cut', enabled: flags.canCut === true && selected });
+  items.push({ role: 'copy', enabled: flags.canCopy === true || selected });
+  // Always offered in a field: Chromium says it cannot paste when the clipboard holds only a
+  // picture, which a Claude session takes (see TerminalView).
+  if (editable) items.push({ role: 'paste' });
+  if (editable) items.push({ type: 'separator' }, { role: 'selectAll', enabled: flags.canSelectAll !== false });
+  return items;
+}

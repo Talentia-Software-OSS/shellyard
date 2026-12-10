@@ -46,6 +46,8 @@ function toStored(v: unknown): Stored | null {
     conversationId: str(o.conversationId),
     background: normalizeBackground(o.background),
     font: normalizeFont(o.font),
+    // Arguments ShellYard adds for Claude Code itself (a schedule's permission mode).
+    ...(Array.isArray(o.claudeArgs) && o.claudeArgs.length > 0 ? { claudeArgs: o.claudeArgs.filter((a): a is string => typeof a === 'string') } : {}),
   };
 }
 

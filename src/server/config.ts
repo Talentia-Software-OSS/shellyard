@@ -103,7 +103,8 @@ function isStringArray(v: unknown): v is string[] {
   return Array.isArray(v) && v.every((x) => typeof x === 'string');
 }
 
-function toProfile(v: unknown): Profile | null {
+/** A launcher as it may be stored, or null if the entry is not one. Also checks imported launchers. */
+export function toProfile(v: unknown): Profile | null {
   if (!isRecord(v)) return null;
   if (typeof v.id !== 'string' || typeof v.name !== 'string' || typeof v.command !== 'string') return null;
   const env: Record<string, string> = {};
