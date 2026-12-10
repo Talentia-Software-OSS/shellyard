@@ -5,9 +5,9 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ensureServer, pageAddress, restartServer, writeLauncherPage } from '@talentiaoss/shellyard/launcher';
-import { findNode } from './find-node.js';
+import { findNode, rememberedRealNode } from './find-node.js';
 import { adoptLoginPath } from './login-env.js';
-import { detachedSessionOf, isDetachedWindowUrl, placeOnScreen, raise } from './windows.js';
+import { contextMenuItems, detachedSessionOf, isDetachedWindowUrl, placeOnScreen, raise } from './windows.js';
 import { AUTO_CHECK_EVERY_MS, checkForUpdate, DEFAULT_UPDATE_REPO, isRepoName } from './updates.js';
 
 const isMac = process.platform === 'darwin';
@@ -268,6 +268,8 @@ async function offerRestart(started, node) {
 }
 
 let opening = null;
+/** The real node.exe behind the one on PATH, asked once (see rememberedRealNode). */
+const realNode = rememberedRealNode();
 
 /**
  * Opens the window, starting the server if needed. Asked again while that is under way (the
@@ -282,7 +284,9 @@ function openWindow() {
 }
 
 async function createWindow() {
-  const node = findNode();
+  // The real node.exe, not a version manager's shim: started through a shim, the server would
+  // get a console window of its own behind the app (see realNode).
+  const node = await realNode(findNode());
   if (!node) {
     dialog.showErrorBox('ShellYard', 'Node.js was not found on PATH. ShellYard runs its server on Node 22 or later: install it, then start the app again.');
     app.quit();
@@ -338,6 +342,14 @@ async function createWindow() {
       if (new URL(url).origin === origin) return;
       e.preventDefault();
       if (/^https?:\/\//.test(url)) void shell.openExternal(url);
+    });
+    // A right-click offers Copy and Paste, as in any Windows program and in a terminal there
+    // (Electron shows no menu of its own). Paste in a terminal reaches its session as Ctrl+V does.
+    contents.on('context-menu', (_e, params) => {
+      const items = contextMenuItems(params);
+      if (items.length === 0) return;
+      const owner = BrowserWindow.fromWebContents(contents);
+      Menu.buildFromTemplate(items).popup(owner ? { window: owner } : {});
     });
     contents.on('did-create-window', (child) => {
       lockDown(child.webContents);
@@ -409,6 +421,17 @@ if (!app.requestSingleInstanceLock()) {
     if (from !== pageOrigin) return;
     const own = BrowserWindow.getAllWindows().find((w) => w !== win && detachedSessionOf(w.webContents.getURL(), pageOrigin) === id);
     if (own) raise(own);
+  });
+  // A right-click on a terminal, on Windows: paste where the window has the focus, as Ctrl+V does.
+  // Any window of the app may ask (a session's own window too), only for itself.
+  ipcMain.on('shellyard:paste', (e) => {
+    let from = null;
+    try {
+      from = new URL(e.senderFrame?.url ?? '').origin;
+    } catch {
+      return;
+    }
+    if (from === pageOrigin) e.sender.paste();
   });
   app.on('before-quit', () => {
     quitting = true;

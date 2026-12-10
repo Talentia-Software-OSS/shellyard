@@ -29,6 +29,10 @@ const context = (over: Partial<LaunchContext> = {}): LaunchContext => ({
   hookScriptPath: 'C:\\pkg\\dist\\hook\\hook.js',
   statusScriptPath: 'C:\\pkg\\dist\\hook\\statusline.js',
   reportScriptPath: 'C:\\pkg\\dist\\hook\\report.js',
+  command: 'codex',
+  ownArgs: [],
+  env: {},
+  resumeIfPresent: false,
   args: [],
   model: null,
   resumeId: null,
@@ -122,6 +126,8 @@ describe('a Codex session', () => {
 
   it('learns its conversation and is finished when a turn ends', () => {
     const s = codex();
+    mgr.input(s.id, 'fix it\r');
+    clock.advance(1_000);
     ptys.last().emit('thinking…');
     expect(mgr.get(s.id)!.status).toBe('working');
     expect(mgr.report(s.id, turnComplete(THREAD, work))).toBe(true);
@@ -131,6 +137,14 @@ describe('a Codex session', () => {
     ptys.last().emit('final answer');
     expect(mgr.get(s.id)!.status).toBe('attention');
     mgr.input(s.id, 'n');
+    expect(mgr.get(s.id)!.status).toBe('idle');
+  });
+
+  it('a banner at launch calls for nobody', () => {
+    const s = codex();
+    ptys.last().emit('OpenAI Codex banner');
+    clock.advance(600_000);
+    mgr.tick();
     expect(mgr.get(s.id)!.status).toBe('idle');
   });
 

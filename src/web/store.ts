@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import type { AreaRule, ChangeSummary, ClosedSession, ErrorReport, Meta, Schedule, SessionInfo, SoundFile, SoundLibrary, Story, UsageSummary } from '../shared/types.js';
 import { api, configureApi } from './api.js';
-import { loadEffects, loadSound, saveEffects, saveSound, type EffectsLevel } from './effects.js';
+import { loadBarLimits, loadPasteWarning, savePasteWarning, loadEffects, loadSound, saveBarLimits, saveEffects, saveSound, type BarLimits, type EffectsLevel } from './effects.js';
 import { connect, type ConnectionState, type Socket } from './socket.js';
 import { emptyHistory, recordActivity, type SparkHistory } from './sparkline.js';
 import { pruneSelection, toggleSelected } from './selection.js';
@@ -64,6 +64,12 @@ interface State {
   /** How much the interface moves; a choice of this browser. */
   effects: EffectsLevel;
   sound: boolean;
+  /** Which plan limits the top bar shows; a choice of this browser. */
+  barLimits: BarLimits;
+  /** Whether a right-click asks before pasting several lines into a shell; a choice of this browser. */
+  pasteWarning: boolean;
+  /** The session last opened on its own, whose account the limits follow on other views. */
+  lastSessionId: string | null;
   /** What the user chose, and the theme that choice comes to right now. */
   themeChoice: ThemeChoice;
   theme: Theme;
@@ -92,6 +98,9 @@ let state: State = {
   soundLibrary: { sounds: [], settings: { blocked: null, finished: null, maybeWaiting: null } },
   effects: 'reduced',
   sound: true,
+  barLimits: 'both',
+  pasteWarning: true,
+  lastSessionId: null,
   themeChoice: 'system',
   theme: 'dark',
 };
@@ -165,6 +174,16 @@ export function setEffects(effects: EffectsLevel): void {
   set({ effects });
 }
 
+export function setBarLimits(barLimits: BarLimits): void {
+  saveBarLimits(barLimits);
+  set({ barLimits });
+}
+
+export function setPasteWarning(pasteWarning: boolean): void {
+  savePasteWarning(pasteWarning);
+  set({ pasteWarning });
+}
+
 export function setSound(sound: boolean): void {
   saveSound(sound);
   set({ sound });
@@ -180,7 +199,7 @@ export function applyLocally(patch: { sessions?: SessionInfo[]; stories?: Story[
 }
 
 export function setView(view: View): void {
-  set({ view });
+  set(view.kind === 'single' ? { view, lastSessionId: view.id } : { view });
 }
 
 /** Picks a session on the board, or puts it back. */
@@ -308,7 +327,7 @@ export function startStore(): void {
   if (socket) return;
   const effects = loadEffects();
   applyEffects(effects);
-  set({ effects, sound: loadSound(), focus: loadFocus(Date.now()) });
+  set({ effects, sound: loadSound(), barLimits: loadBarLimits(), pasteWarning: loadPasteWarning(), focus: loadFocus(Date.now()) });
   applyTheme(loadThemeChoice());
   watchSystemTheme(() => {
     if (state.themeChoice === 'system') applyTheme('system');

@@ -172,14 +172,31 @@ describe('Codex usage on this machine', () => {
     store.record(
       's1',
       { provider: 'claude', modelId: null, modelName: null, costUsd: null, tokensIn: null, tokensOut: null, limits: { five_hour: { usedPercentage: 80, resetsAt: now + 1000 } } },
-      { storyId: null, storyName: null },
+      // Claude's limits belong to an account; Codex has a single one, which needs no name.
+      { storyId: null, storyName: null, account: { key: 'a:1111111111111111', label: 'Me' } },
     );
     write('2026-11-17', THREAD, text(tokens(10, 1, '2026-11-17T11:59:00.000Z', { primary: { used_percent: 7, window_minutes: 300, resets_in_seconds: 3600 } })));
     await drain();
     const [claude, codex] = store.summary().providers;
-    expect(claude!.limits.find((l) => l.key === 'five_hour')!.reading!.usedPercentage).toBe(80);
+    expect(claude!.accounts[0]!.limits.find((l) => l.key === 'five_hour')!.reading!.usedPercentage).toBe(80);
     expect(codex!.limits.find((l) => l.key === 'five_hour')!.reading).toEqual({ usedPercentage: 7, resetsAt: Date.parse('2026-11-17T12:59:00.000Z') });
     expect(codex!.limitsReadAt).toBe(Date.parse('2026-11-17T11:59:00.000Z'));
+  });
+
+  it('is a registered provider of the default store, and what it reports, limits included, is kept', async () => {
+    const plain = new UsageStore({ now: () => now, file: join(home.dir(), 'plain-usage.json') });
+    const own = new UsageScanner({ sources: [codexSessions(() => sessions)], usage: plain, now: () => now, storyOf: () => ({ storyId: null, storyName: null }) });
+    write('2026-11-17', THREAD, text(turn('gpt-5-codex'), tokens(1000, 100, '2026-11-17T11:59:00.000Z', {
+      primary: { used_percent: 7, window_minutes: 300, resets_in_seconds: 3600 },
+      secondary: { used_percent: 30, window_minutes: 10080, resets_in_seconds: 86400 },
+    })));
+    for (let i = 0; i < 100 && (await own.tick(1 << 20)); i++);
+    const codex = plain.summary().providers.find((p) => p.id === 'codex')!;
+    expect(codex.seen).toBe(true);
+    expect(codex.today).toMatchObject({ tokensIn: 1000, tokensOut: 100 });
+    expect(codex.limits.map((l) => [l.key, l.reading?.usedPercentage])).toEqual(expect.arrayContaining([['five_hour', 7], ['seven_day', 30]]));
+    // Every limit key the reader can produce is declared by the provider.
+    expect(CODEX_USAGE.limits.map((l) => l.key).sort()).toEqual(['five_hour', 'seven_day']);
   });
 
   it('does not take limits of a window that has already reset', async () => {

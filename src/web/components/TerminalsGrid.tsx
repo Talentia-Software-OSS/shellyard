@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { SessionInfo } from '../../shared/types.js';
+import { canMarkSeen } from '../../shared/agents.js';
 import { api } from '../api.js';
 import { reasonLabel } from '../attention.js';
 import { inStory } from '../selectors.js';
@@ -52,7 +53,7 @@ export function SessionBody({ session, autoFocus, onFocusChange, inOwnWindow }: 
       </div>
     );
   }
-  return <TerminalView sessionId={session.id} autoFocus={autoFocus} onFocusChange={onFocusChange} background={session.background} font={session.font} size={{ cols: session.cols, rows: session.rows }} />;
+  return <TerminalView sessionId={session.id} autoFocus={autoFocus} onFocusChange={onFocusChange} background={session.background} font={session.font} size={{ cols: session.cols, rows: session.rows }} kind={session.kind} />;
 }
 
 /**
@@ -181,7 +182,7 @@ export function SingleTerminal({ id, grid }: { id: string; grid?: GridFilters })
         <span className="hint">
           {reasonLabel(session)} <Elapsed since={session.statusSince} />
         </span>
-        {session.status === 'attention' && session.reason === 'finished' && (
+        {canMarkSeen(session) && (
           <button type="button" onClick={() => void api.ackSession(session.id).catch(() => undefined)}>
             Mark as seen
           </button>

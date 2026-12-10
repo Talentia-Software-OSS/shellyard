@@ -9,7 +9,8 @@ export interface StatusState {
 export type StatusEvent =
   | { type: 'hook'; name: HookName; idleReminder?: boolean }
   | { type: 'input' }
-  | { type: 'output' }
+  /** recentInput: the user typed lately, so what the program writes is likely its answer. */
+  | { type: 'output'; recentInput?: boolean }
   | { type: 'silence' }
   /** The program said that its turn is over (an adapter read it from a report). */
   | { type: 'turn-end' }
@@ -23,21 +24,24 @@ const FINISHED: StatusState = { status: 'attention', reason: 'finished' };
 
 /**
  * A tool followed from its output: it is working while it writes, possibly waiting for the
- * user once it has gone quiet, and idle once the user has seen that. Typing changes nothing by
- * itself; the output it brings back does. A tool that reports the end of its turns is finished
- * then, and stays so while it redraws its screen, until the user types or marks it as seen.
+ * user once it has gone quiet, and idle once the user has seen that (the button, or typing a
+ * reply). From idle it only starts working after the user typed: a banner at launch, a redraw or
+ * a late echo is output too, and must not call for the user five seconds later. A tool that
+ * reports the end of its turns is finished then, and stays so while it redraws its screen, until
+ * the user types or marks it as seen.
  */
 function fromOutput(s: StatusState, e: StatusEvent): StatusState {
   const finished = s.status === 'attention' && s.reason === 'finished';
   switch (e.type) {
     case 'output':
-      return s.status === 'working' || finished ? s : WORKING;
+      if (finished) return s;
+      if (s.status === 'idle') return e.recentInput ? WORKING : s;
+      return s.status === 'working' ? s : WORKING;
     case 'turn-end':
       return FINISHED;
-    case 'input':
-      return finished ? IDLE : s;
     case 'silence':
       return s.status === 'working' ? { status: 'attention', reason: 'maybe-waiting' } : s;
+    case 'input':
     case 'ack':
       return s.status === 'attention' ? IDLE : s;
     default:
@@ -79,6 +83,14 @@ export function reduce(kind: SessionKind, s: StatusState, e: StatusEvent): Statu
           // their say: it may never reach the user. The notification that the menu is open
           // (Notification, permission_prompt) is what blocks the session.
           return s;
+        case 'SessionStart':
+          // A Claude Code started in the shell where one ended: Claude again, waiting for a prompt.
+          // Anywhere else (a /clear, a compaction) nothing changes.
+          return s.status === 'running' ? { status: 'idle', reason: null } : s;
+        case 'SessionEnd':
+          // Claude Code exited and what remains (a shell after `claude; bash`) is no longer
+          // Claude: no prompt is typed into it, and it waits for nobody.
+          return { status: 'running', reason: null };
         case 'Notification':
           // An idle reminder only matters if we still believed Claude was working.
           if (e.idleReminder && s.status !== 'working') return s;
