@@ -355,12 +355,12 @@ describe('sessions and conversations', () => {
   });
 
   describe('what to bring back after a restart', () => {
-    it('describes every session still running, and none that ended', () => {
+    it('describes every session still running, and none that was removed', () => {
       const shell = mgr.create({ kind: 'shell', command: node, args: ['-i'], cwd: work, name: 'build', color: '#123456' });
       const claude = mgr.create({ profileId: 'builtin-claude', cwd: work, model: 'opus' });
       mgr.setModel(claude.id, 'Opus 4.1');
       const gone = mgr.create({ kind: 'shell', command: node, cwd: work });
-      ptys.last().exit(0);
+      mgr.remove(gone.id);
       mgr.create({ kind: 'shell', command: 'definitely-not-a-command', cwd: work });
       const entries = mgr.restorable();
       expect(entries).toEqual([
