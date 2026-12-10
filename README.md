@@ -460,7 +460,10 @@ The header shows how much of your Claude plan limits is used: the 5-hour limit a
 limit, as two small dials and a row of lights that fills up and turns red near the end. The
 Usage view shows the same on large dials, with the time left before each limit resets, and
 what the sessions started from ShellYard have cost: today, over 7 days and over 30 days, by model and
-by story.
+by story. Once more than one AI tool has been used on this machine, the view has a tab for each
+tool, with that tool's own limits and figures, and an **All** tab that adds up the tokens of every
+tool and the cost only of those that report one (it says which). A tool that reports no cost shows
+"not reported", never $0.00. Limits are never added up across tools.
 
 What these figures are, and are not:
 
@@ -575,7 +578,7 @@ Everything is in `~/.shellyard/`:
 | `rules.json` | The area rules: Bash commands an area's sessions run without asking |
 | `recipes.json` | The recipes of Start from ticket |
 | `flow.json` | Time blocked on you and answer times, per day, for two weeks |
-| `usage.json` | Usage history: cost and tokens per day, model and story (90 days), and how far each of Claude Code's conversation files has been read |
+| `usage.json` | Usage history (version 3): cost and tokens per day, per tool, model and story (90 days), the limits each tool last reported, and how far each of Claude Code's conversation files has been read. An older ShellYard does not read a version 3 file: it sets it aside as `usage.json.newer` and starts a new one |
 | `open.html` | The private page `shellyard` opens in your browser (readable by you only) |
 | `run/` | Per-session settings files, removed when a session ends |
 | `errors/` | One report per unexpected error, the newest fifty (see [When something goes wrong](#when-something-goes-wrong)) |
