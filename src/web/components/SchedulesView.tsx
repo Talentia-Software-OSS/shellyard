@@ -106,7 +106,7 @@ function ScheduleDialog({ schedule, onClose }: { schedule?: Schedule; onClose: (
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
             rows={6}
-            placeholder="What Claude Code is asked to do each time, exactly as you would type it"
+            placeholder="What the tool is asked to do each time, exactly as you would type it"
             spellCheck={false}
           />
         </div>
@@ -162,7 +162,7 @@ function ScheduleDialog({ schedule, onClose }: { schedule?: Schedule; onClose: (
         <label>
           <span>Launcher</span>
           <select value={profileId} onChange={(e) => setProfileId(e.target.value)}>
-            {!profile && <option value={profileId}>{profileId ? 'A launcher that no longer exists' : 'No Claude Code launcher found'}</option>}
+            {!profile && <option value={profileId}>{profileId ? 'A launcher that no longer exists' : 'No launcher of a tool that takes prompts'}</option>}
             {claudeProfiles.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name}
@@ -211,7 +211,7 @@ function ScheduleDialog({ schedule, onClose }: { schedule?: Schedule; onClose: (
           </select>
         </label>
         <p className="hint">
-          Nobody may be at the screen when it runs. When Claude Code asks for a permission, the session waits and shows under &quot;Needs
+          Nobody may be at the screen when it runs. When the tool asks for a permission, the session waits and shows under &quot;Needs
           attention&quot; until you answer.
         </p>
 
@@ -246,7 +246,7 @@ function nextText(s: Schedule, now: number): string {
   return wait <= 0 ? 'Due now' : `${whenLabel(s.nextRunAt)} (in ${durationLabel(wait)})`;
 }
 
-/** The prompts ShellYard gives to new Claude Code sessions at set times. */
+/** The prompts ShellYard gives to new sessions of a tool that takes prompts, at set times. */
 export function SchedulesView(): React.JSX.Element {
   const { schedules, sessions, stories, meta } = useStore();
   const [dialog, setDialog] = useState<{ schedule?: Schedule } | null>(null);
@@ -276,7 +276,7 @@ export function SchedulesView(): React.JSX.Element {
   return (
     <div className="schedules">
       <p>
-        A schedule starts a new Claude Code session at set times and gives it a prompt, as if you had typed it. The session appears on the
+        A schedule starts a new session of an AI tool at set times and gives it a prompt, as if you had typed it (Claude Code for now: the only tool that says when it is ready for one). The session appears on the
         board like any other. Schedules run only while ShellYard is running on this computer.
       </p>
       <div className="view-tools">

@@ -226,7 +226,7 @@ export function AnswerQueue({ storyFilter }: { storyFilter?: string | null }): R
                       {p.tool && p.tool !== 'AskUserQuestion' && <span className="ny-tool">{p.tool}</span>} {p.detail}
                     </code>
                   ) : (
-                    <p className="ny-message">{p?.message ?? 'Claude Code is waiting for a permission or an answer.'}</p>
+                    <p className="ny-message">{p?.message ?? 'The session is waiting for a permission or an answer.'}</p>
                   )}
                   {canAnswer && <p className="ny-ask">{askLine(selected)}</p>}
                   {rule && (

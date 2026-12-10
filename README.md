@@ -1,9 +1,9 @@
 # ShellYard
 
-Run several Claude Code sessions and shells at once, in one browser page, and see at a glance
-which of them is waiting for you.
+Run several AI coding tools (Claude Code, the Codex CLI, any other that runs in a terminal) and
+shells at once, in one browser page, and see at a glance which of them is waiting for you.
 
-ShellYard starts real terminal processes on your machine (PowerShell, bash, `claude`, anything else)
+ShellYard starts real terminal processes on your machine (PowerShell, bash, `claude`, `codex`, anything else)
 and shows them in a local web page. Each process is the same one you would get in a terminal
 window: your profile, your PATH, your permissions. The page is its screen and keyboard.
 
@@ -630,10 +630,26 @@ the last lines of `shellyard.log`; the access tokens and the page's address are 
 can be attached to an issue. The fifty newest are kept. Refusals you can act on (a branch git
 turns down, a session that cannot start) are not errors here: they are said where they happen.
 
-## Codex CLI and other AI tools
+## AI tools
 
 A launcher has a kind: *Claude Code*, *Codex CLI*, *AI tool (any other)* or *Shell or other
-program*. When `codex` is on the PATH, a **Codex CLI** launcher is offered with the others.
+program*. A launcher for Claude Code and for the Codex CLI is offered when `claude` or `codex` is on
+the PATH; any other tool is added as a launcher of kind *AI tool (any other)*. What each kind gets:
+
+| | Claude Code | Codex CLI | AI tool (any other) | Shell or other program |
+|---|---|---|---|---|
+| Status | Reported by the tool: working, finished, needs you | From its output, and finished at the end of each turn | From its output: working, possibly waiting | Always running |
+| Permission requests in the attention panel | Yes | No | No | No |
+| Prompts typed by ShellYard (tickets, recipes, schedules, send to several) | Yes | No | No | No |
+| Continues its conversation after a restart or a reopen | Yes | Yes | No | No |
+| Conversations view | Yes | No | No | No |
+| Model chosen at start | From the model list | Typed in | No | No |
+| Usage view | Cost, tokens and plan limits | Tokens and plan limits | No | No |
+
+Supporting another tool (Gemini CLI, Copilot CLI...) takes a kind with its traits, an adapter and,
+for usage, a usage source: see [Supporting an AI tool](docs/ai-tools.md).
+
+### Codex CLI
 
 - **Status.** A Codex session is working while it writes and possibly waiting once it goes quiet,
   like any AI tool. ShellYard also passes `-c notify=[...]` on the command line, so that Codex runs
@@ -650,10 +666,8 @@ program*. When `codex` is on the PATH, a **Codex CLI** launcher is offered with 
   **Conversations** list; permission requests in the attention panel. Its usage is in the Usage
   view (see Usage).
 
-An *AI tool (any other)* is followed from its output only. Supporting another tool takes traits
-for its kind (`src/shared/agents.ts`) and an adapter (`src/server/agents.ts`). A tool that can run a
-program at the end of a turn points it at the report script (`dist/hook/report.js`), which posts the
-JSON it is given to ShellYard; the adapter says what it means.
+An *AI tool (any other)* is followed from its output only: working while it writes, possibly
+waiting once it goes quiet for the time set in `silenceMs`.
 
 ## How the status of a Claude Code session is known
 
