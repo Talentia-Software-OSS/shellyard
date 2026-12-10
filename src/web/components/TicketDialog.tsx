@@ -156,6 +156,8 @@ export function TicketDialog({ onClose }: { onClose: () => void }): React.JSX.El
   const [editing, setEditing] = useState<Draft | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // What went less well in a start that worked: the dialog stays open to say it.
+  const [warning, setWarning] = useState<string | null>(null);
   useEscape(() => (editing ? setEditing(null) : onClose()));
 
   const load = async (select?: string): Promise<void> => {
@@ -183,8 +185,9 @@ export function TicketDialog({ onClose }: { onClose: () => void }): React.JSX.El
     setBusy(true);
     setError(null);
     try {
-      await api.startTicket(recipe.id, ticket);
-      onClose();
+      const started = await api.startTicket(recipe.id, ticket);
+      if (started.warning) setWarning(started.warning);
+      else onClose();
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -210,6 +213,18 @@ export function TicketDialog({ onClose }: { onClose: () => void }): React.JSX.El
               void load();
             }}
           />
+        ) : warning ? (
+          <div className="ticket-form">
+            <p>The area and its sessions are started.</p>
+            <p className="error" role="alert">
+              {warning}
+            </p>
+            <div className="dialog-buttons">
+              <button type="button" className="primary" onClick={onClose} autoFocus>
+                Close
+              </button>
+            </div>
+          </div>
         ) : (
           <form onSubmit={(e) => void start(e)} className="ticket-form">
             <div className="recipe-row">
@@ -246,7 +261,7 @@ export function TicketDialog({ onClose }: { onClose: () => void }): React.JSX.El
                   Area <strong>{plan.areaName}</strong> with its own colour, in <code>{plan.worktree}</code>
                 </li>
                 <li>
-                  Worktree on branch <code>{plan.branch}</code>, new from <code>{plan.base}</code> (or the branch as it is, if it exists)
+                  Worktree on branch <code>{plan.branch}</code>, new from <code>{plan.base}</code> (as the remote has it) (or the branch as it is, if it exists here; or tracking the remote one, if it was pushed from elsewhere; that branch is fetched first)
                 </li>
                 {plan.sessions.map((s, i) => (
                   <li key={i}>

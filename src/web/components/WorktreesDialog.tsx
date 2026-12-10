@@ -3,10 +3,11 @@ import { createPortal } from 'react-dom';
 import type { Worktree, WorktreeListing } from '../../shared/types.js';
 import { api } from '../api.js';
 import { useStore } from '../store.js';
-import { countOf, deleteConfirmations, freeBranches, samePathWeb, sessionsIn, suggestedFolder, worktreeName } from '../worktrees.js';
+import { chosenBranch, countOf, deleteConfirmations, freeBranches, remoteOnly, remoteOption, samePathWeb, sessionsIn, suggestedFolder, worktreeName } from '../worktrees.js';
 import { useEscape } from '../escape.js';
 import { BranchDialog } from './BranchDialog.js';
 import { FolderPicker } from './FolderPicker.js';
+import { RemoteFetchStatus, useRemoteBranches } from './RemoteFetch.js';
 
 type Status = { dirty: boolean; unreachable: number } | 'unknown';
 
@@ -30,6 +31,7 @@ export function WorktreesDialog({ folder, onClose, onCreated }: { folder: string
   const [pathEdited, setPathEdited] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const live = useRef(true);
+  const remote = useRemoteBranches(folder);
 
   useEffect(() => {
     live.current = true;
@@ -85,10 +87,14 @@ export function WorktreesDialog({ folder, onClose, onCreated }: { folder: string
   const main = worktrees.find((w) => w.isMain) ?? worktrees[0];
   const current = worktrees.find((w) => listing && samePathWeb(w.path, listing.current)) ?? main;
   const free = freeBranches(branches ?? [], listing ?? null);
-  const chosenExisting = free.includes(existing) ? existing : (free[0] ?? '');
+  // A branch only a remote has is offered too: checking it out makes a local one tracking it.
+  const remoteChoices = remoteOnly(remote.branches ?? [], branches ?? []);
+  const choices = [...free, ...remoteChoices.map(remoteOption)];
+  const chosenExisting = choices.includes(existing) ? existing : (choices[0] ?? '');
+  const existingBranch = chosenBranch(chosenExisting, remote.branches ?? []);
   const defaultBase = current ? (current.branch ?? current.head) : '';
   const chosenBase = base || defaultBase;
-  const branchName = (mode === 'new' ? fresh : chosenExisting).trim();
+  const branchName = (mode === 'new' ? fresh : (existingBranch?.branch ?? '')).trim();
   const suggested = main && branchName ? suggestedFolder(main.path, branchName, main.bare) : '';
   const target = pathEdited ? path : suggested;
 
@@ -109,7 +115,15 @@ export function WorktreesDialog({ folder, onClose, onCreated }: { folder: string
     setFormError(null);
     setWarning(null);
     try {
-      const l = await api.createWorktree({ repo: main.path, path: where, branch: branchName, newBranch, ...(newBranch && chosenBase ? { base: chosenBase } : {}) });
+      const track = newBranch ? undefined : existingBranch?.track;
+      const l = await api.createWorktree({
+        repo: main.path,
+        path: where,
+        branch: branchName,
+        newBranch,
+        ...(newBranch && chosenBase ? { base: chosenBase } : {}),
+        ...(track ? { track } : {}),
+      });
       if (!live.current) return;
       setListing(l);
       setFresh('');
@@ -251,6 +265,7 @@ export function WorktreesDialog({ folder, onClose, onCreated }: { folder: string
         {main && (
           <form className="worktree-form" onSubmit={(e) => void create(e)} aria-label="New worktree">
             <h3>New worktree</h3>
+            <RemoteFetchStatus remote={remote} />
             <label className="check">
               <input type="radio" name="worktree-branch-mode" checked={mode === 'new'} onChange={() => setMode('new')} />
               <span>New branch</span>
@@ -270,6 +285,15 @@ export function WorktreesDialog({ folder, onClose, onCreated }: { folder: string
                         {b}
                       </option>
                     ))}
+                    {(remote.branches ?? []).length > 0 && (
+                      <optgroup label="Remote">
+                        {(remote.branches ?? []).map((b) => (
+                          <option key={b.ref} value={b.ref}>
+                            {b.ref}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
                   </select>
                 </label>
               </>
@@ -283,12 +307,21 @@ export function WorktreesDialog({ folder, onClose, onCreated }: { folder: string
                 <span>Branch</span>
                 <select value={chosenExisting} onChange={(e) => setExisting(e.target.value)} disabled={branches === null}>
                   {branches === null && <option>Loading…</option>}
-                  {branches !== null && free.length === 0 && <option value="">Every branch is checked out already</option>}
+                  {branches !== null && choices.length === 0 && <option value="">Every branch is checked out already</option>}
                   {free.map((b) => (
                     <option key={b} value={b}>
                       {b}
                     </option>
                   ))}
+                  {remoteChoices.length > 0 && (
+                    <optgroup label="Only on the remote (checked out tracking it)">
+                      {remoteChoices.map((b) => (
+                        <option key={b.ref} value={remoteOption(b)}>
+                          {b.ref}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
                 </select>
               </label>
             )}
