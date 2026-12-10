@@ -1,7 +1,7 @@
 import { mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { findConversation, listConversations } from '../../src/server/conversations.js';
+import { findConversation, findConversationAsync, listConversations } from '../../src/server/conversations.js';
 import { useTempHome } from '../helpers.js';
 
 const ID_A = '11111111-1111-4111-8111-111111111111';
@@ -109,6 +109,19 @@ describe('saved Claude Code conversations', () => {
     it('returns null for a session in which nothing was asked', () => {
       transcript('p', ID_A, [{ type: 'mode' }]);
       expect(findConversation(ID_A, projects)).toBeNull();
+    });
+    it('finds the same without blocking, whatever the case of the id', async () => {
+      const upper = 'AAAAAAAA-1111-4111-8111-AAAAAAAAAAAA';
+      transcript('proj-a', ID_A, [user('a')]);
+      transcript('proj-b', upper, [user('b', '/srv/b'), title('B')]);
+      transcript('proj-c', ID_C, [{ type: 'mode' }]);
+      writeFileSync(join(projects, 'a-file'), '');
+      expect(await findConversationAsync(upper.toLowerCase(), projects)).toMatchObject({ id: upper, cwd: '/srv/b', title: 'B' });
+      expect(await findConversationAsync(ID_A, projects)).toEqual(findConversation(ID_A, projects));
+      expect(await findConversationAsync(ID_B, projects)).toBeNull();
+      expect(await findConversationAsync(ID_C, projects)).toBeNull();
+      expect(await findConversationAsync('../../etc/passwd', projects)).toBeNull();
+      expect(await findConversationAsync(ID_A, join(projects, 'nowhere'))).toBeNull();
     });
   });
 });

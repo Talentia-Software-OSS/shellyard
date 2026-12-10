@@ -1,5 +1,5 @@
 import { closeSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
-import { readdir, stat } from 'node:fs/promises';
+import { open, readdir, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -41,6 +41,18 @@ function readSlice(file: string, start: number, length: number): string {
   }
 }
 
+/** The same read without blocking, for a share that may be slow or stop answering (WSL's). */
+async function readSliceAsync(file: string, start: number, length: number): Promise<string> {
+  const handle = await open(file, 'r');
+  try {
+    const buffer = Buffer.alloc(length);
+    const { bytesRead } = await handle.read(buffer, 0, length, start);
+    return buffer.subarray(0, bytesRead).toString('utf8');
+  } finally {
+    await handle.close();
+  }
+}
+
 function promptText(content: unknown): string | null {
   if (typeof content === 'string') return content.trim() || null;
   if (!Array.isArray(content)) return null;
@@ -71,14 +83,62 @@ function lastTitle(text: string): string | null {
   }
 }
 
-const cache = new Map<string, { mtimeMs: number; size: number; value: Omit<Conversation, 'id' | 'updatedAt'> | null }>();
+type Described = Omit<Conversation, 'id' | 'updatedAt'> | null;
+
+/** What was read of each transcript, kept until it changes; shared by the blocking and the waiting reads. */
+const cache = new Map<string, { mtimeMs: number; size: number; value: Described }>();
+
+/** What is known of a transcript as it is now, or undefined if it has to be read. */
+function cachedDescription(file: string, mtimeMs: number, size: number): Described | undefined {
+  const cached = cache.get(file);
+  return cached && cached.mtimeMs === mtimeMs && cached.size === size ? cached.value : undefined;
+}
+
+/** Where the tail of a transcript starts, or null when the head already holds all of it. */
+function tailStart(size: number): number | null {
+  return size > HEAD_BYTES ? Math.max(HEAD_BYTES, size - TAIL_BYTES) : null;
+}
 
 /** Reads what is needed of one transcript. Null if nothing was ever asked in it. */
-function describe(file: string, mtimeMs: number, size: number): Omit<Conversation, 'id' | 'updatedAt'> | null {
-  const cached = cache.get(file);
-  if (cached && cached.mtimeMs === mtimeMs && cached.size === size) return cached.value;
-
+function describe(file: string, mtimeMs: number, size: number): Described {
+  const known = cachedDescription(file, mtimeMs, size);
+  if (known !== undefined) return known;
   const head = readSlice(file, 0, Math.min(size, HEAD_BYTES));
+  const found = headFields(head);
+  let value: Described = null;
+  if (found) {
+    const start = tailStart(size);
+    value = described(found, head, start === null ? '' : readSlice(file, start, TAIL_BYTES));
+  }
+  cache.set(file, { mtimeMs, size, value });
+  return value;
+}
+
+/**
+ * The same as describe, with the file read without blocking: over the share of WSL a read can
+ * take long or never end, and a blocking one would hold up every terminal meanwhile.
+ */
+async function describeAsync(file: string, mtimeMs: number, size: number): Promise<Described> {
+  const known = cachedDescription(file, mtimeMs, size);
+  if (known !== undefined) return known;
+  const head = await readSliceAsync(file, 0, Math.min(size, HEAD_BYTES));
+  const found = headFields(head);
+  let value: Described = null;
+  if (found) {
+    const start = tailStart(size);
+    value = described(found, head, start === null ? '' : await readSliceAsync(file, start, TAIL_BYTES));
+  }
+  cache.set(file, { mtimeMs, size, value });
+  return value;
+}
+
+/** The title Claude Code gave, looked for at the end first, else the first prompt. */
+function described(found: { cwd: string; prompt: string }, head: string, tail: string): Described {
+  return { cwd: found.cwd, title: shorten(lastTitle(tail) ?? lastTitle(head) ?? found.prompt) };
+}
+
+/** The folder and the first prompt, from the start of a transcript; null if either is missing. */
+function headFields(head: string): { cwd: string; prompt: string } | null {
   let cwd: string | null = null;
   let prompt: string | null = null;
   for (const line of head.split('\n')) {
@@ -95,14 +155,7 @@ function describe(file: string, mtimeMs: number, size: number): Omit<Conversatio
       prompt = promptText((entry.message as { content?: unknown } | undefined)?.content);
     }
   }
-
-  let value: Omit<Conversation, 'id' | 'updatedAt'> | null = null;
-  if (prompt !== null && cwd !== null) {
-    const tail = size > HEAD_BYTES ? readSlice(file, Math.max(HEAD_BYTES, size - TAIL_BYTES), TAIL_BYTES) : '';
-    value = { cwd, title: shorten(lastTitle(tail) ?? lastTitle(head) ?? prompt) };
-  }
-  cache.set(file, { mtimeMs, size, value });
-  return value;
+  return prompt !== null && cwd !== null ? { cwd, prompt } : null;
 }
 
 export interface TranscriptFile {
@@ -191,10 +244,9 @@ function toConversation(t: Found): Conversation | null {
   }
 }
 
-/** The most recently used conversations, newest first. */
-export function listConversations(opts: { dir?: string; limit?: number } = {}): Conversation[] {
-  const limit = opts.limit ?? DEFAULT_LIMIT;
-  const all = transcripts(opts.dir ?? claudeProjectsDir()).sort((a, b) => b.mtimeMs - a.mtimeMs);
+/** The newest of some transcripts as conversations, newest first; only those are opened. */
+function newest(all: Found[], limit: number = DEFAULT_LIMIT): Conversation[] {
+  all.sort((a, b) => b.mtimeMs - a.mtimeMs);
   const out: Conversation[] = [];
   for (const t of all) {
     if (out.length >= limit) break;
@@ -203,6 +255,80 @@ export function listConversations(opts: { dir?: string; limit?: number } = {}): 
   }
   return out;
 }
+
+async function toConversationAsync(t: Found): Promise<Conversation | null> {
+  try {
+    const d = await describeAsync(t.file, t.mtimeMs, t.size);
+    return d ? { id: t.id, cwd: d.cwd, title: d.title, updatedAt: t.mtimeMs } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The same as newest, without blocking. The transcripts are opened one after the other, newest
+ * first, and no more once the limit is reached: a slow share is not asked for all at once.
+ */
+async function newestAsync(all: Found[], limit: number = DEFAULT_LIMIT): Promise<Conversation[]> {
+  all.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  const out: Conversation[] = [];
+  for (const t of all) {
+    if (out.length >= limit) break;
+    const c = await toConversationAsync(t);
+    if (c) out.push(c);
+  }
+  return out;
+}
+
+/** The most recently used conversations, newest first. */
+export function listConversations(opts: { dir?: string; limit?: number } = {}): Conversation[] {
+  return newest(transcripts(opts.dir ?? claudeProjectsDir()), opts.limit);
+}
+
+/**
+ * The same as listConversations, with the folder walked and the transcripts read without blocking:
+ * for folders that may be slow to read, as those of WSL (over its network share). Only the newest
+ * transcripts are opened, and what they say is kept until they change.
+ */
+export async function listConversationsAsync(opts: { dir: string; limit?: number }): Promise<Conversation[]> {
+  return newestAsync(await listTranscriptFilesAsync(opts.dir), opts.limit);
+}
+
+/** Whether a text has the form of a conversation's id. */
+export function isConversationId(id: string): boolean {
+  return ID_PATTERN.test(id);
+}
+
+/**
+ * The same as findConversation, without blocking, for a folder that may be slow to read (see
+ * listConversationsAsync). Only the names are read, and the one transcript found: asking after
+ * every file costs about a millisecond each over the share of WSL.
+ */
+export async function findConversationAsync(id: string, dir: string): Promise<Conversation | null> {
+  if (!ID_PATTERN.test(id)) return null;
+  const wanted = `${id}.jsonl`.toLowerCase();
+  let projects: string[];
+  try {
+    projects = await readdir(dir);
+  } catch {
+    return null;
+  }
+  for (const project of projects) {
+    try {
+      const name = (await readdir(join(dir, project))).find((n) => n.toLowerCase() === wanted);
+      if (!name) continue;
+      const file = join(dir, project, name);
+      const s = await stat(file);
+      if (s.isFile()) return await toConversationAsync({ id: name.slice(0, -'.jsonl'.length), file, mtimeMs: s.mtimeMs, size: s.size });
+    } catch {
+      // a file, a folder that cannot be read, or a transcript gone since it was listed
+    }
+  }
+  return null;
+}
+
+/** How many conversations a list holds at most. */
+export const CONVERSATIONS_SHOWN = DEFAULT_LIMIT;
 
 /** One conversation by its id, or null if there is no such transcript to resume. */
 export function findConversation(id: string, dir: string = claudeProjectsDir()): Conversation | null {

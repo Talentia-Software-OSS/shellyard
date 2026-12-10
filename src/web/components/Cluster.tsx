@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { stateCounts, type ChipState } from '../board.js';
-import { limitDisplay, revLevel, zoneOf } from '../gauges.js';
+import { accountFor, limitDisplay, revLevel, zoneOf } from '../gauges.js';
 import { inStory } from '../selectors.js';
 import { setView, useStore } from '../store.js';
 import { Dial } from './Dial.js';
@@ -31,32 +31,67 @@ export function Tachometer({ sessionId }: { sessionId: string }): React.JSX.Elem
   );
 }
 
-/** The two plan limits, weekly first, then the 5-hour one on the yellow face. Opens usage. */
+/**
+ * The plan limits of the account in view, as Claude Code's /usage names them: the current
+ * session (the 5-hour window) with the time it resets, and the current week. Which of them shows
+ * is a choice in the settings. The account is the one of the session looked at, else the one read
+ * last: two accounts are never mixed. Opens usage.
+ */
 function Limits(): React.JSX.Element {
-  const { usage, effects } = useStore();
+  const { usage, effects, view, barLimits, sessions, lastSessionId } = useStore();
   const now = useNow();
-  const limits = usage?.limits ?? { fiveHour: null, sevenDay: null, readAt: null };
-  const five = limitDisplay(limits.fiveHour, limits.readAt, now);
-  const seven = limitDisplay(limits.sevenDay, limits.readAt, now);
+  // The session in view, else the one opened last while it is still there.
+  const sessionId = view.kind === 'single' ? view.id : lastSessionId && sessions.some((s) => s.id === lastSessionId) ? lastSessionId : null;
+  const account = accountFor(usage, sessionId);
+  const readAt = account?.readAt ?? null;
+  const five = limitDisplay(account?.fiveHour ?? null, readAt, now);
+  const seven = limitDisplay(account?.sevenDay ?? null, readAt, now);
   const text = (d: typeof five): string => (d.state === 'ok' ? `${d.pct}%` : 'no data');
+  const showSession = barLimits !== 'week';
+  const showWeek = barLimits !== 'session';
+  const many = (usage?.accounts.length ?? 0) > 1;
+  const title = account
+    ? [
+        many ? `${account.label}.` : '',
+        five.state === 'ok' ? `Current session ${five.pct}%, resets at ${five.resetsAt} (in ${five.resetsIn}).` : 'Current session: no reading.',
+        seven.state === 'ok' ? `Current week ${seven.pct}%, resets ${seven.resetsAt}.` : 'Current week: no reading.',
+        five.age ? `Read ${five.age}.` : '',
+        'Open usage',
+      ]
+        .filter(Boolean)
+        .join(' ')
+    : 'Plan limits: no reading yet. Open usage';
   return (
     <button
       type="button"
       className={five.state === 'ok' || seven.state === 'ok' ? 'cluster-limits' : 'cluster-limits stale'}
-      title={five.age ? `Plan limits, read ${five.age}. Open usage` : 'Plan limits: no reading yet. Open usage'}
+      title={title}
+      aria-label={title}
       onClick={() => setView({ kind: 'usage' })}
     >
       <span className="cluster-dials">
-        {effects !== 'off' && <Dial compact size={30} pct={seven.pct} dead={seven.state !== 'ok'} zone={zoneOf(seven.pct)} label="Weekly limit" valueText={text(seven)} />}
-        <span className={`cluster-reading zone-text-${seven.state === 'ok' ? zoneOf(seven.pct) : 'none'}`}>
-          <span className="cluster-caption">Weekly</span>
-          <span className="cluster-figure">{text(seven)}</span>
-        </span>
-        {effects !== 'off' && <Dial compact hero size={30} pct={five.pct} dead={five.state !== 'ok'} zone={zoneOf(five.pct)} label="5-hour limit" valueText={text(five)} />}
-        <span className={`cluster-reading zone-text-${five.state === 'ok' ? zoneOf(five.pct) : 'none'}`}>
-          <span className="cluster-caption">5-hour</span>
-          <span className="cluster-figure">{text(five)}</span>
-        </span>
+        {many && account && <span className="cluster-account">{account.label}</span>}
+        {showWeek && (
+          <>
+            {effects !== 'off' && <Dial compact size={30} pct={seven.pct} dead={seven.state !== 'ok'} zone={zoneOf(seven.pct)} label="Current week" valueText={text(seven)} />}
+            <span className={`cluster-reading zone-text-${seven.state === 'ok' ? zoneOf(seven.pct) : 'none'}`}>
+              <span className="cluster-caption">Week</span>
+              <span className="cluster-figure">{text(seven)}</span>
+            </span>
+          </>
+        )}
+        {showSession && (
+          <>
+            {effects !== 'off' && <Dial compact hero size={30} pct={five.pct} dead={five.state !== 'ok'} zone={zoneOf(five.pct)} label="Current session" valueText={text(five)} />}
+            <span className={`cluster-reading zone-text-${five.state === 'ok' ? zoneOf(five.pct) : 'none'}`}>
+              <span className="cluster-caption">Session</span>
+              <span className="cluster-figure">
+                {text(five)}
+                {five.state === 'ok' && <span className="cluster-reset"> · {five.resetsAt}</span>}
+              </span>
+            </span>
+          </>
+        )}
       </span>
     </button>
   );

@@ -356,10 +356,27 @@ Wherever a folder is asked for (a new story, a new session, a launcher), you can
 or press **Browse** to walk through the folders of the machine and pick one.
 
 Each launcher has a start folder: the folder its sessions open in. The pencil beside a launcher in
-the sidebar opens its settings, where you set its name, the start folder and the terminal background. A
-built-in launcher can be put back to its default there, and a launcher of your own can be deleted. When a session starts, the folder is the one
+the sidebar opens its settings, where you set its name, its type (shell or Claude Code), the start
+folder and the terminal background. A built-in launcher can be put back to its default there, and a
+launcher of your own can be deleted. **Duplicate** opens a new launcher filled in from the one
+shown, to change before saving it. When a session starts, the folder is the one
 chosen in the new-session dialog if any, else the story's folder if the session is in a story
 that has one, else the launcher's start folder, else your home folder.
+
+To take your launchers to another computer, use **Export launchers…** in the settings menu (the
+gear in the header): it saves the launchers you made or changed, their order and their background
+images (embedded in the file) to `shellyard-launchers-<date>.json`. **Import launchers…** on the other computer reads that file. It
+adds the launchers that are not there yet and keeps those that are, unless you tick the box to
+replace them. Imported launchers come after yours. Launchers run the commands written in them, so
+import only files you trust. The environment variables of a launcher are not
+exported, since keys and tokens are kept there: set them again on the other computer. Commands,
+arguments and start folders are exported as written, so a key or token put in the arguments
+(`--api-key`, a URL with a token) travels with the file: keep those in the environment. Before
+replacing, the import lists the launchers whose command would change. A replaced launcher keeps
+its environment variables only if it still runs the same command, arguments and folder; otherwise
+they are dropped. Built-in launchers (Claude Code, the shells found on the computer) never take
+another command from a file: only how they look (name, colour, background) is imported, and only
+when they run the same as here.
 
 ### WSL
 
@@ -369,9 +386,39 @@ Its sessions are a Linux shell in that distribution. They start in the session's
 other, which Linux shows under `/mnt/c/...`; type `cd` to go to your Linux home. Docker's own
 distributions are not listed.
 
-Claude Code started by hand inside a WSL shell runs, but ShellYard does not see its status: the
-status lights, the attention panel and schedules work with the Claude Code launcher, which runs
-on Windows.
+Claude Code can also run inside WSL and be followed like the Windows one (state, needs-you,
+notifications, model, usage, conversations). Make a launcher whose command is `wsl` and whose type
+is **Claude Code**, for example `wsl -d Ubuntu-22.04 --cd /home/me/project -- bash -lic claude`.
+The shell in Linux first reads a small file of ShellYard's own, where `claude` gets ShellYard's
+settings. The hooks reach the server straight from Linux with `curl` when Linux can reach
+Windows' `127.0.0.1` (WSL 1, or WSL 2 with mirrored networking): about 20 ms a hook. Otherwise,
+or without `curl`, they run the Windows Node through WSL interop, about 100–300 ms a hook. Before
+any hook sends ShellYard's token from Linux, the server proves it is the one listening, so a
+program of Linux's own on that port never gets the token, and the token never appears on a
+command line there.
+
+- WSL interop must be on (it is by default).
+- The command run inside must be `claude` itself, a POSIX shell given a `-c` string (`bash`, `sh`,
+  `zsh`), or nothing, in which case Claude Code is started in the distribution. Anything else is
+  refused with a message.
+- In that `-c` string Claude Code may be started as `claude`, by its path (`~/.local/bin/claude`,
+  quoted or not), or through `exec`, `command` or `env X=1`, and a `claude` alias of your shell
+  profile keeps working. A script of yours that the string runs, and that starts `claude` by
+  that name, is followed too: a small `claude` of ShellYard's comes first on its `PATH`. One
+  that starts Claude Code by its full path is not.
+- Your own Linux Claude Code status line (from `~/.claude/settings.json` in Linux) is shown, as
+  on Windows.
+- Claude's question about trusting the folder appears as usual.
+- Conversations held in WSL are listed in **Conversations**, and resumed in their distribution,
+  only while that distribution is running. Resuming one that is not listed any more looks only in
+  the distribution it was listed in (started if need be) and in the running ones; no other
+  stopped distribution is started. A conversation listed in a distribution is always continued
+  there, never from a Windows copy of it: if the distribution does not answer within a minute,
+  ShellYard says so, and you try again once it has started.
+
+A WSL launcher saved as a shell that runs `claude` says so in its dialog, with a **Make it a Claude
+Code launcher** button. Claude Code started by hand in a plain WSL shell runs, but ShellYard does
+not see its status.
 
 ### The same session in two tabs
 
@@ -456,9 +503,12 @@ If terminal text looks small or soft, check the browser's zoom first (Ctrl+0 put
 
 ### Usage
 
-The header shows how much of your Claude plan limits is used: the 5-hour limit and the weekly
-limit, as two small dials and a row of lights that fills up and turns red near the end. The
-Usage view shows the same on large dials, with the time left before each limit resets, and
+The header shows how much of your Claude plan limits is used, named as Claude Code's `/usage`
+names them: the **current session** (the 5-hour window), with the time it resets beside it, and
+the **current week**, as small dials and a row of lights that fills up and turns red near the end.
+Which of the two the header shows (both, session or week) is a choice under **Settings → Top bar
+limits**. The Usage view shows the same on large dials, with the time of day each limit resets and
+the time left until then, and
 what the sessions started from ShellYard have cost: today, over 7 days and over 30 days, by model and
 by story.
 
@@ -473,12 +523,30 @@ What these figures are, and are not:
   model in the middle of a turn is attributed approximately.
 - The cost is Claude Code's own estimate of what the tokens would cost at API prices. On a
   subscription you are not billed that amount; it is a measure of how much you used.
+- Limits belong to a Claude account, and they are kept per account: Claude Code on Windows and
+  inside WSL can be logged in to different accounts, and so can a launcher that sets
+  `CLAUDE_CONFIG_DIR`. ShellYard reads which account a session uses from Claude Code's own config
+  (`.claude.json`, in Linux for a WSL session) and never mixes two accounts' readings. With more
+  than one, the Usage view has a row of dials per account, under the organisation's name or the
+  email shortened (`j…@example.com`); the header shows the account of the session you are looking
+  at, else the one read last. Only an opaque key and that name are stored. A session whose config
+  names no account (an API key) has its limits kept under its config folder.
+- A WSL terminal alone is enough: its sessions report limits and costs like Windows ones.
 - The limit dials update only while a Claude Code session started here is active. The header
   and the Usage view say how old the reading is, and shows "no data" instead of a number when it has none or when
   the limit has reset since the last reading. Accounts without plan limits (API keys) show
   "no data".
 
 History is kept for 90 days in `usage.json`.
+
+When a Fable model was used in the last 30 days, the Usage view also has a **Fable** panel: Fable's
+estimated cost for the chosen period, its share of the cost and of the tokens, and the Fable models
+used. A dial for a Fable limit appears only while Claude Code reports one to ShellYard, which its
+status line does not do today; without one, the panel says nothing of a limit. The header is unchanged.
+
+When Claude Code ran both on Windows and inside WSL in the last 30 days, the tables get a switch,
+**All / Windows / WSL**, each with its cost for the period; with only one of the two there is
+nothing to choose and the switch is not shown.
 
 The Usage view also shows **Your flow today**: how long Claude Code sessions were blocked on you,
 how fast you answered (the median), how many sessions worked at once, and how many requests the
@@ -554,11 +622,21 @@ Known limits:
 - A session that is waiting but keeps printing something at least every 5 seconds (a status
   line on a timer, for example) is not caught by the "possibly waiting" rule.
 - A dialog Claude shows before the first prompt (folder trust, login) appears as "idle".
-- Of a launcher, the name, the start folder and the terminal background can be changed in the page; its
+- Of a launcher, the name, the type, the start folder and the terminal background can be changed in the page; its
   command and arguments are edited in `config.json` (under `profiles`, the name launchers keep there). A custom command takes no arguments field yet.
 - Some key combinations are taken by the browser before they reach the terminal (Ctrl+W, Ctrl+T,
-  Ctrl+N). Ctrl+C copies when text is selected and interrupts otherwise; Ctrl+V pastes. On a Mac,
-  Cmd+C and Cmd+V copy and paste as well. Ctrl+Shift+F (Cmd+F on a Mac) opens
+  Ctrl+N). Ctrl+C copies when text is selected and interrupts otherwise, on any page, plain
+  `http` included; Ctrl+V pastes. With only a picture on the clipboard (a screenshot), Ctrl+V in a
+  Claude Code session makes Claude paste the picture itself (it is sent Claude's image-paste key,
+  Alt+V on Windows); this works only when the page runs on the machine ShellYard runs on, since
+  Claude reads its own clipboard. On a Mac, Cmd+C and Cmd+V copy and paste as well. A right-click
+  on a terminal does what it does in the terminals of the system: on Windows (WSL sessions
+  included) it copies the selection, or pastes when nothing is selected, with no menu (Shift+right-
+  click opens the menu); on macOS and Linux it opens a menu with Copy and Paste (in the desktop app
+  Cut, Copy, Paste and Select all, as in its text fields). While the program in the terminal
+  takes the mouse itself (vim with `mouse=a`, tmux with the mouse on), the right-click is that
+  program's and no menu opens; Shift+right-click opens the menu, and the program does not get that
+  click (on a Mac too). Ctrl+Shift+F (Cmd+F on a Mac) opens
   the search instead of reaching the program.
 
 ## Where things are kept
@@ -579,7 +657,7 @@ Everything is in `~/.shellyard/`:
 | `flow.json` | Time blocked on you and answer times, per day, for two weeks |
 | `usage.json` | Usage history: cost and tokens per day, model and story (90 days), and how far each of Claude Code's conversation files has been read |
 | `open.html` | The private page `shellyard` opens in your browser (readable by you only) |
-| `run/` | Per-session settings files, removed when a session ends |
+| `run/` | Per-session settings files (and, for Claude Code in WSL, the scripts its shell, hooks and status line run, and the folder of ShellYard's `claude`), removed when a session ends |
 | `errors/` | One report per unexpected error, the newest fifty (see [When something goes wrong](#when-something-goes-wrong)) |
 
 Set `SHELLYARD_HOME` to use another folder.

@@ -82,3 +82,21 @@ describe('placeOnScreen', () => {
     expect(placeOnScreen({ x: 5000, y: 0, width: 3000, height: 2000 }, [main], main)).toEqual({ x: 0, y: 0, width: 1920, height: 1040 });
   });
 });
+
+// @ts-expect-error plain JavaScript module of the desktop app, without types
+import { contextMenuItems } from '../../desktop/windows.js';
+
+describe('contextMenuItems', () => {
+  const flags = { canCut: true, canCopy: true, canPaste: false, canSelectAll: true };
+  it('offers Cut, Copy, Paste and Select all in a field, a terminal included, Paste even with a picture on the clipboard', () => {
+    const items = contextMenuItems({ isEditable: true, selectionText: '', editFlags: flags });
+    expect(items.map((i: { role?: string; type?: string }) => i.role ?? i.type)).toEqual(['cut', 'copy', 'paste', 'separator', 'selectAll']);
+    expect(items.find((i: { role?: string }) => i.role === 'paste').enabled).toBeUndefined();
+    expect(items.find((i: { role?: string }) => i.role === 'cut').enabled).toBe(false);
+  });
+  it('offers only Copy for text selected outside a field, and nothing elsewhere', () => {
+    expect(contextMenuItems({ isEditable: false, selectionText: 'hello', editFlags: { canCopy: true } }).map((i: { role: string }) => i.role)).toEqual(['copy']);
+    expect(contextMenuItems({ isEditable: false, selectionText: '', editFlags: {} })).toEqual([]);
+    expect(contextMenuItems(undefined)).toEqual([]);
+  });
+});

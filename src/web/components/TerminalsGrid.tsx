@@ -64,7 +64,7 @@ export function SessionBody({ session, autoFocus, onFocusChange, inOwnWindow }: 
     if (focused) ackIfSeen(session.id);
     onFocusChange?.(focused);
   };
-  return <TerminalView sessionId={session.id} autoFocus={autoFocus} onFocusChange={focusChange} background={session.background} font={session.font} size={{ cols: session.cols, rows: session.rows }} />;
+  return <TerminalView sessionId={session.id} autoFocus={autoFocus} onFocusChange={focusChange} background={session.background} font={session.font} size={{ cols: session.cols, rows: session.rows }} kind={session.kind} />;
 }
 
 /**
