@@ -59,6 +59,11 @@ describe('ClosedStore', () => {
     expect(store.list()).toEqual([]);
   });
 
+  it("keeps a schedule session's own Claude arguments across a restart, for reopening", () => {
+    const a = make().add(entry({ kind: 'claude', claudeArgs: ['--permission-mode', 'plan'] }), 's');
+    expect(make().take(a.id)).toMatchObject({ claudeArgs: ['--permission-mode', 'plan'] });
+  });
+
   it('forgets an entry on request', () => {
     const store = make();
     const a = store.add(entry(), 's');

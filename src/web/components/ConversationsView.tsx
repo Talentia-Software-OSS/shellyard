@@ -26,11 +26,15 @@ export function ConversationsView(): React.JSX.Element {
     }
   }, []);
 
-  // Which conversations are open here changes as sessions start and end.
-  const liveCount = sessions.filter((s) => s.status !== 'exited').length;
+  // Which conversations are open here changes as sessions start and end, and as Claude Code ends
+  // in a session whose shell runs on.
+  const holding = sessions
+    .filter((s) => s.status !== 'exited' && !s.claudeEnded)
+    .map((s) => s.id)
+    .join(' ');
   useEffect(() => {
     void load();
-  }, [load, liveCount]);
+  }, [load, holding]);
 
   const resume = async (c: ConversationItem): Promise<void> => {
     setBusy(c.id);
@@ -38,7 +42,7 @@ export function ConversationsView(): React.JSX.Element {
     try {
       requestPermissionOnce();
       const area = stories.find((s) => s.id === areaId);
-      const session = await api.createSession(area ? { resume: c.id, storyId: area.id } : { resume: c.id });
+      const session = await api.createSession({ resume: c.id, ...(c.wsl && { resumeWsl: c.wsl }), ...(area && { storyId: area.id }) });
       if (session.error) setError(session.error);
       else setView({ kind: 'single', id: session.id });
     } catch (e) {
@@ -84,10 +88,20 @@ export function ConversationsView(): React.JSX.Element {
       {items !== null && items.length > 0 && (
         <ul className="conversation-list">
           {items.map((c) => (
-            <li key={c.id}>
+            <li key={`${c.wsl ?? ''}|${c.id}`}>
               <div className="conversation-text">
                 <strong>{c.title}</strong>
-                <span className="command">{c.cwd}</span>
+                {c.wsl ? (
+                  // Held in WSL: the folder is a Linux one, and the conversation continues in that distribution.
+                  <span className="conversation-where">
+                    <span className="model" title={`Held in the WSL distribution ${c.wsl}; resuming it starts Claude Code there`}>
+                      WSL · {c.wsl}
+                    </span>
+                    <span className="command">{c.cwd}</span>
+                  </span>
+                ) : (
+                  <span className="command">{c.cwd}</span>
+                )}
               </div>
               <span className="elapsed">{now - c.updatedAt < 60_000 ? 'just now' : `${durationLabel(now - c.updatedAt)} ago`}</span>
               {c.openIn ? (

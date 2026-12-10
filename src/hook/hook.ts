@@ -41,7 +41,14 @@ async function main(): Promise<void> {
   const body = await readStdin();
   const res = await fetch(`http://127.0.0.1:${port}/api/hooks/${encodeURIComponent(sessionId)}`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-shellyard-hook-token': token },
+    headers: {
+      'content-type': 'application/json',
+      'x-shellyard-hook-token': token,
+      // The run of Claude Code reporting (see SessionManager.late).
+      ...(process.env.SHELLYARD_RUN ? { 'x-shellyard-run': process.env.SHELLYARD_RUN } : {}),
+      // Claude Code in WSL (this Node runs through interop): the distribution holding its transcript.
+      ...(process.env.WSL_DISTRO_NAME ? { 'x-shellyard-wsl-distro': process.env.WSL_DISTRO_NAME } : {}),
+    },
     body,
     signal: AbortSignal.timeout(2000),
   });

@@ -29,14 +29,19 @@ export interface AgentTraits {
   models: boolean;
   /** The models of the settings' list (Claude Code's aliases) are offered for it; otherwise a model is typed in. */
   listedModels: boolean;
+  /**
+   * The terminal sends it keys a plain terminal does not: Shift+Enter as a new line, and the
+   * image-paste key when a picture is pasted. Other programs would read them as other keys.
+   */
+  richInput: boolean;
 }
 
 export const AGENT_TRAITS: Readonly<Record<SessionKind, AgentTraits>> = {
-  claude: { label: 'Claude Code', status: 'reports', prompts: true, conversations: true, models: true, listedModels: true },
+  claude: { label: 'Claude Code', status: 'reports', prompts: true, conversations: true, models: true, listedModels: true, richInput: true },
   // No signal says when it is ready for a prompt, so ShellYard does not type one into it.
-  codex: { label: 'Codex CLI', status: 'output', prompts: false, conversations: true, models: true, listedModels: false },
-  agent: { label: 'AI tool (any other)', status: 'output', prompts: false, conversations: false, models: false, listedModels: false },
-  shell: { label: 'Shell or other program', status: 'none', prompts: false, conversations: false, models: false, listedModels: false },
+  codex: { label: 'Codex CLI', status: 'output', prompts: false, conversations: true, models: true, listedModels: false, richInput: false },
+  agent: { label: 'AI tool (any other)', status: 'output', prompts: false, conversations: false, models: false, listedModels: false, richInput: false },
+  shell: { label: 'Shell or other program', status: 'none', prompts: false, conversations: false, models: false, listedModels: false, richInput: false },
 };
 
 export function traitsOf(kind: SessionKind): AgentTraits {
