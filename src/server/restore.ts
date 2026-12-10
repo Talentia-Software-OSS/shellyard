@@ -1,5 +1,7 @@
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { kindFromSaved, traitsOf } from '../shared/agents.js';
+import { adapterOf } from './agents.js';
+import { isWslCommand } from './wsl.js';
 import type { Conversation, SessionInfo, SessionKind, TerminalBackground, TerminalFont } from '../shared/types.js';
 import { normalizeBackground } from './backgrounds.js';
 import { normalizeFont } from './fonts.js';
@@ -22,6 +24,11 @@ export interface RestoreEntry {
   model: string | null;
   /** For a Claude session, the conversation it was holding. */
   conversationId: string | null;
+  /**
+   * Arguments for Claude Code the server gave it (a schedule's permission mode), apart from the
+   * launcher's own; absent when there were none.
+   */
+  claudeArgs?: string[];
   /** The terminal background it had; absent in lists saved before backgrounds existed. */
   background?: TerminalBackground | null;
   /** The font it had; absent in lists saved before fonts could be chosen. */
@@ -50,6 +57,7 @@ function toEntry(v: unknown): RestoreEntry | null {
     storyId: str(o.storyId),
     model: str(o.model),
     conversationId: str(o.conversationId),
+    ...(Array.isArray(o.claudeArgs) && o.claudeArgs.length > 0 ? { claudeArgs: o.claudeArgs.filter((a): a is string => typeof a === 'string') } : {}),
     background: normalizeBackground(o.background),
     font: normalizeFont(o.font),
   };
@@ -82,8 +90,17 @@ export function saveRestorable(file: string, entries: RestoreEntry[]): void {
  * conversation if the transcript is there; if it never got as far as having one, it starts fresh.
  */
 export function reopenEntry(manager: SessionManager, e: RestoreEntry, findConversation: (id: string) => Conversation | null): SessionInfo {
-  const resume = traitsOf(e.kind).conversations && e.conversationId && findConversation(e.conversationId) ? e.conversationId : undefined;
+  // A program that keeps conversations, run in WSL (Claude Code), keeps its transcripts in
+  // Linux: the session itself looks there when it starts (see wsl.ts), and its folder stays the
+  // Windows one it was started from.
+  const keeps = traitsOf(e.kind).conversations;
+  const inWsl = keeps && isWslCommand(e.command);
+  const resume = !inWsl && keeps && e.conversationId && findConversation(e.conversationId) ? e.conversationId : undefined;
   const known = manager.profiles().some((p) => p.id === e.profileId);
+  const options = {
+    ...(inWsl && e.conversationId ? { continueConversation: e.conversationId } : {}),
+    ...(adapterOf(e.kind) && e.claudeArgs?.length ? { claudeArgs: e.claudeArgs } : {}),
+  };
   return manager.create({
     kind: e.kind,
     // A profile deleted in the meantime is not a reason to lose the session.
@@ -99,7 +116,7 @@ export function reopenEntry(manager: SessionManager, e: RestoreEntry, findConver
     // What the session looked like is part of what comes back.
     background: e.background ?? null,
     font: e.font ?? null,
-  });
+  }, options);
 }
 
 /** Starts again everything a saved list describes. */

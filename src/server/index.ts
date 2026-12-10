@@ -15,6 +15,7 @@ import { createRequestHandler } from './http.js';
 import { realPtyFactory, type PtyFactory } from './pty-session.js';
 import { claudeProjectsDir, findConversation } from './conversations.js';
 import { TranscriptScanner } from './transcript-usage.js';
+import { WslConversations } from './wsl-conversations.js';
 import { PromptDelivery } from './prompt-delivery.js';
 import { loadRestorable, restoreSessions, saveRestorable } from './restore.js';
 import { launcherFingerprint, ScheduleStore, type LaunchResult } from './schedules.js';
@@ -23,6 +24,7 @@ import { SoundStore } from './sounds.js';
 import { StoryStore } from './stories.js';
 import { UsageStore } from './usage.js';
 import { traitsOf } from '../shared/agents.js';
+import { AccountResolver } from './accounts.js';
 import type { Schedule } from '../shared/types.js';
 import { attachWebSocket } from './ws.js';
 import { ErrorReporter, errorsDir } from './errors.js';
@@ -144,7 +146,10 @@ async function serve(
   const stories = new StoryStore();
   stories.ensureColors();
   const sounds = new SoundStore(stories);
+  // Claude Code run in WSL keeps its conversations in Linux (see wsl-conversations.ts).
+  const wslConversations = process.platform === 'win32' ? new WslConversations({ file: join(dataDir(), 'wsl-claude.json'), now: Date.now }) : undefined;
   const manager = new SessionManager({
+    findWslConversation: wslConversations ? (id, distro) => wslConversations.find(id, distro) : undefined,
     stories: () => stories.list(),
     ptyFactory: opts.ptyFactory ?? realPtyFactory,
     now: Date.now,
@@ -156,6 +161,7 @@ async function serve(
     statusScriptPath: join(here, '..', 'hook', 'statusline.js'),
   });
   const usage = new UsageStore({ now: Date.now, file: join(dataDir(), 'usage.json') });
+  const accounts = new AccountResolver();
   const activity = new ActivityMeter(Date.now);
   manager.onOutput((id, data) => activity.add(id, data.length));
   // Sessions that end or are closed are remembered, to be opened again from their area.
@@ -191,14 +197,16 @@ async function serve(
     if (!profile) return { error: 'The launcher of this schedule no longer exists.' };
     if (!traitsOf(profile.kind).prompts) return { error: `The launcher "${profile.name}" does not start a tool ShellYard can type a prompt into.` };
     const storyId = schedule.storyId !== null && stories.list().some((s) => s.id === schedule.storyId) ? schedule.storyId : null;
+    // The permission mode is for Claude Code itself, not the launcher's command line: in WSL
+    // that one is wsl.exe's.
     const session = manager.create({
       profileId: profile.id,
       name: schedule.name,
       storyId,
       ...(schedule.cwd ? { cwd: schedule.cwd } : {}),
       ...(schedule.model ? { model: schedule.model } : {}),
-      args: [...profile.args, ...(schedule.permissionMode === 'default' ? [] : ['--permission-mode', schedule.permissionMode])],
-    });
+      args: profile.args,
+    }, schedule.permissionMode === 'default' ? {} : { claudeArgs: ['--permission-mode', schedule.permissionMode] });
     if (session.error) {
       // Nobody is watching: a session that never started is recorded in the run, not left open.
       manager.remove(session.id);
@@ -246,7 +254,7 @@ async function serve(
     usage,
     now: Date.now,
     storyOf: (conversationId) => {
-      const sessionId = manager.openConversations().get(conversationId);
+      const sessionId = manager.heldConversations().get(conversationId);
       const storyId = sessionId ? manager.get(sessionId)?.storyId : null;
       const story = storyId ? stories.list().find((s) => s.id === storyId) : undefined;
       return { storyId: story?.id ?? null, storyName: story?.name ?? null };
@@ -342,6 +350,7 @@ async function serve(
       stories,
       sounds,
       usage,
+      accounts,
       closed,
       schedules,
       rules,
@@ -360,6 +369,7 @@ async function serve(
         if (worktree) changes.soon(worktree);
       },
       changes,
+      wslConversations,
       port,
       pageHost,
       token,

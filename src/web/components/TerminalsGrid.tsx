@@ -53,7 +53,7 @@ export function SessionBody({ session, autoFocus, onFocusChange, inOwnWindow }: 
       </div>
     );
   }
-  return <TerminalView sessionId={session.id} autoFocus={autoFocus} onFocusChange={onFocusChange} background={session.background} font={session.font} size={{ cols: session.cols, rows: session.rows }} />;
+  return <TerminalView sessionId={session.id} autoFocus={autoFocus} onFocusChange={onFocusChange} background={session.background} font={session.font} size={{ cols: session.cols, rows: session.rows }} kind={session.kind} />;
 }
 
 /**
