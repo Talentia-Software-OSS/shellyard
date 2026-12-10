@@ -197,7 +197,8 @@ describe('importLaunchers', () => {
     expect(result).toEqual({ added: 1, replaced: 0, skipped: 0, invalid: 4 });
     const [a] = config.profiles;
     expect(a).not.toHaveProperty('secret');
-    expect(a).toMatchObject({ id: 'a', name: 'A', kind: 'shell', args: [], env: {}, background: null });
+    // A kind this version does not know is an AI tool, as in every saved file (see kindFromSaved).
+    expect(a).toMatchObject({ id: 'a', name: 'A', kind: 'agent', args: [], env: {}, background: null });
   });
 
   it('stores the embedded images under new names and points the launchers at them', () => {
