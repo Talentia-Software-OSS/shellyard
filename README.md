@@ -291,8 +291,9 @@ window first.
 When the server is stopped and started again, the sessions that were open come back by
 themselves: Claude Code sessions resume their conversation, and shells are reopened in the same
 folder under the same name and story (a shell's running programs and history are not
-recoverable). Sessions you had closed do not come back by themselves. To switch this off, set
-`"restoreSessions": false` in `config.json`.
+recoverable). Sessions you had closed do not come back by themselves; a session whose terminal was
+killed or failed in the last five minutes before the stop (an installer does that) does come back.
+To switch this off, set `"restoreSessions": false` in `config.json`.
 
 Sessions you closed, or that ended, can be opened again by hand: on the board, the `↺` button
 of an area lists them, those closed in that area first and then those closed anywhere else.
@@ -510,7 +511,10 @@ Which of the two the header shows (both, session or week) is a choice under **Se
 limits**. The Usage view shows the same on large dials, with the time of day each limit resets and
 the time left until then, and
 what the sessions started from ShellYard have cost: today, over 7 days and over 30 days, by model and
-by story.
+by story. Once more than one AI tool has been used on this machine, the view has a tab for each
+tool, with that tool's own limits and figures, and an **All** tab that adds up the tokens of every
+tool and the cost only of those that report one (it says which). A tool that reports no cost shows
+"not reported", never $0.00. Limits are never added up across tools.
 
 What these figures are, and are not:
 
@@ -634,6 +638,8 @@ Claude Code sends no event when you deny a permission or interrupt a turn with E
 cases ShellYard watches the terminal: a session that is supposedly working but has printed nothing for
 5 seconds is shown as "possibly waiting". The delay is `silenceMs` in the config file.
 
+A finished session is marked as seen when you focus its terminal, or when it finishes while you are in that terminal. "Possibly waiting" and blocked sessions are not, and moving through the answer queue with J and K marks nothing.
+
 Known limits:
 
 - A terminal has one size. The same session open in two browser tabs will follow whichever tab
@@ -677,7 +683,7 @@ Everything is in `~/.shellyard/`:
 | `rules.json` | The area rules: Bash commands an area's sessions run without asking |
 | `recipes.json` | The recipes of Start from ticket |
 | `flow.json` | Time blocked on you and answer times, per day, for two weeks |
-| `usage.json` | Usage history: cost and tokens per day, model and story (90 days), and how far each of Claude Code's conversation files has been read |
+| `usage.json` | Usage history (version 3): cost and tokens per day, per tool, model and story (90 days), the limits each tool last reported, and how far each of Claude Code's conversation files has been read. An older ShellYard does not read a version 3 file: it sets it aside as `usage.json.newer` and starts a new one |
 | `open.html` | The private page `shellyard` opens in your browser (readable by you only) |
 | `run/` | Per-session settings files (and, for Claude Code in WSL, the scripts its shell, hooks and status line run, and the folder of ShellYard's `claude`), removed when a session ends |
 | `errors/` | One report per unexpected error, the newest fifty (see [When something goes wrong](#when-something-goes-wrong)) |

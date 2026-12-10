@@ -1,29 +1,80 @@
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import type { AccountLimits, LimitReading, UsageLine, UsagePeriod, UsageSummary } from '../shared/types.js';
+import type { AccountLimits, CombinedPeriod, LimitReading, ProviderUsage, UsageLimit, UsageLine, UsagePeriod, UsageSummary } from '../shared/types.js';
+import { USAGE_PROVIDERS } from './usage-providers.js';
 
-// Usage is what Claude Code itself reports. Each session ShellYard starts has a status-line command
-// that forwards Claude Code's status payload here. That payload carries the plan limits, and
-// running totals for the session: its estimated cost, its tokens, the model in use. Running
-// totals are turned into amounts per day, attributed to the model and the story of the moment.
+// Usage is what each AI tool itself reports, kept per provider. A provider's usage source reads
+// the tool's own files or payloads and hands this store amounts (time, model, tokens, cost if
+// the tool gives one) and limit readings; this store never reads a tool's format. Running
+// totals of a session are turned into amounts per day, attributed to the model and the story
+// of the moment.
 //
-// The payload arrives from hosted sessions, which are trusted only as far as the hook token
-// goes: every value is bounded, and names are never used as keys of ordinary objects.
+// Reports arrive from hosted sessions, which are trusted only as far as the hook token goes:
+// every value is bounded, and names are never used as keys of ordinary objects.
 
-export interface StatusPayload {
+/** What a provider is, as far as usage goes. */
+export interface UsageProvider {
+  id: string;
+  label: string;
+  /** Whether it reports a cost. If not, its cost shows as "not reported", never 0. */
+  reportsCost: boolean;
+  /** Where its figures come from, for the Usage view. */
+  about: string;
+  /** Its limits, in the order they are shown. */
+  limits: Array<{ key: string; label: string; short: string; hero: boolean; optional?: boolean }>;
+  /**
+   * Set when its limits belong to accounts (Claude plans): the shape of a key that names one.
+   * Limits are kept only for a report that names its account with such a key, since put
+   * anywhere else they could be another account's.
+   */
+  accountKey?: RegExp;
+}
+
+/** One report of a running session: its running totals, and its limits as they stand. */
+export interface StatusReport {
+  provider: string;
   modelId: string | null;
   modelName: string | null;
   costUsd: number | null;
   tokensIn: number | null;
   tokensOut: number | null;
-  fiveHour: LimitReading | null;
-  sevenDay: LimitReading | null;
-  /** Fable's separate weekly limit; absent unless the payload carried it. */
-  fable?: LimitReading;
+  /** By the key of the provider's limit. A limit not reported is absent or null. */
+  limits: Record<string, LimitReading | null>;
 }
 
-/** Version 2: costs come from Claude Code's transcripts (version 1 counted status reports). */
-const FILE_VERSION = 2;
+/** What a report is set in: the area it counts for, and where and as whom the session runs. */
+export interface ReportContext {
+  storyId: string | null;
+  storyName: string | null;
+  resumed?: boolean;
+  conversationId?: string | null;
+  /** Whether the session runs inside WSL: counted a second time apart, to tell the places. */
+  wsl?: boolean;
+  /** The account the session is logged in to; null when it could not say. */
+  account?: { key: string; label: string } | null;
+  /** The run of the tool that sent the report (SHELLYARD_RUN), when it says. */
+  run?: string | null;
+}
+
+/**
+ * Version 3: amounts and limits per provider, limits per account where a provider has them.
+ * Version 2 had amounts and accounts for Claude Code only and is read as such; version 1
+ * counted Claude Code's costs another way and is set aside.
+ */
+const FILE_VERSION = 3;
+const DAY_MS = 86_400_000;
+/** What a version 2 file holds: Claude Code's figures, and its plan limits per account. */
+const V2_PROVIDER = 'claude';
+const V2_LIMITS = { fiveHour: 'five_hour', sevenDay: 'seven_day', fable: 'fable' } as const;
+/** The account of a provider whose limits belong to none. */
+const NO_ACCOUNT = '';
+/** Accounts kept with their limits per provider; more than this many is not one person's machine. */
+const MAX_ACCOUNTS = 8;
+/** An account whose readings all ended this long ago is forgotten, unless a session uses it. */
+const ACCOUNT_KEEP_MS = 7 * DAY_MS;
+/** A stretch counted live is guarded this long: transcripts older than that are not read (see transcript-usage.ts). */
+const LIVE_KEEP_MS = 31 * DAY_MS;
 const KEEP_DAYS = 90;
+const SEEN_DAYS = 30;
 const SAVE_DELAY_MS = 5000;
 const NO_STORY_LABEL = 'No area';
 const MAX_NAME = 100;
@@ -31,13 +82,6 @@ const MAX_AMOUNT = 1e12;
 /** More than this between two reports of one session is not usage, it is a broken counter. */
 const MAX_COST_STEP = 1000;
 const MAX_TOKEN_STEP = 1e9;
-/** Accounts kept with their limits; more than this many is not one person's machine. */
-const MAX_ACCOUNTS = 8;
-/** An account whose readings all ended this long ago is forgotten. */
-const ACCOUNT_KEEP_MS = 7 * 24 * 3600_000;
-/** A stretch counted live is guarded this long: transcripts older than that are not read (see transcript-usage.ts). */
-const LIVE_KEEP_MS = 31 * 24 * 3600_000;
-const ACCOUNT_KEY = /^(a|loc):[0-9a-f]{16}$/;
 
 interface Amounts {
   label: string;
@@ -50,11 +94,21 @@ type Dict<T> = Record<string, T>;
 /** A dictionary with no prototype, so a key such as "__proto__" is just a key. */
 const dict = <T>(): Dict<T> => Object.create(null) as Dict<T>;
 
-interface Day {
+interface Bucket {
   models: Dict<Amounts>;
   stories: Dict<Amounts>;
   /** The part of the two above that sessions inside WSL account for; absent when there is none. */
   wsl?: { models: Dict<Amounts>; stories: Dict<Amounts> };
+}
+
+/** A day's amounts, by provider. */
+type Day = Dict<Bucket>;
+
+/** The readings of one account of a provider (see NO_ACCOUNT), by the key of the limit. */
+interface Limits {
+  label: string;
+  readings: Dict<LimitReading>;
+  readAt: number | null;
 }
 
 export interface ModelTotals {
@@ -63,7 +117,7 @@ export interface ModelTotals {
   tokensOut: number;
 }
 
-/** How far a transcript has been read, and the running totals it had reached. */
+/** How far a file has been read, and the running totals it had reached. */
 export interface FileState {
   offset: number;
   /** Time of the last message line read, to date what follows. */
@@ -77,7 +131,7 @@ export interface CostSpan {
   after: number;
 }
 
-/** Something spent, as found in a transcript. */
+/** Something spent, as found in a provider's files. */
 export interface ScannedAmount {
   at: number;
   modelId: string;
@@ -90,7 +144,7 @@ interface Baseline {
   costUsd: number;
   tokensIn: number;
   tokensOut: number;
-  /** The run of Claude Code these totals are of (SHELLYARD_RUN), when its reports say. */
+  /** The run of the tool these totals are of (SHELLYARD_RUN), when its reports say. */
   run?: string;
 }
 
@@ -99,17 +153,9 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 }
 
 const amount = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= MAX_AMOUNT ? v : null);
+/** A moment in milliseconds since the epoch: larger than any amount, so not read as one. */
+const time = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
 const text = (v: unknown): string | null => (typeof v === 'string' && v ? v.slice(0, MAX_NAME) : null);
-
-function reading(v: unknown): LimitReading | null {
-  if (!isRecord(v)) return null;
-  const pct = typeof v.used_percentage === 'number' && Number.isFinite(v.used_percentage) && v.used_percentage >= 0 ? Math.min(100, v.used_percentage) : null;
-  // A time, not an amount: bounded separately (well past any real date, in either unit).
-  const resets = typeof v.resets_at === 'number' && Number.isFinite(v.resets_at) && v.resets_at >= 0 && v.resets_at <= 1e14 ? v.resets_at : null;
-  if (pct === null || resets === null) return null;
-  // Claude Code sends seconds; anything already this large is milliseconds.
-  return { usedPercentage: pct, resetsAt: resets < 1e12 ? resets * 1000 : resets };
-}
 
 /** A reading as this file saved it: already in milliseconds, so no unit guessing. */
 function storedReading(v: unknown): LimitReading | null {
@@ -117,46 +163,6 @@ function storedReading(v: unknown): LimitReading | null {
   const pct = amount(v.usedPercentage);
   const resets = typeof v.resetsAt === 'number' && Number.isFinite(v.resetsAt) && v.resetsAt >= 0 ? v.resetsAt : null;
   return pct === null || resets === null ? null : { usedPercentage: Math.min(100, pct), resetsAt: resets };
-}
-
-/** At most this many per-model rows are looked at: the list comes from a hosted session. */
-const MAX_MODEL_ROWS = 20;
-
-/**
- * Fable's weekly limit, if the payload carries one. Claude Code names its per-model weekly
- * windows `rate_limits.model_scoped`, rows labelled by the server (for instance "Fable"), in
- * its SDK usage reply; its status line sends only five_hour and seven_day today. Should the
- * status line gain those rows, they are read here, in the status line's own units
- * (used_percentage, resets_at in seconds), and anything else is left alone rather than guessed.
- */
-function fableReading(rows: unknown): LimitReading | null {
-  if (!Array.isArray(rows)) return null;
-  for (const row of rows.slice(0, MAX_MODEL_ROWS)) {
-    if (!isRecord(row) || typeof row.display_name !== 'string' || !/\bfable\b/i.test(row.display_name.slice(0, MAX_NAME))) continue;
-    const r = reading(row);
-    if (r) return r;
-  }
-  return null;
-}
-
-/** Picks out, and checks, the parts of Claude Code's status payload that are used here. */
-export function parseStatusPayload(body: unknown): StatusPayload | null {
-  if (!isRecord(body)) return null;
-  const model = isRecord(body.model) ? body.model : {};
-  const cost = isRecord(body.cost) ? body.cost : {};
-  const context = isRecord(body.context_window) ? body.context_window : {};
-  const limits = isRecord(body.rate_limits) ? body.rate_limits : {};
-  const fable = fableReading(limits.model_scoped);
-  return {
-    modelId: text(model.id),
-    modelName: text(model.display_name),
-    costUsd: amount(cost.total_cost_usd),
-    tokensIn: amount(context.total_input_tokens),
-    tokensOut: amount(context.total_output_tokens),
-    fiveHour: reading(limits.five_hour),
-    sevenDay: reading(limits.seven_day),
-    ...(fable && { fable }),
-  };
 }
 
 function readFiles(v: unknown): Dict<FileState> {
@@ -211,32 +217,81 @@ function readAmounts(v: unknown): Dict<Amounts> {
   return out;
 }
 
+function readBucket(v: unknown): Bucket {
+  if (!isRecord(v)) return { models: dict<Amounts>(), stories: dict<Amounts>() };
+  const bucket: Bucket = { models: readAmounts(v.models), stories: readAmounts(v.stories) };
+  if (isRecord(v.wsl)) bucket.wsl = { models: readAmounts(v.wsl.models), stories: readAmounts(v.wsl.stories) };
+  return bucket;
+}
+
+function readLimits(v: unknown): Limits {
+  const readings = dict<LimitReading>();
+  if (isRecord(v) && isRecord(v.readings)) {
+    for (const [key, r] of Object.entries(v.readings)) {
+      const reading = storedReading(r);
+      if (reading && key.length <= MAX_NAME) readings[key] = reading;
+    }
+  }
+  return { label: isRecord(v) ? (text(v.label) ?? '') : '', readings, readAt: isRecord(v) ? time(v.readAt) : null };
+}
+
+/** Conversation ids are the tool's own, so two tools could in principle use the same one. */
+const liveKey = (provider: string, conversationId: string): string => `${provider}:${conversationId}`;
+
 function sameReading(a: LimitReading | null, b: LimitReading | null): boolean {
   return a === b || (a !== null && b !== null && a.usedPercentage === b.usedPercentage && a.resetsAt === b.resetsAt);
 }
 
+/** Adds amounts into running sums. Days are visited newest first, so the first label seen is the current name. */
+function merge(into: Dict<Amounts>, from: Dict<Amounts>, withCost = true): void {
+  for (const [key, a] of Object.entries(from)) {
+    const t = (into[key] ??= { label: a.label, tokensIn: 0, tokensOut: 0, costUsd: 0 });
+    t.tokensIn += a.tokensIn;
+    t.tokensOut += a.tokensOut;
+    if (withCost) t.costUsd += a.costUsd;
+  }
+}
+
+/** The lines of a table, most costly first (most tokens first when there is no cost). */
+function lines(bucket: Dict<Amounts>, cost: boolean): UsageLine[] {
+  return Object.entries(bucket)
+    .map(([key, a]) => ({ key, label: a.label, tokensIn: a.tokensIn, tokensOut: a.tokensOut, costUsd: cost ? a.costUsd : null }))
+    .sort((a, b) => (b.costUsd ?? 0) - (a.costUsd ?? 0) || b.tokensIn + b.tokensOut - (a.tokensIn + a.tokensOut) || a.label.localeCompare(b.label));
+}
+
+function totals(ls: UsageLine[], cost: boolean): { costUsd: number | null; tokensIn: number; tokensOut: number } {
+  return {
+    costUsd: cost ? ls.reduce((sum, l) => sum + (l.costUsd ?? 0), 0) : null,
+    tokensIn: ls.reduce((sum, l) => sum + l.tokensIn, 0),
+    tokensOut: ls.reduce((sum, l) => sum + l.tokensOut, 0),
+  };
+}
+
+type PeriodKey = 'today' | 'week' | 'month';
+const PERIOD_DAYS: Record<PeriodKey, number> = { today: 1, week: 7, month: 30 };
+
 export class UsageStore {
   private days = dict<Day>();
-  /** How far each transcript has been read. Saved with the amounts, so neither gets ahead. */
+  /** How far each file of a provider has been read. Saved with the amounts, so neither gets ahead. */
   private files = dict<FileState>();
-  /** Display names of models, learnt from Claude Code's status reports. */
+  /** Display names of models, learnt from the providers' reports. */
   private names = dict<string>();
   /**
    * Per conversation, the stretch of its running cost that was counted from live status
-   * reports. Claude Code writes a conversation's totals into its transcript only now and
-   * then (when the session ends, mostly), so sessions running here are counted from their
-   * status reports as they go. Both sources speak of the same running total, so when the
-   * transcript later covers a stretch already counted live, that stretch is left out.
+   * reports. A tool may write a conversation's totals to its files only now and then (Claude
+   * Code does so mostly when the session ends), so sessions running here are counted from
+   * their status reports as they go. Both sources speak of the same running total, so when
+   * the files later cover a stretch already counted live, that stretch is left out.
    */
   private live = dict<{ from: number; to: number; at: number }>();
-  /** Plan limits per Claude account (see accounts.ts): two accounts never share a reading. */
-  private accounts = dict<AccountLimits>();
-  /** The account each session last reported with. Sessions do not outlive the server, so neither does this. */
-  private readonly sessionAccounts = new Map<string, string>();
+  /** Limit readings, by provider, then by account (NO_ACCOUNT for a provider without accounts). */
+  private limits = dict<Dict<Limits>>();
+  /** The provider and account each session last reported with. Sessions do not outlive the server, so neither does this. */
+  private readonly sessionAccounts = new Map<string, { provider: string; key: string }>();
   /** Last running totals seen per session. Sessions do not outlive the server, so neither do these. */
   private readonly baselines = new Map<string, Baseline>();
   /**
-   * Per session, the runs of Claude Code whose SessionStart said they began a new conversation
+   * Per session, the runs of the tool whose SessionStart said they began a new conversation
    * (source "startup"): a later run in the same shell that did counts from zero, not from its
    * first report. Sessions do not outlive the server, so neither does this.
    */
@@ -246,8 +301,10 @@ export class UsageStore {
   private dirty = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private readonly changeCbs: Array<() => void> = [];
+  private readonly providers: readonly UsageProvider[];
 
-  constructor(private readonly deps: { now: () => number; file: string }) {
+  constructor(private readonly deps: { now: () => number; file: string; providers?: readonly UsageProvider[] }) {
+    this.providers = deps.providers ?? USAGE_PROVIDERS;
     this.load();
   }
 
@@ -270,8 +327,9 @@ export class UsageStore {
       this.setAside('.newer');
       return;
     }
-    // An older file counted costs another way; mixing the two would count things twice.
-    if (raw.version !== FILE_VERSION) {
+    // Version 1 counted costs another way; mixing the two would count things twice.
+    const v2 = raw.version === 2;
+    if (raw.version !== FILE_VERSION && !v2) {
       this.setAside('.old');
       return;
     }
@@ -283,34 +341,85 @@ export class UsageStore {
         const from = amount(r.from);
         const to = amount(r.to);
         // A range saved before ranges were dated counts from now: it is guarded its full time.
-        const at = typeof r.at === 'number' && Number.isFinite(r.at) && r.at >= 0 ? r.at : this.deps.now();
-        if (from !== null && to !== null && to >= from) this.live[id] = { from, to, at };
+        const at = time(r.at) ?? this.deps.now();
+        // Before the key named the provider, the only conversations were Claude Code's.
+        if (from !== null && to !== null && to >= from) this.live[id.includes(':') ? id : liveKey(V2_PROVIDER, id)] = { from, to, at };
       }
     }
     if (isRecord(raw.days)) {
       for (const [key, d] of Object.entries(raw.days)) {
         if (!/^\d{4}-\d{2}-\d{2}$/.test(key) || !isRecord(d)) continue;
-        this.days[key] = { models: readAmounts(d.models), stories: readAmounts(d.stories) };
-        if (isRecord(d.wsl)) this.days[key].wsl = { models: readAmounts(d.wsl.models), stories: readAmounts(d.wsl.stories) };
+        const day = dict<Bucket>();
+        if (v2) day[V2_PROVIDER] = readBucket(d);
+        else for (const [provider, b] of Object.entries(d)) if (provider.length <= MAX_NAME) day[provider] = readBucket(b);
+        this.days[key] = day;
       }
     }
-    // Limits saved before they were kept per account (a single `limits`) are dropped: whose
-    // they were cannot be known, and the next report of each account brings them back.
-    if (isRecord(raw.accounts)) {
-      for (const [key, a] of Object.entries(raw.accounts)) {
-        if (!ACCOUNT_KEY.test(key) || !isRecord(a) || Object.keys(this.accounts).length >= MAX_ACCOUNTS) continue;
-        const fable = storedReading(a.fable);
-        this.accounts[key] = {
-          key,
-          label: text(a.label) ?? key,
-          fiveHour: storedReading(a.fiveHour),
-          sevenDay: storedReading(a.sevenDay),
-          ...(fable && { fable }),
+    if (v2) {
+      // Limits saved before they were kept per account (a single `limits`) are dropped: whose
+      // they were cannot be known, and the next report of each account brings them back.
+      if (isRecord(raw.accounts)) {
+        const provider = this.providers.find((x) => x.id === V2_PROVIDER);
+        const accounts = dict<Limits>();
+        for (const [key, a] of Object.entries(raw.accounts)) {
+          if (!provider?.accountKey?.test(key) || !isRecord(a) || Object.keys(accounts).length >= MAX_ACCOUNTS) continue;
+          const readings = dict<LimitReading>();
+          for (const [old, limit] of Object.entries(V2_LIMITS)) {
+            const r = storedReading(a[old]);
+            if (r) readings[limit] = r;
+          }
           // A time, not an amount: past the bound of amounts (see storedReading).
-          readAt: typeof a.readAt === 'number' && Number.isFinite(a.readAt) && a.readAt >= 0 ? a.readAt : null,
-        };
+          accounts[key] = { label: text(a.label) ?? key, readings, readAt: time(a.readAt) };
+        }
+        this.limits[V2_PROVIDER] = accounts;
+      }
+    } else if (isRecord(raw.limits)) {
+      for (const [provider, l] of Object.entries(raw.limits)) {
+        if (provider.length > MAX_NAME || !isRecord(l)) continue;
+        const accounts = dict<Limits>();
+        for (const [key, a] of Object.entries(isRecord(l.accounts) ? l.accounts : {})) {
+          if (key.length <= MAX_NAME && Object.keys(accounts).length < MAX_ACCOUNTS) accounts[key] = readLimits(a);
+        }
+        this.limits[provider] = accounts;
       }
     }
+    if (this.pruneLimits()) this.dirty = true;
+    // Written again in the current version at the next save.
+    if (v2) this.dirty = true;
+  }
+
+  /**
+   * Forgets limit readings whose window ended more than SEEN_DAYS ago, and the accounts that
+   * no session uses, with no reading in force or ended in the last ACCOUNT_KEEP_MS; at most
+   * MAX_ACCOUNTS are kept per provider, those read last. Whether anything was removed.
+   */
+  private pruneLimits(): boolean {
+    const now = this.deps.now();
+    const oldest = now - SEEN_DAYS * DAY_MS;
+    const latest = (l: Limits): number => Math.max(0, ...Object.values(l.readings).map((r) => r.resetsAt));
+    const inUse = new Set([...this.sessionAccounts.values()].map((x) => `${x.provider}\0${x.key}`));
+    let removed = false;
+    for (const [provider, accounts] of Object.entries(this.limits)) {
+      for (const [key, l] of Object.entries(accounts)) {
+        for (const [limit, r] of Object.entries(l.readings)) {
+          if (r.resetsAt < oldest) {
+            delete l.readings[limit];
+            removed = true;
+          }
+        }
+        if (Object.keys(l.readings).length === 0 || (key !== NO_ACCOUNT && !inUse.has(`${provider}\0${key}`) && latest(l) < now - ACCOUNT_KEEP_MS)) {
+          delete accounts[key];
+          removed = true;
+        }
+      }
+      const keys = Object.keys(accounts).sort((x, y) => (accounts[y]!.readAt ?? 0) - (accounts[x]!.readAt ?? 0));
+      for (const key of keys.slice(MAX_ACCOUNTS)) {
+        delete accounts[key];
+        removed = true;
+      }
+      if (Object.keys(accounts).length === 0) delete this.limits[provider];
+    }
+    return removed;
   }
 
   private setAside(suffix: string): void {
@@ -333,34 +442,39 @@ export class UsageStore {
     return incoming.resetsAt >= stored.resetsAt;
   }
 
-  /** Takes one status payload of a session, with the story the session is in right now. */
+  /** The amounts of a provider on a day, created empty if need be. */
+  private bucket(key: string, provider: string): Bucket {
+    const day = (this.days[key] ??= dict<Bucket>());
+    return (day[provider] ??= { models: dict<Amounts>(), stories: dict<Amounts>() });
+  }
+
+  /** The place of a provider's amounts that sessions inside WSL account for, created empty if need be. */
+  private wslBucket(bucket: Bucket): { models: Dict<Amounts>; stories: Dict<Amounts> } {
+    return (bucket.wsl ??= { models: dict<Amounts>(), stories: dict<Amounts>() });
+  }
+
+  /** Takes one status report of a session, with the story the session is in right now. */
   record(
     sessionId: string,
-    p: StatusPayload,
-    ctx: {
-      storyId: string | null;
-      storyName: string | null;
-      resumed?: boolean;
-      conversationId?: string | null;
-      wsl?: boolean;
-      /** The Claude account the session is logged in to; null when it could not say. */
-      account?: { key: string; label: string } | null;
-      /** The run of Claude Code that sent the report (SHELLYARD_RUN), when it says. */
-      run?: string | null;
-    },
+    p: StatusReport,
+    ctx: ReportContext,
   ): void {
+    const known = this.providers.find((x) => x.id === p.provider);
+    // A report of a provider this version does not know is dropped: nothing of it is stored.
+    if (!known) return;
     const now = this.deps.now();
+    const provider = known.id;
     let changed = false;
 
-    // On resume Claude Code restores the running totals of the conversation's earlier runs.
+    // On resume a tool may restore the running totals of the conversation's earlier runs.
     // Those were counted (or predate ShellYard): the first report only sets where to count from.
-    // A later Claude Code started in the same shell (a shell kept open after the first one ended)
-    // is a run of its own: its totals are not the previous run's, and when it continues another
-    // conversation they hold that conversation's earlier runs. Its first report, like a resumed
-    // session's, only sets where to count from.
-    const known = this.baselines.get(sessionId);
+    // A later run of the tool started in the same shell (a shell kept open after the first one
+    // ended) is a run of its own: its totals are not the previous run's, and when it continues
+    // another conversation they hold that conversation's earlier runs. Its first report, like a
+    // resumed session's, only sets where to count from.
+    const prior = this.baselines.get(sessionId);
     const run = ctx.run || undefined;
-    const newRun = known !== undefined && run !== undefined && known.run !== undefined && known.run !== run;
+    const newRun = prior !== undefined && run !== undefined && prior.run !== undefined && prior.run !== run;
     // A new run said to have begun a new conversation has nothing of earlier runs in its totals:
     // all it reports is its own, what it spent before its first report included.
     const freshRun = newRun && this.freshRuns.get(sessionId)?.has(run!) === true;
@@ -371,9 +485,9 @@ export class UsageStore {
     const zero = { costUsd: 0, tokensIn: 0, tokensOut: 0 };
     const base = freshRun
       ? zero
-      : (known === undefined && ctx.resumed) || newRun
+      : (prior === undefined && ctx.resumed) || newRun
         ? { costUsd: p.costUsd ?? 0, tokensIn: p.tokensIn ?? 0, tokensOut: p.tokensOut ?? 0 }
-        : (known ?? zero);
+        : (prior ?? zero);
     // A running total lower than the last one seen means the count restarted (a compacted or
     // resumed session), and an enormous jump means the counter is broken: either way take it
     // as the new baseline and add nothing. Never a negative amount, never an absurd one.
@@ -385,12 +499,11 @@ export class UsageStore {
     const cost = step(p.costUsd, base.costUsd, MAX_COST_STEP);
     const tin = step(p.tokensIn, base.tokensIn, MAX_TOKEN_STEP);
     const tout = step(p.tokensOut, base.tokensOut, MAX_TOKEN_STEP);
-    this.baselines.set(sessionId, { costUsd: cost.next, tokensIn: tin.next, tokensOut: tout.next, run: run ?? known?.run });
+    this.baselines.set(sessionId, { costUsd: cost.next, tokensIn: tin.next, tokensOut: tout.next, run: run ?? prior?.run });
     if (cost.delta > 0) this.spentBySession.set(sessionId, (this.spentBySession.get(sessionId) ?? 0) + cost.delta);
 
     if (cost.delta > 0 || tin.delta > 0 || tout.delta > 0) {
-      const key = dayKey(now);
-      const day = (this.days[key] ??= { models: dict<Amounts>(), stories: dict<Amounts>() });
+      const day = this.bucket(dayKey(now), provider);
       const add = (bucket: Dict<Amounts>, k: string, label: string): void => {
         const a = (bucket[k] ??= { label, tokensIn: 0, tokensOut: 0, costUsd: 0 });
         a.label = label;
@@ -404,28 +517,26 @@ export class UsageStore {
       add(day.stories, storyId, storyLabel);
       if (ctx.wsl) {
         // Counted a second time apart, so that the view can tell WSL from the machine itself.
-        const inWsl = (day.wsl ??= { models: dict<Amounts>(), stories: dict<Amounts>() });
+        const inWsl = this.wslBucket(day);
         add(inWsl.models, p.modelId ?? 'unknown', p.modelName ?? p.modelId ?? 'Unknown model');
         add(inWsl.stories, storyId, storyLabel);
       }
       if (ctx.conversationId && cost.delta > 0) {
         // The stretch of the running total just counted: from where this report started.
-        const range = this.live[ctx.conversationId];
+        const key = liveKey(provider, ctx.conversationId);
+        const range = this.live[key];
         if (range) {
           range.from = Math.min(range.from, base.costUsd);
           range.to = Math.max(range.to, cost.next);
           range.at = now;
         } else {
-          this.live[ctx.conversationId] = { from: base.costUsd, to: cost.next, at: now };
+          this.live[key] = { from: base.costUsd, to: cost.next, at: now };
         }
       }
       changed = true;
     }
 
-    // Limits are kept only for a session that says which account it is logged in to: put
-    // anywhere else, they could be another account's.
-    const who = ctx.account && ACCOUNT_KEY.test(ctx.account.key) ? ctx.account : null;
-    if (who && this.recordLimits(sessionId, who, p, now)) changed = true;
+    if (this.recordLimits(sessionId, known, p, ctx.account ?? null, now)) changed = true;
 
     if (changed) {
       this.dirty = true;
@@ -434,41 +545,63 @@ export class UsageStore {
     }
   }
 
-  /** Takes the limit readings of a report into its account's; returns whether anything changed. */
-  private recordLimits(sessionId: string, who: { key: string; label: string }, p: StatusPayload, now: number): boolean {
-    let changed = false;
-    if (this.sessionAccounts.get(sessionId) !== who.key) {
-      this.sessionAccounts.set(sessionId, who.key);
-      changed = true;
+  /**
+   * Takes the limit readings of a report into the account's they belong to; returns whether
+   * anything changed. A provider whose limits belong to accounts keeps them only for a session
+   * that says which account it is logged in to: put anywhere else, they could be another's.
+   */
+  private recordLimits(sessionId: string, provider: UsageProvider, p: StatusReport, account: { key: string; label: string } | null, now: number): boolean {
+    let who: { key: string; label: string };
+    if (provider.accountKey) {
+      if (!account || !provider.accountKey.test(account.key)) return false;
+      who = { key: account.key, label: account.label.slice(0, MAX_NAME) };
+    } else {
+      who = { key: NO_ACCOUNT, label: provider.label };
     }
-    const known = this.accounts[who.key];
-    const held: AccountLimits = known ?? { key: who.key, label: who.label.slice(0, MAX_NAME), fiveHour: null, sevenDay: null, readAt: null };
-    const five = this.accept(p.fiveHour, held.fiveHour, now) ? p.fiveHour : held.fiveHour;
-    const seven = this.accept(p.sevenDay, held.sevenDay, now) ? p.sevenDay : held.sevenDay;
-    const storedFable = held.fable ?? null;
-    const fable = this.accept(p.fable ?? null, storedFable, now) ? p.fable! : storedFable;
-    const accepted =
-      (five === p.fiveHour && p.fiveHour !== null) || (seven === p.sevenDay && p.sevenDay !== null) || (p.fable !== undefined && fable === p.fable);
+    let changed = false;
+    if (provider.accountKey) {
+      const was = this.sessionAccounts.get(sessionId);
+      if (was?.provider !== provider.id || was.key !== who.key) {
+        this.sessionAccounts.set(sessionId, { provider: provider.id, key: who.key });
+        changed = true;
+      }
+    }
+    const declared = new Set(provider.limits.map((l) => l.key));
+    const accounts = (this.limits[provider.id] ??= dict<Limits>());
+    const known = accounts[who.key];
+    const held: Limits = known ?? { label: who.label, readings: dict<LimitReading>(), readAt: null };
+    let accepted = false;
+    let moved = false;
+    const readings = { ...held.readings };
+    for (const [key, incoming] of Object.entries(p.limits)) {
+      if (!declared.has(key)) continue;
+      const stored = held.readings[key] ?? null;
+      if (!incoming || !this.accept(incoming, stored, now)) continue;
+      accepted = true;
+      if (!sameReading(incoming, stored)) moved = true;
+      readings[key] = incoming;
+    }
     if (accepted) {
-      const label = who.label.slice(0, MAX_NAME);
-      if (!known || !sameReading(five, held.fiveHour) || !sameReading(seven, held.sevenDay) || !sameReading(fable, storedFable) || held.label !== label) changed = true;
-      // Fable's reading is kept only while there is one, so summaries without it stay as they were.
-      this.accounts[who.key] = { key: who.key, label, fiveHour: five, sevenDay: seven, ...(fable && { fable }), readAt: now };
-      this.pruneAccounts(now);
+      if (!known || moved || held.label !== who.label) changed = true;
+      accounts[who.key] = { label: who.label, readings: Object.assign(dict<LimitReading>(), readings), readAt: now };
+      if (this.pruneLimits()) changed = true;
+    } else if (!known && Object.keys(accounts).length === 0) {
+      delete this.limits[provider.id];
     }
     return changed;
   }
 
-  /** How far a transcript has been read; null if never. */
+  /** How far a file has been read; null if never. */
   fileState(file: string): FileState | null {
     return this.files[file] ?? null;
   }
 
   /**
-   * Takes what a read of a transcript found: the amounts, and the point reached. Both are
-   * recorded together, so that a restart neither loses an amount nor counts it twice.
+   * Takes what a read of a provider's file found: the amounts, and the point reached. Both
+   * are recorded together, so that a restart neither loses an amount nor counts it twice.
    */
   applyScan(
+    provider: string,
     file: string,
     state: FileState,
     amounts: ScannedAmount[],
@@ -476,12 +609,14 @@ export class UsageStore {
     conversationId: string | null = null,
     spans: CostSpan[] = [],
   ): void {
+    if (!this.providers.some((x) => x.id === provider)) return;
     this.files[file] = state;
     this.dirty = true;
     // The part of each step that the live reports of this conversation already counted is
     // left out: the step moved the running total from span.before to span.after, and the
     // reports covered range.from to range.to.
-    const range = conversationId ? this.live[conversationId] : undefined;
+    const liveId = conversationId ? liveKey(provider, conversationId) : null;
+    const range = liveId ? this.live[liveId] : undefined;
     if (range) {
       amounts = amounts
         .map((a, i) => {
@@ -492,13 +627,13 @@ export class UsageStore {
           return { ...a, costUsd: a.costUsd * keep, tokensIn: Math.round(a.tokensIn * keep), tokensOut: Math.round(a.tokensOut * keep) };
         })
         .filter((a) => a.costUsd > 1e-9 || a.tokensIn > 0 || a.tokensOut > 0);
-      // Once the transcript has passed the stretch counted live, there is nothing left to guard.
-      if (spans.some((s) => s.after >= range.to)) delete this.live[conversationId!];
+      // Once the file has passed the stretch counted live, there is nothing left to guard.
+      if (spans.some((s) => s.after >= range.to)) delete this.live[liveId!];
     }
     const storyId = story.storyId ? story.storyId.slice(0, MAX_NAME) : '';
     const storyLabel = storyId ? (story.storyName ?? storyId).slice(0, MAX_NAME) : NO_STORY_LABEL;
     for (const a of amounts) {
-      const day = (this.days[dayKey(a.at)] ??= { models: dict<Amounts>(), stories: dict<Amounts>() });
+      const day = this.bucket(dayKey(a.at), provider);
       for (const [bucket, key, label] of [
         [day.models, a.modelId, a.modelId],
         [day.stories, storyId, storyLabel],
@@ -514,7 +649,7 @@ export class UsageStore {
     if (amounts.length > 0) for (const cb of this.changeCbs) cb();
   }
 
-  /** Remembers what Claude Code calls a model, to show that in place of its id. */
+  /** Remembers what a provider calls a model, to show that in place of its id. */
   learnModelName(id: string | null, name: string | null): void {
     if (!id || !name || this.names[id] === name) return;
     this.names[id] = name;
@@ -524,7 +659,7 @@ export class UsageStore {
   }
 
   /**
-   * How a run of Claude Code in a session began, from its SessionStart hook: `fresh` when it
+   * How a run of a tool in a session began, from its SessionStart hook: `fresh` when it
    * started a new conversation (source "startup"), not when it continued one. Only a few runs are
    * kept per session: a run is asked about at its first report, just after it starts.
    */
@@ -560,68 +695,108 @@ export class UsageStore {
     return this.baselines.has(sessionId) || this.spentBySession.has(sessionId) ? (this.spentBySession.get(sessionId) ?? 0) : null;
   }
 
-  /** Keeps the accounts in use or with a reading in force or ended recently; at most MAX_ACCOUNTS. */
-  private pruneAccounts(now: number): void {
-    const latest = (a: AccountLimits): number => Math.max(a.fiveHour?.resetsAt ?? 0, a.sevenDay?.resetsAt ?? 0, a.fable?.resetsAt ?? 0);
-    const inUse = new Set(this.sessionAccounts.values());
-    for (const [key, a] of Object.entries(this.accounts)) if (!inUse.has(key) && latest(a) < now - ACCOUNT_KEEP_MS) delete this.accounts[key];
-    const keys = Object.values(this.accounts)
-      .sort((a, b) => (b.readAt ?? 0) - (a.readAt ?? 0))
-      .map((a) => a.key);
-    for (const key of keys.slice(MAX_ACCOUNTS)) delete this.accounts[key];
-  }
-
-  /** Today plus the previous `days - 1` calendar days. */
-  private period(days: number): UsagePeriod {
+  /** The amounts of a provider over today plus the previous `days - 1` calendar days. */
+  private amounts(provider: string, days: number): Bucket {
     const now = this.deps.now();
-    const models = dict<Amounts>();
-    const stories = dict<Amounts>();
-    const wslModels = dict<Amounts>();
-    const wslStories = dict<Amounts>();
-    const merge = (into: Dict<Amounts>, from: Dict<Amounts>): void => {
-      for (const [key, a] of Object.entries(from)) {
-        // Days are visited newest first, so the first label seen is the current name.
-        const t = (into[key] ??= { label: a.label, tokensIn: 0, tokensOut: 0, costUsd: 0 });
-        t.tokensIn += a.tokensIn;
-        t.tokensOut += a.tokensOut;
-        t.costUsd += a.costUsd;
-      }
-    };
+    const out: Bucket = { models: dict<Amounts>(), stories: dict<Amounts>() };
     for (let i = 0; i < days; i++) {
-      const day = this.days[dayKey(now, i)];
-      if (!day) continue;
-      merge(models, day.models);
-      merge(stories, day.stories);
-      if (day.wsl) {
-        merge(wslModels, day.wsl.models);
-        merge(wslStories, day.wsl.stories);
+      const bucket = this.days[dayKey(now, i)]?.[provider];
+      if (!bucket) continue;
+      merge(out.models, bucket.models);
+      merge(out.stories, bucket.stories);
+      if (bucket.wsl) {
+        const inWsl = this.wslBucket(out);
+        merge(inWsl.models, bucket.wsl.models);
+        merge(inWsl.stories, bucket.wsl.stories);
       }
     }
-    const lines = (bucket: Dict<Amounts>): UsageLine[] =>
-      Object.entries(bucket)
-        .map(([key, a]) => ({ key, label: a.label, tokensIn: a.tokensIn, tokensOut: a.tokensOut, costUsd: a.costUsd }))
-        .sort((a, b) => b.costUsd - a.costUsd || a.label.localeCompare(b.label));
-    const named = (bucket: Dict<Amounts>): UsageLine[] => lines(bucket).map((l) => ({ ...l, label: this.names[l.key] ?? l.label }));
-    const total = (ls: UsageLine[]): number => ls.reduce((sum, l) => sum + l.costUsd, 0);
+    return out;
+  }
+
+  private period(provider: UsageProvider, days: number): UsagePeriod {
+    const { models, stories, wsl } = this.amounts(provider.id, days);
+    const cost = provider.reportsCost;
+    const named = (bucket: Dict<Amounts>): UsageLine[] => lines(bucket, cost).map((l) => ({ ...l, label: this.names[l.key] ?? l.label }));
     const byModel = named(models);
-    const inWsl = named(wslModels);
+    const inWsl = wsl ? named(wsl.models) : [];
     return {
-      costUsd: total(byModel),
+      ...totals(byModel, cost),
       byModel,
-      byStory: lines(stories),
-      ...(inWsl.length > 0 && { wsl: { costUsd: total(inWsl), byModel: inWsl, byStory: lines(wslStories) } }),
+      byStory: lines(stories, cost),
+      ...(wsl && inWsl.length > 0 && { wsl: { costUsd: totals(inWsl, cost).costUsd, byModel: inWsl, byStory: lines(wsl.stories, cost) } }),
     };
+  }
+
+  /** The figures of the providers seen, totalled: tokens of all, cost of those that report one. */
+  private combined(seen: readonly ProviderUsage[], key: PeriodKey): CombinedPeriod {
+    const stories = dict<Amounts>();
+    // The areas to which a provider that reports a cost contributed: the others have none to show.
+    const withCost = new Set<string>();
+    const now = this.deps.now();
+    // Day by day, newest first, so that the first label seen of an area is its current name,
+    // whichever provider it came from.
+    for (let i = 0; i < PERIOD_DAYS[key]; i++) {
+      for (const p of seen) {
+        const bucket = this.days[dayKey(now, i)]?.[p.id];
+        if (!bucket) continue;
+        merge(stories, bucket.stories, p.reportsCost);
+        if (p.reportsCost) for (const k of Object.keys(bucket.stories)) withCost.add(k);
+      }
+    }
+    const anyCost = seen.some((p) => p.reportsCost);
+    const byStory = lines(stories, anyCost).map((l) => (withCost.has(l.key) ? l : { ...l, costUsd: null }));
+    const byProvider: UsageLine[] = seen.map((p) => ({ key: p.id, label: p.label, tokensIn: p[key].tokensIn, tokensOut: p[key].tokensOut, costUsd: p[key].costUsd }));
+    return { ...totals(byProvider, anyCost), byProvider, byStory };
+  }
+
+  /** Whether a provider has anything to show: amounts in the last 30 days, or a limit reading. */
+  private seen(provider: string): boolean {
+    const now = this.deps.now();
+    const oldest = now - SEEN_DAYS * DAY_MS;
+    for (const l of Object.values(this.limits[provider] ?? {})) if (Object.values(l.readings).some((r) => r.resetsAt >= oldest)) return true;
+    for (let i = 0; i < SEEN_DAYS; i++) if (this.days[dayKey(now, i)]?.[provider]) return true;
+    return false;
+  }
+
+  /** The limits a provider declares, with the readings of one account; optional ones only while read. */
+  private limitsOf(p: UsageProvider, l: Limits | undefined): UsageLimit[] {
+    return p.limits.map((d) => ({ ...d, reading: l?.readings[d.key] ?? null })).filter((d) => !d.optional || d.reading !== null);
   }
 
   summary(): UsageSummary {
+    const providers: ProviderUsage[] = this.providers.map((p) => {
+      const held = this.limits[p.id] ?? {};
+      // Most recently read first.
+      const byRead = Object.entries(held).sort((a, b) => (b[1].readAt ?? 0) - (a[1].readAt ?? 0));
+      const accounts: AccountLimits[] = p.accountKey ? byRead.map(([key, l]) => ({ key, label: l.label || key, limits: this.limitsOf(p, l), readAt: l.readAt })) : [];
+      const latest = byRead[0]?.[1];
+      const sessionAccounts: Record<string, string> = {};
+      for (const [id, x] of this.sessionAccounts) if (x.provider === p.id) sessionAccounts[id] = x.key;
+      return {
+        id: p.id,
+        label: p.label,
+        reportsCost: p.reportsCost,
+        about: p.about,
+        seen: this.seen(p.id),
+        limits: this.limitsOf(p, latest),
+        limitsReadAt: latest?.readAt ?? null,
+        accounts,
+        sessionAccounts,
+        today: this.period(p, PERIOD_DAYS.today),
+        week: this.period(p, PERIOD_DAYS.week),
+        month: this.period(p, PERIOD_DAYS.month),
+      };
+    });
+    const seen = providers.filter((p) => p.seen);
     return {
-      accounts: Object.values(this.accounts)
-        .map((a) => ({ ...a }))
-        .sort((a, b) => (b.readAt ?? 0) - (a.readAt ?? 0)),
-      sessionAccounts: Object.fromEntries(this.sessionAccounts),
-      today: this.period(1),
-      week: this.period(7),
-      month: this.period(30),
+      providers,
+      all: {
+        scope: seen.map((p) => p.label),
+        costScope: seen.filter((p) => p.reportsCost).map((p) => p.label),
+        today: this.combined(seen, 'today'),
+        week: this.combined(seen, 'week'),
+        month: this.combined(seen, 'month'),
+      },
     };
   }
 
@@ -647,6 +822,7 @@ export class UsageStore {
   flush(): void {
     clearTimeout(this.timer);
     this.timer = undefined;
+    if (this.pruneLimits()) this.dirty = true;
     if (!this.dirty) return;
     const oldest = dayKey(this.deps.now(), KEEP_DAYS);
     for (const key of Object.keys(this.days)) if (key < oldest) delete this.days[key];
@@ -656,9 +832,9 @@ export class UsageStore {
     for (const [id, r] of Object.entries(this.live)) if (r.at < liveCutoff) delete this.live[id];
     try {
       const tmp = `${this.deps.file}.tmp`;
-      // Transcripts no longer on disk need no reading position kept.
+      // Files no longer on disk need no reading position kept.
       for (const file of Object.keys(this.files)) if (!existsSync(file)) delete this.files[file];
-      writeFileSync(tmp, JSON.stringify({ version: FILE_VERSION, days: this.days, accounts: this.accounts, files: this.files, names: this.names, live: this.live }, null, 1));
+      writeFileSync(tmp, JSON.stringify({ version: FILE_VERSION, days: this.days, limits: Object.fromEntries(Object.entries(this.limits).map(([provider, accounts]) => [provider, { accounts }])), files: this.files, names: this.names, live: this.live }, null, 1));
       renameSync(tmp, this.deps.file);
       this.dirty = false;
     } catch {

@@ -35,7 +35,8 @@ import { LocateTimeout, type WslConversations } from './wsl-conversations.js';
 import { ScheduleError, type ScheduleStore } from './schedules.js';
 import type { SessionManager } from './session-manager.js';
 import type { StoryInput, StoryStore } from './stories.js';
-import { parseStatusPayload, type UsageStore } from './usage.js';
+import { parseClaudeStatus } from './claude-usage.js';
+import type { UsageStore } from './usage.js';
 import type { AccountResolver } from './accounts.js';
 
 export interface HttpDeps {
@@ -493,7 +494,7 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
       const given = req.headers['x-shellyard-hook-token'];
       if (typeof given !== 'string' || !safeEqual(given, deps.hookToken)) throw new HttpError(403, 'Forbidden');
       const rawStatus = await readJson(req);
-      const payload = parseStatusPayload(rawStatus);
+      const payload = parseClaudeStatus(rawStatus);
       if (!payload) throw new HttpError(400, 'Not a status payload');
       const id = decodeId(statusMatch[1]!);
       // An exited session may still deliver its last figures; an unknown one is refused.

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { resolveBarLimits, resolveEffects } from '../../src/web/effects.js';
-import { accountFor, clockLabel, durationLabel, formatTokens, formatUsd, limitDisplay, needleAngle, odometerDigits, revLevel, zoneOf } from '../../src/web/gauges.js';
+import { accountFor, clockLabel, durationLabel, formatCost, formatTokens, formatUsd, limitDisplay, limitsProvider, needleAngle, odometerDigits, revLevel, zoneOf } from '../../src/web/gauges.js';
+import type { ProviderUsage, UsageSummary } from '../../src/shared/types.js';
 
 describe('needleAngle', () => {
   it('sweeps 240 degrees, from -120 at zero to +120 at full scale', () => {
@@ -113,6 +114,55 @@ describe('effects', () => {
   });
 });
 
+describe('formatCost', () => {
+  it('says when a provider reports no cost, rather than showing zero', () => {
+    expect(formatCost(null)).toBe('not reported');
+    expect(formatCost(0)).toBe('$0.00');
+    expect(formatCost(3.456)).toBe('$3.46');
+  });
+});
+
+describe('limitsProvider', () => {
+  const period = { costUsd: 0, tokensIn: 0, tokensOut: 0, byModel: [], byStory: [] };
+  const provider = (id: string, reading: boolean): ProviderUsage => ({
+    id,
+    label: id,
+    reportsCost: true,
+    about: '',
+    seen: reading,
+    limits: [{ key: 'k', label: 'K', short: 'K', hero: true, reading: reading ? { usedPercentage: 5, resetsAt: 1 } : null }],
+    limitsReadAt: reading ? 1 : null,
+    accounts: [],
+    sessionAccounts: {},
+    today: period,
+    week: period,
+    month: period,
+  });
+  const summary = (...providers: ProviderUsage[]): UsageSummary => ({
+    providers,
+    all: { scope: [], costScope: [], today: { tokensIn: 0, tokensOut: 0, costUsd: null, byProvider: [], byStory: [] }, week: { tokensIn: 0, tokensOut: 0, costUsd: null, byProvider: [], byStory: [] }, month: { tokensIn: 0, tokensOut: 0, costUsd: null, byProvider: [], byStory: [] } },
+  });
+
+  const open = (id: string, resetsAt: number): ProviderUsage => {
+    const p = provider(id, true);
+    p.limits[0]!.reading = { usedPercentage: 5, resetsAt };
+    return p;
+  };
+
+  it('shows the first provider with a reading of an open window, else the main one', () => {
+    expect(limitsProvider(summary(provider('a', false), open('b', 200)), 100).id).toBe('b');
+    expect(limitsProvider(summary(provider('a', false), provider('b', false)), 100).id).toBe('a');
+  });
+  it('prefers a window still open to an expired reading of an earlier provider', () => {
+    expect(limitsProvider(summary(open('a', 50), open('b', 200)), 100).id).toBe('b');
+    expect(limitsProvider(summary(provider('a', false), open('b', 50)), 100).id).toBe('a');
+  });
+  it("draws the main provider's declared limits with no readings until the first message", () => {
+    const p = limitsProvider(null, 100);
+    expect(p.limits.map((l) => [l.key, l.reading])).toEqual([['seven_day', null], ['five_hour', null]]);
+  });
+});
+
 describe('clockLabel', () => {
   it('gives the time of day for today, and the weekday too for another day', () => {
     const now = new Date(2026, 11, 4, 10, 0).getTime();
@@ -122,7 +172,7 @@ describe('clockLabel', () => {
 });
 
 describe('accountFor', () => {
-  const acc = (key: string, readAt: number) => ({ key, label: key, fiveHour: null, sevenDay: null, readAt });
+  const acc = (key: string, readAt: number) => ({ key, label: key, limits: [], readAt });
   const usage = { accounts: [acc('a:new', 2), acc('a:old', 1)], sessionAccounts: { s1: 'a:old', s2: 'a:gone' } };
 
   it("shows the account of the session looked at, else the one read last, else none", () => {

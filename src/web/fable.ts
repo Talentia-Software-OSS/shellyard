@@ -22,14 +22,14 @@ export interface FableShare {
 }
 
 /** Fable's totals and share in one period; null when no Fable model was used in it. */
-export function fableShare(period: UsagePeriod): FableShare | null {
+export function fableShare(period: Pick<UsagePeriod, 'costUsd' | 'byModel'>): FableShare | null {
   const models = period.byModel.filter(isFable);
   if (models.length === 0) return null;
   const sum = (lines: UsageLine[], pick: (l: UsageLine) => number): number => lines.reduce((s, l) => s + (Number.isFinite(pick(l)) ? pick(l) : 0), 0);
-  const costUsd = sum(models, (l) => l.costUsd);
+  const costUsd = sum(models, (l) => l.costUsd ?? 0);
   const tokensIn = sum(models, (l) => l.tokensIn);
   const tokensOut = sum(models, (l) => l.tokensOut);
-  const allCost = sum(period.byModel, (l) => l.costUsd);
+  const allCost = sum(period.byModel, (l) => l.costUsd ?? 0);
   const allTokens = sum(period.byModel, (l) => l.tokensIn + l.tokensOut);
   const ratio = (part: number, whole: number): number => (whole > 0 ? Math.min(1, Math.max(0, part / whole)) : 0);
   return { costUsd, tokensIn, tokensOut, costShare: ratio(costUsd, allCost), tokenShare: ratio(tokensIn + tokensOut, allTokens), models };
