@@ -25,6 +25,9 @@ export interface RestoreEntry {
   background?: TerminalBackground | null;
   /** The font it had; absent in lists saved before fonts could be chosen. */
   font?: TerminalFont | null;
+  /** Whether the user chose the name and the colour; absent in lists saved before they were kept. */
+  named?: boolean;
+  coloured?: boolean;
 }
 
 const FILE_VERSION = 1;
@@ -51,6 +54,8 @@ function toEntry(v: unknown): RestoreEntry | null {
     conversationId: str(o.conversationId),
     background: normalizeBackground(o.background),
     font: normalizeFont(o.font),
+    ...(typeof o.named === 'boolean' ? { named: o.named } : {}),
+    ...(typeof o.coloured === 'boolean' ? { coloured: o.coloured } : {}),
   };
 }
 
@@ -82,7 +87,12 @@ export function saveRestorable(file: string, entries: RestoreEntry[]): void {
  */
 export function reopenEntry(manager: SessionManager, e: RestoreEntry, findConversation: (id: string) => Conversation | null): SessionInfo {
   const resume = e.kind === 'claude' && e.conversationId && findConversation(e.conversationId) ? e.conversationId : undefined;
-  const known = manager.profiles().some((p) => p.id === e.profileId);
+  const profile = manager.profiles().find((p) => p.id === e.profileId);
+  const known = profile !== undefined;
+  // Lists saved before the choice was kept: a name or colour equal to the default was not chosen.
+  const story = e.storyId ? manager.storyOf(e.storyId) : undefined;
+  const named = e.named ?? !(profile && e.name === profile.name);
+  const coloured = e.coloured ?? e.color !== (story?.color || profile?.color);
   return manager.create({
     kind: e.kind,
     // A profile deleted in the meantime is not a reason to lose the session.
@@ -98,6 +108,8 @@ export function reopenEntry(manager: SessionManager, e: RestoreEntry, findConver
     // What the session looked like is part of what comes back.
     background: e.background ?? null,
     font: e.font ?? null,
+    named,
+    coloured,
   });
 }
 

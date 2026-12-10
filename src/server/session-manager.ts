@@ -286,8 +286,8 @@ export class SessionManager {
       asked: null,
       pendingCommand: null,
       ready: false,
-      named: (req.name ?? '').trim() !== '',
-      coloured: (req.color ?? '').trim() !== '' || !!story?.color,
+      named: req.named ?? (req.name ?? '').trim() !== '',
+      coloured: req.coloured ?? ((req.color ?? '').trim() !== '' || !!story?.color),
     };
     this.entries.set(id, entry);
 
@@ -559,6 +559,11 @@ export class SessionManager {
     if (changed || force) this.emitChange();
   }
 
+  /** The story with this id, if it still exists. */
+  storyOf(id: string): Story | undefined {
+    return this.story(id);
+  }
+
   private story(id: string): Story | undefined {
     return this.deps.stories?.().find((s) => s.id === id);
   }
@@ -646,6 +651,8 @@ export class SessionManager {
       conversationId: e.conversationId,
       background: e.info.background,
       font: e.info.font,
+      named: e.named,
+      coloured: e.coloured,
     };
   }
 

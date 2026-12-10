@@ -117,9 +117,9 @@ describe('sessions and conversations', () => {
       mgr.create({ kind: 'shell', command: 'definitely-not-a-command', cwd: work });
       const entries = mgr.restorable();
       expect(entries).toEqual([
-        { kind: 'shell', profileId: null, name: 'build', color: '#123456', cwd: work, command: node, args: ['-i'], storyId: null, model: null, conversationId: null, background: null, font: null },
+        { kind: 'shell', profileId: null, name: 'build', color: '#123456', cwd: work, command: node, args: ['-i'], storyId: null, model: null, conversationId: null, background: null, font: null, named: true, coloured: true },
         // The model to launch with is the one that was asked for, not the display name reported later.
-        { kind: 'claude', profileId: 'builtin-claude', name: 'Claude Code', color: '#d97757', cwd: work, command: node, args: [], storyId: null, model: 'opus', conversationId: claude.id, background: null, font: null },
+        { kind: 'claude', profileId: 'builtin-claude', name: 'Claude Code', color: '#d97757', cwd: work, command: node, args: [], storyId: null, model: 'opus', conversationId: claude.id, background: null, font: null, named: false, coloured: false },
       ]);
       expect(entries.some((e) => e.name === gone.name && e.command === node && e.args.length === 0 && e.kind === 'shell' && e.color === '#888888')).toBe(false);
       expect(shell.id).toBeTruthy();

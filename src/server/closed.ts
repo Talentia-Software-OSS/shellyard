@@ -46,6 +46,8 @@ function toStored(v: unknown): Stored | null {
     conversationId: str(o.conversationId),
     background: normalizeBackground(o.background),
     font: normalizeFont(o.font),
+    ...(typeof o.named === 'boolean' ? { named: o.named } : {}),
+    ...(typeof o.coloured === 'boolean' ? { coloured: o.coloured } : {}),
   };
 }
 

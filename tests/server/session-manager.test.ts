@@ -2,6 +2,7 @@ import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { defaultConfig, type Config } from '../../src/server/config.js';
+import { reopenEntry, type RestoreEntry } from '../../src/server/restore.js';
 import { mapIntoWorktree, SessionManager } from '../../src/server/session-manager.js';
 import type { HookRequest } from '../../src/server/claude-launch.js';
 import type { Profile, SessionInfo, Story, WorktreeListing } from '../../src/shared/types.js';
@@ -1266,6 +1267,38 @@ describe('SessionManager restart', () => {
     mgr.update(renamed.id, { name: 'Renamed', color: '#654321' });
     ptys.last().exit(0);
     expect(mgr.restart(renamed.id, shellProfile)).toMatchObject({ kind: 'shell', name: 'Renamed', color: '#654321' });
+  });
+
+  it('keeps whether the name and colour were chosen through a save and a restore', () => {
+    const agent: Profile = { id: 'ag', name: 'Agent', kind: 'claude', command: node, args: [], cwd: '', color: '#d97757', env: {}, model: null };
+    const restored = new SessionManager({
+      ptyFactory: ptys.factory,
+      now: new FakeClock().now,
+      config: () => ({ ...defaultConfig(), profiles: [agent] }),
+      port: 7717,
+      hookToken: 't',
+      hookScriptPath: '/h.js',
+      statusScriptPath: '/s.js',
+      builtins: () => [],
+      gitOf: async () => null,
+      headOf: () => null,
+    });
+    const base: RestoreEntry = { kind: 'claude', profileId: 'ag', name: 'Agent', color: '#d97757', cwd: work, command: node, args: [], storyId: null, model: null, conversationId: null };
+    const asShell = (e: RestoreEntry): SessionInfo => {
+      const s = reopenEntry(restored, e, () => null);
+      ptys.last().exit(0);
+      return restored.restart(s.id, shellProfile) as SessionInfo;
+    };
+    // A list saved before the flags were kept: the launcher's own name and colour were not chosen.
+    expect(asShell(base)).toMatchObject({ name: 'Shell', color: '#222222' });
+    expect(asShell({ ...base, name: 'Mine', color: '#123456' })).toMatchObject({ name: 'Mine', color: '#123456' });
+    // Saved with the flags: they decide, whatever the values look like.
+    expect(asShell({ ...base, named: true, coloured: true })).toMatchObject({ name: 'Agent', color: '#d97757' });
+    expect(asShell({ ...base, name: 'Mine', color: '#123456', named: false, coloured: false })).toMatchObject({ name: 'Shell', color: '#222222' });
+    // And they are saved.
+    const own = restored.create({ profileId: 'ag', name: 'Fresh' });
+    expect(restored.restorable().find((r) => r.name === 'Fresh')).toMatchObject({ named: true, coloured: false });
+    expect(own.name).toBe('Fresh');
   });
 
   it('only starts a shell session again when asked for a shell', () => {
