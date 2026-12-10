@@ -1,3 +1,4 @@
+import { traitsOf } from '../shared/agents.js';
 import type { SessionKind } from '../shared/types.js';
 
 /** Claude Code's image-paste key on Windows (native and WSL alike): Alt+V. */
@@ -26,7 +27,7 @@ export function onServerMachine(hostname: string, isElectron: boolean): boolean 
  * bare 'Files' type with no image type, and is left alone.
  */
 export function imagePasteKeys(o: { kind: SessionKind | undefined; types: readonly string[]; hostname: string; isElectron: boolean; platform: string }): string | null {
-  if (o.kind !== 'claude') return null;
+  if (!o.kind || !traitsOf(o.kind).richInput) return null;
   if (o.types.includes('text/plain')) return null;
   if (!o.types.some((t) => t.toLowerCase().startsWith('image/'))) return null;
   if (!onServerMachine(o.hostname, o.isElectron)) return null;

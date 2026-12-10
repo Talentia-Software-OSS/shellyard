@@ -26,12 +26,17 @@ export interface AgentTraits {
   conversations: boolean;
   /** A model can be chosen when a session starts. */
   models: boolean;
+  /**
+   * The terminal sends it keys a plain terminal does not: Shift+Enter as a new line, and the
+   * image-paste key when a picture is pasted. Other programs would read them as other keys.
+   */
+  richInput: boolean;
 }
 
 export const AGENT_TRAITS: Readonly<Record<SessionKind, AgentTraits>> = {
-  claude: { label: 'Claude Code', status: 'reports', prompts: true, conversations: true, models: true },
-  agent: { label: 'AI tool (any other)', status: 'output', prompts: false, conversations: false, models: false },
-  shell: { label: 'Shell or other program', status: 'none', prompts: false, conversations: false, models: false },
+  claude: { label: 'Claude Code', status: 'reports', prompts: true, conversations: true, models: true, richInput: true },
+  agent: { label: 'AI tool (any other)', status: 'output', prompts: false, conversations: false, models: false, richInput: false },
+  shell: { label: 'Shell or other program', status: 'none', prompts: false, conversations: false, models: false, richInput: false },
 };
 
 export function traitsOf(kind: SessionKind): AgentTraits {
