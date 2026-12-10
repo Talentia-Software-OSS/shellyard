@@ -1,3 +1,4 @@
+import { AccountResolver } from '../../src/server/accounts.js';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { createServer, request, type Server } from 'node:http';
@@ -6,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { healthProof, newChallenge } from '../../src/server/auth.js';
+import { saveImage } from '../../src/server/backgrounds.js';
 import { loadConfig } from '../../src/server/config.js';
 import { headOf, samePath } from '../../src/server/git.js';
 import { createRequestHandler } from '../../src/server/http.js';
@@ -37,6 +39,8 @@ type CallOpts = { body?: string; headers?: Record<string, string>; auth?: 'user'
 /** Raw request so the Host header and the path can be anything. */
 function callAt(port: number, method: string, path: string, opts: CallOpts = {}): Promise<Res> {
   const headers: Record<string, string> = { host: `${PAGE}:${port}`, ...opts.headers };
+  // A status line names where its session's config is; a folder with none stands for the account.
+  if (path.startsWith('/api/status/') && !('x-shellyard-claude-home' in headers)) headers['x-shellyard-claude-home'] = tmpdir();
   const auth = opts.auth ?? 'user';
   if (auth === 'user') headers['x-shellyard-token'] = TOKEN;
   if (auth === 'hook') headers['x-shellyard-hook-token'] = HOOK_TOKEN;
@@ -90,7 +94,7 @@ describe('http api', () => {
       headOf: () => null,
     });
     rules = new RuleStore({ now: Date.now, file: join(home.dir(), 'rules.json') });
-    server.on('request', createRequestHandler({ manager: mgr, stories, rules, flow: new StatusLog({ now: Date.now }), usage: new UsageStore({ now: Date.now, file: join(home.dir(), 'usage.json') }), closed: new ClosedStore({ now: Date.now, file: join(home.dir(), 'closed.json') }), port, pageHost: PAGE, token: TOKEN, hookToken: HOOK_TOKEN, webDir, onShutdown: () => shutdowns++ }));
+    server.on('request', createRequestHandler({ manager: mgr, stories, rules, flow: new StatusLog({ now: Date.now }), usage: new UsageStore({ now: Date.now, file: join(home.dir(), 'usage.json') }), accounts: new AccountResolver(), closed: new ClosedStore({ now: Date.now, file: join(home.dir(), 'closed.json') }), port, pageHost: PAGE, token: TOKEN, hookToken: HOOK_TOKEN, webDir, onShutdown: () => shutdowns++ }));
   });
 
   afterEach(async () => {
@@ -281,6 +285,64 @@ describe('http api', () => {
     });
   });
 
+  describe('launchers file', () => {
+    const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64, 1)]);
+
+    it('needs the token', async () => {
+      expect((await call('GET', '/api/launchers/export', { auth: 'none' })).status).toBe(401);
+      expect((await call('POST', '/api/launchers/import', { auth: 'none', body: '{}' })).status).toBe(401);
+      expect((await call('POST', '/api/launchers/export')).status).toBe(405);
+      expect((await call('GET', '/api/launchers/import')).status).toBe(405);
+    });
+
+    it('exports the saved launchers with their images and imports them on another machine', async () => {
+      const image = saveImage(PNG)!;
+      const mine: Profile = { ...builtin, id: 'mine', name: 'Mine', background: { color: null, image, veil: 0.4 } };
+      await call('PUT', '/api/profiles', { body: JSON.stringify([mine]) });
+      const exported = await call('GET', '/api/launchers/export');
+      expect(exported.status).toBe(200);
+      const file = exported.json();
+      expect(file).toMatchObject({ app: 'shellyard', kind: 'launchers', version: 1, order: ['mine'], launchers: [{ id: 'mine', name: 'Mine' }] });
+      expect(Buffer.from(file.images[image].data, 'base64').equals(PNG)).toBe(true);
+
+      // The other machine: nothing saved, no images.
+      await call('PUT', '/api/profiles', { body: '[]' });
+      removeDir(join(home.dir(), 'backgrounds'));
+      const imported = await call('POST', '/api/launchers/import', { body: JSON.stringify({ document: file, mode: 'merge' }) });
+      expect(imported.status).toBe(200);
+      expect(imported.json()).toEqual({ added: 1, replaced: 0, skipped: 0, invalid: 0 });
+      const meta = (await call('GET', '/api/meta')).json();
+      expect(meta.saved).toEqual(['mine']);
+      const again = meta.profiles.find((p: Profile) => p.id === 'mine');
+      const picture = await call('GET', `/api/backgrounds/${again.background.image}`);
+      expect(picture.status).toBe(200);
+      expect(picture.headers['content-type']).toBe('image/png');
+
+      // Importing the same file again keeps the launcher, unless asked to replace it.
+      expect((await call('POST', '/api/launchers/import', { body: JSON.stringify({ document: file }) })).json()).toMatchObject({ added: 0, skipped: 1 });
+      expect((await call('POST', '/api/launchers/import', { body: JSON.stringify({ document: file, mode: 'replace' }) })).json()).toMatchObject({ added: 0, replaced: 1 });
+    });
+
+    it('refuses a file that is not a launchers file, and a mode it does not know', async () => {
+      const bad = await call('POST', '/api/launchers/import', { body: JSON.stringify({ document: { app: 'other' } }) });
+      expect(bad.status).toBe(400);
+      expect(bad.json().error).toMatch(/not a ShellYard launchers file/);
+      const file = { app: 'shellyard', kind: 'launchers', version: 1, launchers: [builtin], order: [], images: {} };
+      expect((await call('POST', '/api/launchers/import', { body: JSON.stringify({ document: file, mode: 'all' }) })).status).toBe(400);
+      expect((await call('POST', '/api/launchers/import', { body: '[]' })).status).toBe(400);
+      expect(loadConfig().config.profiles).toEqual([]);
+    });
+
+    it('takes an import larger than other requests, within its own limit', async () => {
+      // Two megabytes of padding: past the limit of other requests, well within that of an import.
+      const file = { app: 'shellyard', kind: 'launchers', version: 1, launchers: [{ ...builtin, id: 'big', name: 'Big', cwd: 'x'.repeat(2 * 1024 * 1024) }], order: [], images: {} };
+      expect((await call('POST', '/api/launchers/import', { body: JSON.stringify({ document: file }) })).status).toBe(200);
+      // Refused before it is all sent: on macOS the connection may break first, which is a refusal too.
+      const other = await call('PUT', '/api/profiles', { body: JSON.stringify([file.launchers[0]]) }).catch(() => ({ status: 413 }) as Res);
+      expect(other.status).toBe(413);
+    });
+  });
+
   describe('orders', () => {
     for (const path of ['/api/stories/order', '/api/sessions/order', '/api/profiles/order']) {
       it(`${path} needs the token and a list of strings`, async () => {
@@ -312,6 +374,21 @@ describe('http api', () => {
       const r = await call('POST', `/api/hooks/${c.id}`, { auth: 'hook', body: JSON.stringify({ hook_event_name: 'UserPromptSubmit' }) });
       expect(r.status).toBe(204);
       expect(mgr.get(c.id)!.status).toBe('working');
+    });
+
+    it('ignores late hooks of a Claude Code that ended, not those of a new one in the same shell', async () => {
+      const c = await newSession('claude');
+      const ended = '33333333-3333-4333-8333-333333333333';
+      const fresh = '44444444-4444-4444-8444-444444444444';
+      const post = (body: object) => call('POST', `/api/hooks/${c.id}`, { auth: 'hook', body: JSON.stringify(body) });
+      expect((await post({ hook_event_name: 'SessionEnd', reason: 'prompt_input_exit', session_id: ended })).status).toBe(204);
+      expect(mgr.get(c.id)!.status).not.toBe('working');
+      expect((await post({ hook_event_name: 'UserPromptSubmit', session_id: ended })).status).toBe(204);
+      expect(mgr.get(c.id)!.status).not.toBe('working');
+      expect((await post({ hook_event_name: 'UserPromptSubmit', session_id: fresh })).status).toBe(204);
+      expect(mgr.get(c.id)).toMatchObject({ status: 'working' });
+      expect(mgr.get(c.id)!.claudeEnded).toBeUndefined();
+      expect(mgr.conversationOf(c.id)).toBe(fresh);
     });
 
     it('passes the idle-reminder flag through', async () => {
@@ -596,6 +673,7 @@ describe('http api', () => {
       const u = (await call('GET', '/api/usage')).json();
       expect(u.providers[0].today).toEqual({ costUsd: 0, tokensIn: 0, tokensOut: 0, byModel: [], byStory: [] });
       expect(u.providers[0].limits.map((l: { reading: unknown }) => l.reading)).toEqual([null, null]);
+      expect(u.providers[0].accounts).toEqual([]);
     });
 
     it('records what a session reports as it goes, under its story, and updates its model', async () => {
@@ -607,7 +685,7 @@ describe('http api', () => {
       expect(u.providers[0].today.costUsd).toBeCloseTo(1.25);
       expect(u.providers[0].today.byModel).toEqual([{ key: 'claude-haiku', label: 'Haiku', tokensIn: 1000, tokensOut: 50, costUsd: 1.25 }]);
       expect(u.providers[0].today.byStory.map((l: { label: string }) => l.label)).toEqual(['Payroll']);
-      expect(u.providers[0].limits.find((l: { key: string }) => l.key === 'five_hour').reading).toEqual({ usedPercentage: 58, resetsAt: resets5 * 1000 });
+      expect(u.providers[0].accounts[0].limits.find((l: { key: string }) => l.key === 'five_hour').reading).toEqual({ usedPercentage: 58, resetsAt: resets5 * 1000 });
       expect(mgr.get(c.id)!.model).toBe('Haiku');
     });
 
@@ -632,6 +710,117 @@ describe('http api', () => {
       expect(mgr.get(c.id)!.status).toBe('idle');
     });
 
+    it('drops a late status line of a Claude Code that ended once a new one reports in the same shell', async () => {
+      const c = await newSession('claude');
+      const ended = '33333333-3333-4333-8333-333333333333';
+      const fresh = '44444444-4444-4444-8444-444444444444';
+      const line = (cost: number, conversation: string) => JSON.stringify({ ...JSON.parse(status(cost)), session_id: conversation });
+      await call('POST', `/api/status/${c.id}`, { auth: 'hook', body: line(2, ended) });
+      await call('POST', `/api/hooks/${c.id}`, { auth: 'hook', body: JSON.stringify({ hook_event_name: 'SessionEnd', reason: 'prompt_input_exit', session_id: ended }) });
+      await call('POST', `/api/status/${c.id}`, { auth: 'hook', body: line(0.5, fresh) });
+      expect(mgr.conversationOf(c.id)).toBe(fresh);
+      // The ended one's last figures, arriving after the new one's first report.
+      expect((await call('POST', `/api/status/${c.id}`, { auth: 'hook', body: line(3, ended) })).status).toBe(204);
+      expect(mgr.conversationOf(c.id)).toBe(fresh);
+      await call('POST', `/api/status/${c.id}`, { auth: 'hook', body: line(0.75, fresh) });
+      expect((await call('GET', '/api/usage')).json().providers[0].today.costUsd).toBeCloseTo(2.25);
+    });
+
+    it('still drops the late reports of a Claude Code that ended once a new one on another conversation has started', async () => {
+      const c = await newSession('claude');
+      const ended = '33333333-3333-4333-8333-333333333333';
+      const fresh = '44444444-4444-4444-8444-444444444444';
+      const line = (cost: number, conversation: string) => JSON.stringify({ ...JSON.parse(status(cost)), session_id: conversation });
+      const post = (body: object) => call('POST', `/api/hooks/${c.id}`, { auth: 'hook', body: JSON.stringify(body) });
+      await call('POST', `/api/status/${c.id}`, { auth: 'hook', body: line(2, ended) });
+      await post({ hook_event_name: 'SessionEnd', reason: 'prompt_input_exit', session_id: ended });
+      await post({ hook_event_name: 'SessionStart', source: 'startup', session_id: fresh });
+      expect(mgr.get(c.id)!.status).toBe('idle');
+      await call('POST', `/api/status/${c.id}`, { auth: 'hook', body: line(0.5, fresh) });
+      expect((await call('POST', `/api/status/${c.id}`, { auth: 'hook', body: line(3, ended) })).status).toBe(204);
+      expect((await post({ hook_event_name: 'Stop', session_id: ended })).status).toBe(204);
+      expect(mgr.get(c.id)!.status).toBe('idle');
+      expect(mgr.conversationOf(c.id)).toBe(fresh);
+      await call('POST', `/api/status/${c.id}`, { auth: 'hook', body: line(0.75, fresh) });
+      expect((await call('GET', '/api/usage')).json().providers[0].today.costUsd).toBeCloseTo(2.25);
+    });
+
+    it('tells the runs of Claude Code apart by the run they name, the ended one late however late it comes', async () => {
+      const c = await newSession('claude');
+      const conv = '33333333-3333-4333-8333-333333333333';
+      const hook = (body: object, run: string) => call('POST', `/api/hooks/${c.id}`, { auth: 'hook', body: JSON.stringify({ session_id: conv, ...body }), headers: { 'x-shellyard-run': run } });
+      const statusLine = (cost: number, run: string) => call('POST', `/api/status/${c.id}`, { auth: 'hook', body: JSON.stringify({ ...JSON.parse(status(cost)), session_id: conv }), headers: { 'x-shellyard-run': run } });
+      await statusLine(2, 'run-a');
+      await hook({ hook_event_name: 'SessionEnd', reason: 'prompt_input_exit' }, 'run-a');
+      // The same conversation continued by a new run.
+      await hook({ hook_event_name: 'SessionStart', source: 'resume' }, 'run-b');
+      await statusLine(2, 'run-b');
+      expect(mgr.get(c.id)!.status).toBe('idle');
+      // The ended run's last figures and hook, after the new run's start.
+      expect((await statusLine(3, 'run-a')).status).toBe(204);
+      expect((await hook({ hook_event_name: 'Stop' }, 'run-a')).status).toBe(204);
+      expect(mgr.get(c.id)!.status).toBe('idle');
+      await statusLine(2.5, 'run-b');
+      expect((await call('GET', '/api/usage')).json().providers[0].today.costUsd).toBeCloseTo(2.5);
+      expect((await hook({ hook_event_name: 'UserPromptSubmit' }, 'run-b')).status).toBe(204);
+      expect(mgr.get(c.id)!.status).toBe('working');
+    });
+
+    it('counts a later run in the same shell by how it began: from zero when new, from its first report when continuing another', async () => {
+      const c = await newSession('claude');
+      const first = '33333333-3333-4333-8333-333333333333';
+      const other = '44444444-4444-4444-8444-444444444444';
+      const third = '55555555-5555-4555-8555-555555555555';
+      const hook = (body: object, run: string) => call('POST', `/api/hooks/${c.id}`, { auth: 'hook', body: JSON.stringify(body), headers: { 'x-shellyard-run': run } });
+      const statusLine = (cost: number, conv: string, run: string) =>
+        call('POST', `/api/status/${c.id}`, { auth: 'hook', body: JSON.stringify({ ...JSON.parse(status(cost)), session_id: conv }), headers: { 'x-shellyard-run': run } });
+      await statusLine(1, first, 'run-a');
+      await hook({ hook_event_name: 'SessionEnd', reason: 'prompt_input_exit', session_id: first }, 'run-a');
+      // `claude -r B` in the shell kept open: B's restored total is not spent today.
+      await hook({ hook_event_name: 'SessionStart', source: 'resume', session_id: other }, 'run-b');
+      await statusLine(40, other, 'run-b');
+      await statusLine(40.5, other, 'run-b');
+      expect((await call('GET', '/api/usage')).json().providers[0].today.costUsd).toBeCloseTo(1.5);
+      await hook({ hook_event_name: 'SessionEnd', reason: 'prompt_input_exit', session_id: other }, 'run-b');
+      // A plain `claude` after it: all it reports is its own.
+      await hook({ hook_event_name: 'SessionStart', source: 'startup', session_id: third }, 'run-c');
+      await statusLine(0.25, third, 'run-c');
+      expect((await call('GET', '/api/usage')).json().providers[0].today.costUsd).toBeCloseTo(1.75);
+    });
+
+    it('follows a new Claude Code continuing the ended conversation from its SessionStart', async () => {
+      const c = await newSession('claude');
+      const conv = '33333333-3333-4333-8333-333333333333';
+      const post = (body: object) => call('POST', `/api/hooks/${c.id}`, { auth: 'hook', body: JSON.stringify(body) });
+      await post({ hook_event_name: 'SessionEnd', reason: 'prompt_input_exit', session_id: conv });
+      expect(mgr.get(c.id)!.status).toBe('running');
+      expect((await post({ hook_event_name: 'SessionStart', source: 'resume', session_id: conv })).status).toBe(204);
+      expect(mgr.get(c.id)!.status).toBe('idle');
+      expect((await post({ hook_event_name: 'UserPromptSubmit', session_id: conv })).status).toBe(204);
+      expect(mgr.get(c.id)!.status).toBe('working');
+      expect(mgr.get(c.id)!.claudeEnded).toBeUndefined();
+    });
+
+    it('keeps the limits of sessions logged in to different accounts apart', async () => {
+      const dirA = join(home.dir(), 'cfg-a');
+      const dirB = join(home.dir(), 'cfg-b');
+      mkdirSync(dirA);
+      mkdirSync(dirB);
+      writeFileSync(join(dirA, '.claude.json'), JSON.stringify({ oauthAccount: { accountUuid: 'a', organizationUuid: 'o', organizationName: 'Alpha' } }));
+      writeFileSync(join(dirB, '.claude.json'), JSON.stringify({ oauthAccount: { accountUuid: 'b', organizationUuid: 'o', organizationName: 'Beta' } }));
+      const a = await newSession('claude');
+      const b = await newSession('claude');
+      const other = JSON.parse(status(1)) as { rate_limits: { five_hour: { used_percentage: number } } };
+      other.rate_limits.five_hour.used_percentage = 7;
+      await call('POST', `/api/status/${a.id}`, { auth: 'hook', body: status(1), headers: { 'x-shellyard-claude-home': dirA } });
+      await call('POST', `/api/status/${b.id}`, { auth: 'hook', body: JSON.stringify(other), headers: { 'x-shellyard-claude-home': dirB } });
+      const u = (await call('GET', '/api/usage')).json();
+      const claude = u.providers[0];
+      const byLabel = Object.fromEntries(claude.accounts.map((x: { label: string; limits: Array<{ key: string; reading: { usedPercentage: number } }> }) => [x.label, x.limits.find((l) => l.key === 'five_hour')!.reading.usedPercentage]));
+      expect(byLabel).toEqual({ Alpha: 58, Beta: 7 });
+      expect(claude.sessionAccounts[a.id]).not.toBe(claude.sessionAccounts[b.id]);
+    });
+
     it('accepts a status report only with the hook token, for a session that exists', async () => {
       const c = await newSession('claude');
       expect((await call('POST', `/api/status/${c.id}`, { auth: 'user', body: status(1) })).status).toBe(403);
@@ -647,7 +836,7 @@ describe('http api', () => {
       ptys.last().exit(0);
       expect((await call('POST', `/api/status/${c.id}`, { auth: 'hook', body: status(2) })).status).toBe(204);
       const u = (await call('GET', '/api/usage')).json();
-      expect(u.providers[0].limits.find((l: { key: string }) => l.key === 'five_hour').reading.usedPercentage).toBe(58);
+      expect(u.providers[0].accounts[0].limits.find((l: { key: string }) => l.key === 'five_hour').reading.usedPercentage).toBe(58);
       expect(u.providers[0].today.costUsd).toBeCloseTo(2);
     });
   });

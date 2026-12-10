@@ -55,6 +55,31 @@ describe('parseClaudeStatus', () => {
     expect(parseClaudeStatus({ rate_limits: { five_hour: { used_percentage: 1, resets_at: 1794921600000 } } })!.limits.five_hour!.resetsAt).toBe(1794921600000);
   });
 
+  it('has no Fable limit when the payload carries none, as Claude Code sends it today', () => {
+    expect(parseClaudeStatus({ rate_limits: { seven_day: { used_percentage: 31, resets_at: 1795075200 } } })!.limits).not.toHaveProperty('fable');
+  });
+
+  it('reads a Fable weekly limit from per-model rows, in the status line units', () => {
+    const p = parseClaudeStatus({
+      rate_limits: {
+        model_scoped: [
+          { display_name: 'Sonnet', used_percentage: 9, resets_at: 1795075200 },
+          { display_name: 'Fable', used_percentage: 47, resets_at: 1795075200 },
+        ],
+      },
+    })!;
+    expect(p.limits.fable).toEqual({ usedPercentage: 47, resetsAt: 1795075200 * 1000 });
+  });
+
+  it('leaves out Fable rows it cannot read without guessing', () => {
+    const rows = (row: unknown): unknown => parseClaudeStatus({ rate_limits: { model_scoped: [row] } })!.limits.fable;
+    // The SDK usage reply's shape (utilization, ISO reset time) is not taken for percent and seconds.
+    expect(rows({ display_name: 'Fable', utilization: 47, resets_at: '2026-12-07T10:00:00Z' })).toBeUndefined();
+    expect(rows({ display_name: 'Fable', used_percentage: -1, resets_at: 1795075200 })).toBeUndefined();
+    expect(rows('Fable')).toBeUndefined();
+    expect(parseClaudeStatus({ rate_limits: { model_scoped: { display_name: 'Fable' } } })!.limits).not.toHaveProperty('fable');
+  });
+
   it('rejects what is not an object', () => {
     expect(parseClaudeStatus('x')).toBeNull();
     expect(parseClaudeStatus(null)).toBeNull();
