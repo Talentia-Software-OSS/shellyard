@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { PermissionChoice, SessionInfo } from '../../shared/types.js';
 import { canMarkSeen } from '../../shared/agents.js';
+import { ackIfSeen } from '../ack.js';
 import { api } from '../api.js';
 import { nextSelection, queueAction, step, type QueueAction } from '../answer-queue.js';
 import { visibleCards } from '../attention.js';
@@ -126,7 +127,10 @@ export function AnswerQueue({ storyFilter }: { storyFilter?: string | null }): R
     else if (action === 'always') void answer(selected, 'area');
     else if (action === 'deny') void answer(selected, 'deny');
     else if (action === 'reply') reply();
-    else if (action === 'open') setView({ kind: 'single', id: selected.id });
+    else if (action === 'open') {
+      ackIfSeen(selected.id);
+      setView({ kind: 'single', id: selected.id });
+    }
   };
 
   const areaIds = new Set(stories.map((x) => x.id));
