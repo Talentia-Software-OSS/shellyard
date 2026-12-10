@@ -1,3 +1,4 @@
+import { CLAUDE_LIMITS } from '../shared/claude-limits.js';
 import type { LimitReading, ProviderUsage, UsageSummary } from '../shared/types.js';
 
 // The arithmetic behind the dials. Kept free of the DOM so that it can be tested.
@@ -89,8 +90,30 @@ export function formatCost(v: number | null): string {
   return v === null ? 'not reported' : formatUsd(v);
 }
 
-/** The provider whose limits the header shows: the first with a reading, else the main one. */
-export function limitsProvider(u: UsageSummary | null): ProviderUsage | null {
-  if (!u) return null;
-  return u.providers.find((p) => p.limits.some((l) => l.reading)) ?? u.providers[0] ?? null;
+const NO_FIGURES = { costUsd: 0, tokensIn: 0, tokensOut: 0, byModel: [], byStory: [] };
+
+/**
+ * What to draw until the first usage message arrives: the main provider's limits (Claude
+ * Code's plan) with no readings, so the dials read "no data" as they do when it has none.
+ */
+export const PENDING_PROVIDER: ProviderUsage = {
+  id: '',
+  label: 'Claude Code',
+  reportsCost: true,
+  about: '',
+  seen: false,
+  limits: CLAUDE_LIMITS.map((l) => ({ ...l, reading: null })),
+  limitsReadAt: null,
+  today: NO_FIGURES,
+  week: NO_FIGURES,
+  month: NO_FIGURES,
+};
+
+/**
+ * The provider whose limits the header shows: the first with a reading of a window still
+ * open, else the main one. A reading whose window has ended says nothing about the limit now.
+ */
+export function limitsProvider(u: UsageSummary | null, now: number): ProviderUsage {
+  if (!u) return PENDING_PROVIDER;
+  return u.providers.find((p) => p.limits.some((l) => l.reading && l.reading.resetsAt > now)) ?? u.providers[0] ?? PENDING_PROVIDER;
 }

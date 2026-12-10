@@ -1,3 +1,4 @@
+import { CLAUDE_LIMITS } from '../shared/claude-limits.js';
 import type { LimitReading } from '../shared/types.js';
 import type { StatusReport, UsageProvider } from './usage.js';
 
@@ -14,10 +15,7 @@ export const CLAUDE_USAGE: UsageProvider = {
   about:
     'What Claude Code use on this machine would cost at API prices, as estimated by Claude Code. Sessions running here are counted as they go; ' +
     'sessions in other windows are added when they end. On a subscription you are not billed this.',
-  limits: [
-    { key: 'seven_day', label: 'Weekly limit', short: 'Weekly', hero: false },
-    { key: 'five_hour', label: '5-hour limit', short: '5-hour', hero: true },
-  ],
+  limits: CLAUDE_LIMITS,
 };
 
 const MAX_NAME = 100;

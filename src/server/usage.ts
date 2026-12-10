@@ -45,6 +45,7 @@ const V2_PROVIDER = 'claude';
 const V2_LIMITS = { fiveHour: 'five_hour', sevenDay: 'seven_day' } as const;
 const KEEP_DAYS = 90;
 const SEEN_DAYS = 30;
+const DAY_MS = 86_400_000;
 const SAVE_DELAY_MS = 5000;
 const NO_STORY_LABEL = 'No area';
 const MAX_NAME = 100;
@@ -243,6 +244,9 @@ function readLimits(v: unknown): Limits {
   return { readings, readAt: isRecord(v) ? time(v.readAt) : null };
 }
 
+/** Conversation ids are the tool's own, so two tools could in principle use the same one. */
+const liveKey = (provider: string, conversationId: string): string => `${provider}:${conversationId}`;
+
 function sameReading(a: LimitReading | null, b: LimitReading | null): boolean {
   return a === b || (a !== null && b !== null && a.usedPercentage === b.usedPercentage && a.resetsAt === b.resetsAt);
 }
@@ -335,7 +339,8 @@ export class UsageStore {
         if (!isRecord(r)) continue;
         const from = amount(r.from);
         const to = amount(r.to);
-        if (from !== null && to !== null && to >= from) this.live[id] = { from, to };
+        // Before the key named the provider, the only conversations were Claude Code's.
+        if (from !== null && to !== null && to >= from) this.live[id.includes(':') ? id : liveKey(V2_PROVIDER, id)] = { from, to };
       }
     }
     if (isRecord(raw.days)) {
@@ -359,8 +364,25 @@ export class UsageStore {
         for (const [provider, l] of Object.entries(raw.limits)) if (provider.length <= MAX_NAME) this.limits[provider] = readLimits(l);
       }
     }
+    if (this.pruneLimits()) this.dirty = true;
     // Written again in the current version at the next save.
     if (v2) this.dirty = true;
+  }
+
+  /** Forgets limit readings whose window ended more than SEEN_DAYS ago. Whether anything was removed. */
+  private pruneLimits(): boolean {
+    const oldest = this.deps.now() - SEEN_DAYS * DAY_MS;
+    let removed = false;
+    for (const [provider, l] of Object.entries(this.limits)) {
+      for (const [key, r] of Object.entries(l.readings)) {
+        if (r.resetsAt < oldest) {
+          delete l.readings[key];
+          removed = true;
+        }
+      }
+      if (Object.keys(l.readings).length === 0) delete this.limits[provider];
+    }
+    return removed;
   }
 
   private setAside(suffix: string): void {
@@ -395,8 +417,12 @@ export class UsageStore {
     p: StatusReport,
     ctx: { storyId: string | null; storyName: string | null; resumed?: boolean; conversationId?: string | null },
   ): void {
+    const known = this.providers.find((x) => x.id === p.provider);
+    // A report of a provider this version does not know is dropped: nothing of it is stored.
+    if (!known) return;
     const now = this.deps.now();
-    const provider = p.provider.slice(0, MAX_NAME);
+    const provider = known.id;
+    const declared = new Set(known.limits.map((l) => l.key));
     let changed = false;
 
     // On resume a tool may restore the running totals of the conversation's earlier runs.
@@ -433,12 +459,13 @@ export class UsageStore {
       add(day.stories, storyId, storyId ? (ctx.storyName ?? storyId).slice(0, MAX_NAME) : NO_STORY_LABEL);
       if (ctx.conversationId && cost.delta > 0) {
         // The stretch of the running total just counted: from where this report started.
-        const range = this.live[ctx.conversationId];
+        const key = liveKey(provider, ctx.conversationId);
+        const range = this.live[key];
         if (range) {
           range.from = Math.min(range.from, base.costUsd);
           range.to = Math.max(range.to, cost.next);
         } else {
-          this.live[ctx.conversationId] = { from: base.costUsd, to: cost.next };
+          this.live[key] = { from: base.costUsd, to: cost.next };
         }
       }
       changed = true;
@@ -446,7 +473,7 @@ export class UsageStore {
 
     let accepted = false;
     for (const [key, incoming] of Object.entries(p.limits)) {
-      if (key.length > MAX_NAME) continue;
+      if (!declared.has(key)) continue;
       const stored = this.limits[provider]?.readings[key] ?? null;
       if (!incoming || !this.accept(incoming, stored, now)) continue;
       accepted = true;
@@ -481,13 +508,15 @@ export class UsageStore {
     spans: CostSpan[] = [],
     limits: LimitScan | null = null,
   ): void {
+    if (!this.providers.some((x) => x.id === provider)) return;
     this.files[file] = state;
     this.dirty = true;
     const limitsChanged = limits !== null && this.takeLimits(provider.slice(0, MAX_NAME), limits);
     // The part of each step that the live reports of this conversation already counted is
     // left out: the step moved the running total from span.before to span.after, and the
     // reports covered range.from to range.to.
-    const range = conversationId ? this.live[conversationId] : undefined;
+    const liveId = conversationId ? liveKey(provider, conversationId) : null;
+    const range = liveId ? this.live[liveId] : undefined;
     if (range) {
       amounts = amounts
         .map((a, i) => {
@@ -499,12 +528,12 @@ export class UsageStore {
         })
         .filter((a) => a.costUsd > 1e-9 || a.tokensIn > 0 || a.tokensOut > 0);
       // Once the file has passed the stretch counted live, there is nothing left to guard.
-      if (spans.some((s) => s.after >= range.to)) delete this.live[conversationId!];
+      if (spans.some((s) => s.after >= range.to)) delete this.live[liveId!];
     }
     const storyId = story.storyId ? story.storyId.slice(0, MAX_NAME) : '';
     const storyLabel = storyId ? (story.storyName ?? storyId).slice(0, MAX_NAME) : NO_STORY_LABEL;
     for (const a of amounts) {
-      const day = this.bucket(dayKey(a.at), provider.slice(0, MAX_NAME));
+      const day = this.bucket(dayKey(a.at), provider);
       for (const [bucket, key, label] of [
         [day.models, a.modelId, a.modelId],
         [day.stories, storyId, storyLabel],
@@ -577,16 +606,30 @@ export class UsageStore {
   /** The figures of the providers seen, totalled: tokens of all, cost of those that report one. */
   private combined(seen: readonly ProviderUsage[], key: PeriodKey): CombinedPeriod {
     const stories = dict<Amounts>();
-    for (const p of seen) merge(stories, this.amounts(p.id, PERIOD_DAYS[key]).stories, p.reportsCost);
+    // The areas to which a provider that reports a cost contributed: the others have none to show.
+    const withCost = new Set<string>();
+    const now = this.deps.now();
+    // Day by day, newest first, so that the first label seen of an area is its current name,
+    // whichever provider it came from.
+    for (let i = 0; i < PERIOD_DAYS[key]; i++) {
+      for (const p of seen) {
+        const bucket = this.days[dayKey(now, i)]?.[p.id];
+        if (!bucket) continue;
+        merge(stories, bucket.stories, p.reportsCost);
+        if (p.reportsCost) for (const k of Object.keys(bucket.stories)) withCost.add(k);
+      }
+    }
     const anyCost = seen.some((p) => p.reportsCost);
+    const byStory = lines(stories, anyCost).map((l) => (withCost.has(l.key) ? l : { ...l, costUsd: null }));
     const byProvider: UsageLine[] = seen.map((p) => ({ key: p.id, label: p.label, tokensIn: p[key].tokensIn, tokensOut: p[key].tokensOut, costUsd: p[key].costUsd }));
-    return { ...totals(byProvider, anyCost), byProvider, byStory: lines(stories, anyCost) };
+    return { ...totals(byProvider, anyCost), byProvider, byStory };
   }
 
   /** Whether a provider has anything to show: amounts in the last 30 days, or a limit reading. */
   private seen(provider: string): boolean {
-    if (Object.keys(this.limits[provider]?.readings ?? {}).length > 0) return true;
     const now = this.deps.now();
+    const oldest = now - SEEN_DAYS * DAY_MS;
+    if (Object.values(this.limits[provider]?.readings ?? {}).some((r) => r.resetsAt >= oldest)) return true;
     for (let i = 0; i < SEEN_DAYS; i++) if (this.days[dayKey(now, i)]?.[provider]) return true;
     return false;
   }
@@ -642,6 +685,7 @@ export class UsageStore {
   flush(): void {
     clearTimeout(this.timer);
     this.timer = undefined;
+    if (this.pruneLimits()) this.dirty = true;
     if (!this.dirty) return;
     const oldest = dayKey(this.deps.now(), KEEP_DAYS);
     for (const key of Object.keys(this.days)) if (key < oldest) delete this.days[key];

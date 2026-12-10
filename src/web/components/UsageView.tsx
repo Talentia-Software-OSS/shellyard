@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { CombinedPeriod, ProviderUsage, UsageLine, UsageSummary } from '../../shared/types.js';
-import { formatCost, formatTokens, limitDisplay, zoneOf, type LimitDisplay } from '../gauges.js';
+import { PENDING_PROVIDER, formatCost, formatTokens, limitDisplay, zoneOf, type LimitDisplay } from '../gauges.js';
 import { useStore } from '../store.js';
 import { useNow } from './Cluster.js';
 import { Dial } from './Dial.js';
@@ -124,7 +124,7 @@ function ProviderPanel({ p, loaded }: { p: ProviderUsage; loaded: boolean }): Re
           <p className="empty">Nothing recorded for {p.label} in this period. On the first start, reading what it saved on this machine takes a moment.</p>
         ) : (
           <div className="usage-tables">
-            <Table caption="By model (usage goes to the model in use when it was reported)" head="Model" lines={shown.byModel} tokens cost />
+            <Table caption="By model (usage goes to the model in use when it was reported)" head="Model" lines={shown.byModel} tokens cost={p.reportsCost} />
             <Table caption="By area" head="Area" lines={shown.byStory} tokens={!p.reportsCost} cost={p.reportsCost} />
           </div>
         )}
@@ -188,20 +188,6 @@ function AllPanel({ u }: { u: UsageSummary }): React.JSX.Element {
   );
 }
 
-const EMPTY_PERIOD = { costUsd: 0, tokensIn: 0, tokensOut: 0, byModel: [], byStory: [] };
-const PLACEHOLDER: ProviderUsage = {
-  id: '',
-  label: 'Claude Code',
-  reportsCost: true,
-  about: '',
-  seen: false,
-  limits: [],
-  limitsReadAt: null,
-  today: EMPTY_PERIOD,
-  week: EMPTY_PERIOD,
-  month: EMPTY_PERIOD,
-};
-
 /**
  * Usage per tool: its own limits as dials, and what it reported, by model and by area. With
  * more than one tool seen on this machine, a tab per tool and one totalling them.
@@ -212,7 +198,7 @@ export function UsageView(): React.JSX.Element {
   const [tab, setTab] = useState<string | null>(null);
   const tabs = seen.length > 1;
   const current = tabs && tab !== null && (tab === ALL || seen.some((p) => p.id === tab)) ? tab : (seen[0]?.id ?? usage?.providers[0]?.id ?? null);
-  const provider = usage?.providers.find((p) => p.id === current) ?? PLACEHOLDER;
+  const provider = usage?.providers.find((p) => p.id === current) ?? PENDING_PROVIDER;
 
   return (
     <div className="usage">

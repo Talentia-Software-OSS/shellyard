@@ -380,13 +380,71 @@ describe('UsageStore with several providers', () => {
     expect(cx!.limits.map((l) => [l.key, l.reading?.usedPercentage ?? null])).toEqual([['primary', 90]]);
   });
 
-  it('ignores limits a provider does not declare, and reports of providers it does not know', () => {
+  it('stores nothing of limits a provider does not declare, nor of providers it does not know', () => {
     const store = make();
     store.record('c1', codex({ limits: { five_hour: { usedPercentage: 10, resetsAt: now + 1000 } } }), noStory);
-    store.record('x1', { ...codex({ tokensIn: 7 }), provider: 'unknown' }, noStory);
+    store.record('x1', { ...codex({ tokensIn: 7, limits: { primary: { usedPercentage: 3, resetsAt: now + 1000 } } }), provider: 'unknown' }, noStory);
+    store.applyScan('unknown', join(home.dir(), 'x.jsonl'), { offset: 1, lastAt: now, models: {} }, [{ at: now, modelId: 'm', costUsd: 1, tokensIn: 9, tokensOut: 1 }], noStory);
     const u = store.summary();
     expect(u.providers.find((p) => p.id === 'codex')!.limits.map((l) => l.key)).toEqual(['primary']);
+    expect(u.providers.find((p) => p.id === 'codex')!.seen).toBe(false);
+    expect(u.providers.find((p) => p.id === 'codex')!.limitsReadAt).toBeNull();
     expect(u.all.today.tokensIn).toBe(0);
+    expect(store.fileState(join(home.dir(), 'x.jsonl'))).toBeNull();
+    store.flush();
+    // Nothing worth saving was recorded, so nothing was saved.
+    expect(existsSync(file)).toBe(false);
+    store.record('s1', payload({ costUsd: 1, tokensIn: 5 }), noStory);
+    store.flush();
+    const saved = JSON.parse(readFileSync(file, 'utf8'));
+    expect(Object.keys(saved.days['2026-11-17'])).toEqual(['claude']);
+    expect(Object.keys(saved.limits)).toEqual([]);
+    expect(JSON.stringify(saved)).not.toContain('unknown');
+  });
+
+  it('shows no cost for an area used only by a provider that reports none', () => {
+    const store = make();
+    store.record('s1', payload({ costUsd: 2, tokensIn: 100 }), { storyId: 'a', storyName: 'Payroll' });
+    store.record('c1', codex({ tokensIn: 50 }), { storyId: 'b', storyName: 'Absences' });
+    const { all } = store.summary();
+    expect(all.today.byStory.map((l) => [l.label, l.tokensIn, l.costUsd])).toEqual([['Payroll', 100, 2], ['Absences', 50, null]]);
+  });
+
+  it("labels an area with its newest name, whichever provider reported it", () => {
+    const store = make();
+    now = at(2026, 11, 16);
+    store.record('s1', payload({ costUsd: 1, tokensIn: 5 }), { storyId: 'a', storyName: 'Old name' });
+    now = at(2026, 11, 17);
+    store.record('c1', codex({ tokensIn: 5 }), { storyId: 'a', storyName: 'New name' });
+    expect(store.summary().all.week.byStory.map((l) => l.label)).toEqual(['New name']);
+  });
+
+  it('forgets limit readings long past their reset, so a provider unused for a month is no longer seen', () => {
+    const store = make();
+    store.record('c1', codex({ limits: { primary: { usedPercentage: 50, resetsAt: now + 1000 } } }), noStory);
+    expect(store.summary().providers[1]!.seen).toBe(true);
+    now += 40 * 86_400_000;
+    expect(store.summary().providers[1]!.seen).toBe(false);
+    store.flush();
+    expect(JSON.parse(readFileSync(file, 'utf8')).limits).toEqual({});
+    expect(make().summary().providers[1]!.limits[0]!.reading).toBeNull();
+  });
+
+  it('does not let a conversation of one provider hide the amounts of another with the same id', () => {
+    const store = make();
+    store.record('s1', payload({ costUsd: 5, tokensIn: 100 }), { ...noStory, conversationId: 'same' });
+    const scan = { offset: 1, lastAt: now, models: {} };
+    store.applyScan('codex', join(home.dir(), 'c.jsonl'), scan, [{ at: now, modelId: 'gpt-x', costUsd: 5, tokensIn: 40, tokensOut: 4 }], noStory, 'same', [{ before: 0, after: 5 }]);
+    expect(store.summary().providers[1]!.today.tokensIn).toBe(40);
+    store.flush();
+    expect(Object.keys(JSON.parse(readFileSync(file, 'utf8')).live)).toEqual(['claude:same']);
+  });
+
+  it('reads a conversation span saved before the key named the provider as Claude Code\'s', () => {
+    writeFileSync(file, JSON.stringify({ version: 3, days: {}, limits: {}, files: {}, names: {}, live: { old: { from: 0, to: 5 } } }));
+    const store = make();
+    store.applyScan('claude', join(home.dir(), 'c.jsonl'), { offset: 1, lastAt: now, models: {} }, [{ at: now, modelId: 'claude-opus', costUsd: 5, tokensIn: 40, tokensOut: 4 }], noStory, 'old', [{ before: 0, after: 5 }]);
+    expect(store.summary().providers[0]!.today.tokensIn).toBe(0);
   });
 
   it('reads a version 2 file as Claude Code figures, limits included, and saves it as version 3', () => {

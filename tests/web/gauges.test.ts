@@ -141,9 +141,22 @@ describe('limitsProvider', () => {
     all: { scope: [], costScope: [], today: { tokensIn: 0, tokensOut: 0, costUsd: null, byProvider: [], byStory: [] }, week: { tokensIn: 0, tokensOut: 0, costUsd: null, byProvider: [], byStory: [] }, month: { tokensIn: 0, tokensOut: 0, costUsd: null, byProvider: [], byStory: [] } },
   });
 
-  it('shows the first provider with a reading, else the main one', () => {
-    expect(limitsProvider(null)).toBeNull();
-    expect(limitsProvider(summary(provider('a', false), provider('b', true)))!.id).toBe('b');
-    expect(limitsProvider(summary(provider('a', false), provider('b', false)))!.id).toBe('a');
+  const open = (id: string, resetsAt: number): ProviderUsage => {
+    const p = provider(id, true);
+    p.limits[0]!.reading = { usedPercentage: 5, resetsAt };
+    return p;
+  };
+
+  it('shows the first provider with a reading of an open window, else the main one', () => {
+    expect(limitsProvider(summary(provider('a', false), open('b', 200)), 100).id).toBe('b');
+    expect(limitsProvider(summary(provider('a', false), provider('b', false)), 100).id).toBe('a');
+  });
+  it('prefers a window still open to an expired reading of an earlier provider', () => {
+    expect(limitsProvider(summary(open('a', 50), open('b', 200)), 100).id).toBe('b');
+    expect(limitsProvider(summary(provider('a', false), open('b', 50)), 100).id).toBe('a');
+  });
+  it("draws the main provider's declared limits with no readings until the first message", () => {
+    const p = limitsProvider(null, 100);
+    expect(p.limits.map((l) => [l.key, l.reading])).toEqual([['seven_day', null], ['five_hour', null]]);
   });
 });

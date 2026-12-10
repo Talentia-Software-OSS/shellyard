@@ -38,12 +38,12 @@ export function Tachometer({ sessionId }: { sessionId: string }): React.JSX.Elem
 function Limits(): React.JSX.Element | null {
   const { usage, effects } = useStore();
   const now = useNow();
-  const provider = limitsProvider(usage);
-  if (provider && provider.limits.length === 0) return null;
-  const limits = (provider?.limits ?? []).map((l) => ({ ...l, d: limitDisplay(l.reading, provider?.limitsReadAt ?? null, now) }));
+  const provider = limitsProvider(usage, now);
+  if (provider.limits.length === 0) return null;
+  const limits = provider.limits.map((l) => ({ ...l, d: limitDisplay(l.reading, provider.limitsReadAt, now) }));
   const text = (d: (typeof limits)[number]['d']): string => (d.state === 'ok' ? `${d.pct}%` : 'no data');
   const age = limits.find((l) => l.d.age)?.d.age;
-  const name = provider ? `${provider.label} limits` : 'Limits';
+  const name = `${provider.label} limits`;
   return (
     <button
       type="button"
