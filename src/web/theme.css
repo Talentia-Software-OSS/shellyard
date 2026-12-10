@@ -731,12 +731,13 @@ code {
   border-top: 1px solid var(--border);
   background: var(--panel);
   color: var(--text);
+  flex: none;
 }
 
 .exited-bar span {
   flex: 1;
   min-width: 10em;
-  color: var(--muted, var(--text));
+  color: var(--muted);
 }
 
 .session-error .exited-bar {

@@ -74,7 +74,7 @@ function ExitedBar({ session }: { session: SessionInfo }): React.JSX.Element {
       .catch((e: unknown) => window.alert((e as Error).message))
       .finally(() => setBusy(false));
   };
-  const what = session.error ? 'It did not start.' : `${session.name} has ended${session.exitCode !== null ? ` (exit code ${session.exitCode})` : ''}.`;
+  const what = session.error ? '' : `${session.name} has ended${session.exitCode !== null ? ` (exit code ${session.exitCode})` : ''}.`;
   return (
     <div className="exited-bar" role="status">
       <span>{what}</span>

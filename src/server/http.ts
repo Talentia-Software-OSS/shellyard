@@ -561,6 +561,7 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
       if (sessionMatch[2] === '/restart') {
         if (method !== 'POST') throw new HttpError(405, 'Method not allowed');
         const b = await readObject(req);
+        if (!manager.get(id)) throw new HttpError(404, 'No such session');
         let shell: Profile | undefined;
         if (b.shell === true) {
           // The first shell launcher, in the order the user gave them.

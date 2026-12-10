@@ -1248,12 +1248,32 @@ describe('SessionManager restart', () => {
     expect(r).toMatchObject({ id: s.id, kind: 'shell', command: node, args: ['-i'], model: null, storyId: 'st1', status: 'running' });
     expect(ptys.last().opts.cwd).toBe(sub);
     expect(ptys.last().launch.args).toEqual(['-i']);
-    expect(ptys.last().opts.cwd).toBe(sub);
     expect(ptys.last().opts.env.SHELL_ONLY).toBe('1');
     expect(ptys.last().opts.env.SHELLYARD_SESSION_ID).toBeUndefined();
     expect(mgr.conversationOf(s.id)).toBeNull();
     expect(mgr.isRetiredConversation(s.id, conversation)).toBe(true);
     expect(mgr.restorable()[0]).toMatchObject({ profileId: 'sh', conversationId: null });
+  });
+
+  it('gives an agent turned into a shell the name and colour of the launcher, unless the user chose them', () => {
+    const plain = mgr.create({ kind: 'claude', command: node, cwd: work });
+    ptys.last().exit(0);
+    expect(mgr.restart(plain.id, shellProfile)).toMatchObject({ kind: 'shell', name: 'Shell', color: '#222222' });
+    const own = mgr.create({ kind: 'claude', command: node, cwd: work, name: 'Mine', color: '#123456' });
+    ptys.last().exit(0);
+    expect(mgr.restart(own.id, shellProfile)).toMatchObject({ kind: 'shell', name: 'Mine', color: '#123456' });
+    const renamed = mgr.create({ kind: 'claude', command: node, cwd: work });
+    mgr.update(renamed.id, { name: 'Renamed', color: '#654321' });
+    ptys.last().exit(0);
+    expect(mgr.restart(renamed.id, shellProfile)).toMatchObject({ kind: 'shell', name: 'Renamed', color: '#654321' });
+  });
+
+  it('only starts a shell session again when asked for a shell', () => {
+    const s = mgr.create({ kind: 'shell', command: node, args: ['-x'], cwd: work, name: 'Mine' });
+    ptys.last().exit(0);
+    const r = mgr.restart(s.id, shellProfile) as SessionInfo;
+    expect(r).toMatchObject({ kind: 'shell', args: ['-x'], name: 'Mine', status: 'running' });
+    expect(ptys.last().launch.args).toEqual(['-x']);
   });
 
   it('starts again a session that could not start, once the problem is gone', () => {

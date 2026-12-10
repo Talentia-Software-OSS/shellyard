@@ -83,6 +83,10 @@ interface Entry {
   pendingCommand: { requestId: string; command: string | null } | null;
   /** Claude Code has drawn its main screen (its first status line came): typing now reaches it. */
   ready: boolean;
+  /** The user chose the name (at creation or by renaming): a restart as a shell keeps it. */
+  named: boolean;
+  /** Same for the colour (the story's colour counts as chosen). */
+  coloured: boolean;
 }
 
 /**
@@ -282,6 +286,8 @@ export class SessionManager {
       asked: null,
       pendingCommand: null,
       ready: false,
+      named: (req.name ?? '').trim() !== '',
+      coloured: (req.color ?? '').trim() !== '' || !!story?.color,
     };
     this.entries.set(id, entry);
 
@@ -358,16 +364,22 @@ export class SessionManager {
   /**
    * Starts a session that has exited again, in the folder it was last in, keeping its id, name,
    * colour, area and place: with its own command, or with `shell`, a shell launcher (the
-   * session becomes a shell). A Claude session starts a new conversation. Null for an unknown
-   * id; 'running' while its process still runs.
+   * session becomes a shell; a shell session just starts again, whatever `shell` says). A Claude
+   * session starts a new conversation. When an agent becomes a shell it takes the launcher's name
+   * and colour, unless the user chose its own. Null for an unknown id; 'running' while its
+   * process still runs.
    */
   restart(id: string, shell?: Profile): SessionInfo | null | 'running' {
     const entry = this.entries.get(id);
     if (!entry) return null;
     const { info } = entry;
     if (info.status !== 'exited') return 'running';
-    if (shell) {
-      if (info.kind === 'claude' && entry.conversationId) entry.retired.add(entry.conversationId);
+    if (shell && info.kind !== 'shell') {
+      // Explicit: relaunch() retires a conversation only while the kind is still 'claude', and
+      // the kind is switched to 'shell' just below, so it would never retire this one.
+      if (entry.conversationId) entry.retired.add(entry.conversationId);
+      if (!entry.named) info.name = shell.name;
+      if (!entry.coloured) info.color = shell.color;
       info.kind = 'shell';
       info.command = shell.command;
       info.args = [...shell.args];
@@ -573,8 +585,14 @@ export class SessionManager {
     if (patch.storyId !== undefined) e.info.storyId = patch.storyId ? (this.story(patch.storyId)?.id ?? null) : null;
     const name = typeof patch.name === 'string' ? patch.name.trim() : '';
     const color = typeof patch.color === 'string' ? patch.color.trim() : '';
-    if (name) e.info.name = name;
-    if (color) e.info.color = color;
+    if (name) {
+      e.info.name = name;
+      e.named = true;
+    }
+    if (color) {
+      e.info.color = color;
+      e.coloured = true;
+    }
     this.emitChange();
     return { ...e.info };
   }

@@ -667,6 +667,7 @@ describe('http api', () => {
     expect(shell.status).toBe(200);
     expect(shell.json()).toMatchObject({ id: s.id, kind: 'shell', command: builtin.command, status: 'running' });
     expect((await restart('nope', {})).status).toBe(404);
+    expect((await restart('nope', { shell: true })).status).toBe(404);
     expect((await call('GET', `/api/sessions/${s.id}/restart`)).status).toBe(405);
   });
 
