@@ -1,12 +1,11 @@
 import nodePty from '@lydell/node-pty';
 import serializePkg from '@xterm/addon-serialize';
 import headlessPkg from '@xterm/headless';
-import graphemesPkg from '@xterm/addon-unicode-graphemes';
+import { UnicodeGraphemesAddon } from './graphemes.js';
 import type { Launch } from './shells.js';
 
 const { Terminal } = headlessPkg;
 const { SerializeAddon } = serializePkg;
-const { UnicodeGraphemesAddon } = graphemesPkg;
 
 export const SCROLLBACK_LINES = 5000;
 
