@@ -1,9 +1,9 @@
 import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defaultConfig, type Config } from '../../src/server/config.js';
 import { reopenEntry, type RestoreEntry } from '../../src/server/restore.js';
-import { mapIntoWorktree, SessionManager } from '../../src/server/session-manager.js';
+import { mapIntoWorktree, RESTORE_GRACE_MS, SessionManager } from '../../src/server/session-manager.js';
 import type { HookRequest } from '../../src/server/claude-launch.js';
 import type { Profile, SessionInfo, Story, WorktreeListing } from '../../src/shared/types.js';
 import { FakeClock, fakePtyFactory, useTempHome } from '../helpers.js';
@@ -59,6 +59,92 @@ describe('order', () => {
       config.profiles = [mk('x'), mk('y')];
       config.profileOrder = ['y', 'ghost', 'x'];
       expect(mgr.profiles().map((p) => p.id)).toEqual(['y', 'x']);
+    });
+  });
+
+  describe('restorable', () => {
+    it('keeps a session whose process was killed just before the stop', () => {
+      const s = shell();
+      ptys.last().exit(1);
+      clock.advance(30_000);
+      expect(mgr.restorable().map((r) => r.name)).toEqual([s.name]);
+    });
+
+    it('drops a removed session', () => {
+      const removed = shell();
+      ptys.last().exit(1);
+      mgr.remove(removed.id);
+      expect(mgr.restorable()).toEqual([]);
+    });
+
+    it('drops a session that ended long ago', () => {
+      shell();
+      ptys.last().exit(1);
+      clock.advance(3_600_000);
+      expect(mgr.restorable()).toEqual([]);
+    });
+
+    it('drops a session that never started', () => {
+      mgr.create({ kind: 'shell', command: node, cwd: join(tmp, 'missing') });
+      expect(mgr.restorable()).toEqual([]);
+    });
+
+    it('keeps a session at the end of the window and drops it one millisecond later', () => {
+      const s = shell();
+      ptys.last().exit(1);
+      clock.advance(RESTORE_GRACE_MS);
+      expect(mgr.restorable().map((r) => r.name)).toEqual([s.name]);
+      clock.advance(1);
+      expect(mgr.restorable()).toEqual([]);
+    });
+
+    it('drops a session that exited cleanly: the user closed it', () => {
+      shell();
+      ptys.last().exit(0);
+      expect(mgr.restorable()).toEqual([]);
+    });
+
+    it('keeps a session that exited with a code, even a small one', () => {
+      const s = shell();
+      ptys.last().exit(-1);
+      expect(mgr.restorable().map((r) => r.name)).toEqual([s.name]);
+    });
+
+    describe('when the window closes', () => {
+      afterEach(() => vi.useRealTimers());
+
+      const quietUntilWindowCloses = (): void => {
+        clock.advance(RESTORE_GRACE_MS + 1);
+        vi.advanceTimersByTime(RESTORE_GRACE_MS + 1);
+      };
+
+      it('announces a change with no other activity, so the saved list drops the session', () => {
+        vi.useFakeTimers();
+        const s = shell();
+        ptys.last().exit(1);
+        const saved: string[][] = [];
+        mgr.onChange(() => saved.push(mgr.restorable().map((r) => r.name)));
+        expect(mgr.restorable().map((r) => r.name)).toEqual([s.name]);
+        quietUntilWindowCloses();
+        expect(saved).toEqual([[]]);
+      });
+
+      it('stays silent for a session removed, restarted or shut down meanwhile', () => {
+        vi.useFakeTimers();
+        const removed = shell();
+        ptys.last().exit(1);
+        const restarted = shell();
+        ptys.last().exit(1);
+        shell();
+        ptys.last().exit(1);
+        mgr.remove(removed.id);
+        mgr.restartIn(restarted.id, tmp);
+        mgr.shutdown();
+        let changes = 0;
+        mgr.onChange(() => changes++);
+        quietUntilWindowCloses();
+        expect(changes).toBe(0);
+      });
     });
   });
 

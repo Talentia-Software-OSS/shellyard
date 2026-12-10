@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { stateCounts, type ChipState } from '../board.js';
-import { accountFor, limitDisplay, revLevel, zoneOf } from '../gauges.js';
+import { accountFor, limitDisplay, limitsProvider, revLevel, zoneOf } from '../gauges.js';
 import { inStory } from '../selectors.js';
 import { setView, useStore } from '../store.js';
 import { Dial } from './Dial.js';
@@ -32,66 +32,64 @@ export function Tachometer({ sessionId }: { sessionId: string }): React.JSX.Elem
 }
 
 /**
- * The plan limits of the account in view, as Claude Code's /usage names them: the current
- * session (the 5-hour window) with the time it resets, and the current week. Which of them shows
- * is a choice in the settings. The account is the one of the session looked at, else the one read
- * last: two accounts are never mixed. Opens usage.
+ * The limits of the provider that reports some, as the account in view has them (Claude's plan,
+ * named as Claude Code's /usage names them: the week, then the current session with the time it
+ * resets, on the yellow face). Which of the two shows is a choice in the settings. The account
+ * is the one of the session looked at, else the one read last: two accounts are never mixed.
+ * Only the limits every session is held to are here, never an optional one (Fable's). Opens usage.
  */
-function Limits(): React.JSX.Element {
+function Limits(): React.JSX.Element | null {
   const { usage, effects, view, barLimits, sessions, lastSessionId } = useStore();
   const now = useNow();
+  const provider = limitsProvider(usage, now);
   // The session in view, else the one opened last while it is still there.
   const sessionId = view.kind === 'single' ? view.id : lastSessionId && sessions.some((s) => s.id === lastSessionId) ? lastSessionId : null;
-  const account = accountFor(usage, sessionId);
-  const readAt = account?.readAt ?? null;
-  const five = limitDisplay(account?.fiveHour ?? null, readAt, now);
-  const seven = limitDisplay(account?.sevenDay ?? null, readAt, now);
-  const text = (d: typeof five): string => (d.state === 'ok' ? `${d.pct}%` : 'no data');
-  const showSession = barLimits !== 'week';
-  const showWeek = barLimits !== 'session';
-  const many = (usage?.accounts.length ?? 0) > 1;
-  const title = account
-    ? [
-        many ? `${account.label}.` : '',
-        five.state === 'ok' ? `Current session ${five.pct}%, resets at ${five.resetsAt} (in ${five.resetsIn}).` : 'Current session: no reading.',
-        seven.state === 'ok' ? `Current week ${seven.pct}%, resets ${seven.resetsAt}.` : 'Current week: no reading.',
-        five.age ? `Read ${five.age}.` : '',
-        'Open usage',
-      ]
-        .filter(Boolean)
-        .join(' ')
-    : 'Plan limits: no reading yet. Open usage';
+  // A provider with accounts shows the one in view (none: no reading yet); another has its own limits.
+  const account = provider.accounts.length > 0 || Object.keys(provider.sessionAccounts).length > 0 ? accountFor(provider, sessionId) : null;
+  const held = account ? account.limits : provider.accounts.length > 0 ? [] : provider.limits;
+  const readAt = account ? account.readAt : provider.accounts.length > 0 ? null : provider.limitsReadAt;
+  // What the provider declares, each with the reading the account has of it (none: no data).
+  const declared = provider.limits.filter((l) => !l.optional);
+  if (declared.length === 0) return null;
+  const limits = declared
+    .map((l) => ({ ...l, reading: held.find((h) => h.key === l.key)?.reading ?? null }))
+    .filter((l) => (l.hero ? barLimits !== 'week' : barLimits !== 'session'))
+    .map((l) => ({ ...l, d: limitDisplay(l.reading, readAt, now) }));
+  const text = (d: (typeof limits)[number]['d']): string => (d.state === 'ok' ? `${d.pct}%` : 'no data');
+  const age = limits.find((l) => l.d.age)?.d.age;
+  const many = provider.accounts.length > 1;
+  const readings = [...limits]
+    .sort((a, b) => Number(b.hero) - Number(a.hero))
+    .map((l) =>
+      l.d.state === 'ok'
+        ? `${l.label} ${l.d.pct}%, resets ${l.hero ? 'at ' : ''}${l.d.resetsAt}${l.hero ? ` (in ${l.d.resetsIn})` : ''}.`
+        : `${l.label}: no reading.`,
+    );
+  const title = limits.some((l) => l.d.state === 'ok') || account
+    ? [many && account ? `${account.label}.` : '', ...readings, age ? `Read ${age}.` : '', 'Open usage'].filter(Boolean).join(' ')
+    : `${provider.label} limits: no reading yet. Open usage`;
   return (
     <button
       type="button"
-      className={five.state === 'ok' || seven.state === 'ok' ? 'cluster-limits' : 'cluster-limits stale'}
+      className={limits.some((l) => l.d.state === 'ok') ? 'cluster-limits' : 'cluster-limits stale'}
       title={title}
       aria-label={title}
       onClick={() => setView({ kind: 'usage' })}
     >
       <span className="cluster-dials">
         {many && account && <span className="cluster-account">{account.label}</span>}
-        {showWeek && (
-          <>
-            {effects !== 'off' && <Dial compact size={30} pct={seven.pct} dead={seven.state !== 'ok'} zone={zoneOf(seven.pct)} label="Current week" valueText={text(seven)} />}
-            <span className={`cluster-reading zone-text-${seven.state === 'ok' ? zoneOf(seven.pct) : 'none'}`}>
-              <span className="cluster-caption">Week</span>
-              <span className="cluster-figure">{text(seven)}</span>
-            </span>
-          </>
-        )}
-        {showSession && (
-          <>
-            {effects !== 'off' && <Dial compact hero size={30} pct={five.pct} dead={five.state !== 'ok'} zone={zoneOf(five.pct)} label="Current session" valueText={text(five)} />}
-            <span className={`cluster-reading zone-text-${five.state === 'ok' ? zoneOf(five.pct) : 'none'}`}>
-              <span className="cluster-caption">Session</span>
+        {limits.map((l) => (
+          <Fragment key={l.key}>
+            {effects !== 'off' && <Dial compact hero={l.hero} size={30} pct={l.d.pct} dead={l.d.state !== 'ok'} zone={zoneOf(l.d.pct)} label={l.label} valueText={text(l.d)} />}
+            <span className={`cluster-reading zone-text-${l.d.state === 'ok' ? zoneOf(l.d.pct) : 'none'}`}>
+              <span className="cluster-caption">{l.short}</span>
               <span className="cluster-figure">
-                {text(five)}
-                {five.state === 'ok' && <span className="cluster-reset"> · {five.resetsAt}</span>}
+                {text(l.d)}
+                {l.hero && l.d.state === 'ok' && <span className="cluster-reset"> · {l.d.resetsAt}</span>}
               </span>
             </span>
-          </>
-        )}
+          </Fragment>
+        ))}
       </span>
     </button>
   );

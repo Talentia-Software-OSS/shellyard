@@ -339,10 +339,10 @@ describe('websocket', () => {
   it('sends the usage summary on connect and again after it changes', async () => {
     const c = await connect();
     await waitUntil(() => c.of('usage').length === 1);
-    expect(c.of('usage')[0]!.usage.today.costUsd).toBe(0);
-    usage.record('s1', { modelId: 'm', modelName: 'M', costUsd: 2, tokensIn: 1, tokensOut: 1, fiveHour: null, sevenDay: null }, { storyId: null, storyName: null });
+    expect(c.of('usage')[0]!.usage.providers[0]!.today.costUsd).toBe(0);
+    usage.record('s1', { modelId: 'm', modelName: 'M', costUsd: 2, tokensIn: 1, tokensOut: 1, provider: 'claude', limits: {} }, { storyId: null, storyName: null });
     await waitUntil(() => c.of('usage').length === 2, 4000);
-    expect(c.of('usage')[1]!.usage.today.costUsd).toBeCloseTo(2);
+    expect(c.of('usage')[1]!.usage.providers[0]!.today.costUsd).toBeCloseTo(2);
   });
 
   it('reports how much sessions are printing, then that they went quiet', async () => {

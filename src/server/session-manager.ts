@@ -72,6 +72,14 @@ const REPAINT_WINDOW_MS = 1500;
 /** A stopped process not reported gone after this long is not waited for any more. */
 const DYING_MS = 10000;
 /**
+ * How long after its process ended a session that did not end cleanly is still restored at the
+ * next start. An installer kills the terminals, then runs for a while (a UAC prompt, a virus
+ * scan, the copying of files) before the server is stopped: 30 s on a quiet machine, so the
+ * window is ten times that, to cover a slow one. The cost of a wide window is small: only a
+ * session that crashed or was killed in the last minutes comes back without being asked for.
+ */
+export const RESTORE_GRACE_MS = 300_000;
+/**
  * After SessionEnd, reports this recent are taken for late ones from the Claude Code that ended
  * (a status line is sent with a 2 s timeout, and in WSL through a Node started for it).
  */
@@ -108,6 +116,10 @@ interface Entry {
   named: boolean;
   /** Same for the colour (the story's colour counts as chosen). */
   coloured: boolean;
+  /** When the process of a started session ended; null while it runs or if it never started. */
+  exitedAt: number | null;
+  /** Saves the list again once the grace window of an exited session has closed. */
+  graceTimer: ReturnType<typeof setTimeout> | null;
   /**
    * Claude Code ended (SessionEnd) in a process still running, such as `claude; exec bash`: its
    * conversation is free to resume elsewhere until another hook or status line says it is back.
@@ -345,6 +357,8 @@ export class SessionManager {
       conversationId: kind === 'claude' ? (conversation?.id ?? opts.continueConversation ?? id) : null,
       gitSeq: 0,
       generation: 0,
+      exitedAt: null,
+      graceTimer: null,
       retired: new Set(),
       env: { ...(profile?.env ?? {}) },
       asked: null,
@@ -490,6 +504,8 @@ export class SessionManager {
     // Callbacks of the old process are ignored from here on, its exit included: it must
     // neither close the session nor remove the settings file of the new process.
     entry.generation++;
+    entry.exitedAt = null;
+    this.clearGrace(entry);
     this.stop(entry);
     cleanupClaudeLaunch(id);
 
@@ -627,9 +643,35 @@ export class SessionManager {
       cleanupClaudeLaunch(info.id);
       // Removed by the user (reported then) or by the server stopping (not a closing at all).
       if (!this.entries.has(info.id)) return;
+      entry.exitedAt = this.deps.now();
+      this.scheduleGraceEnd(entry);
       this.emitClosed(entry);
       this.dispatch(entry, { type: 'exit' }, true);
     });
+  }
+
+  /**
+   * The session list is saved when something changes, and nothing changes when the grace window
+   * of an exited session closes. Without this, a server that is then killed (a crash, a power
+   * loss) would leave the session in the file for the next start to bring back, however long
+   * ago the user ended it. Only a session that is restorable at all (a non-clean exit) needs it.
+   */
+  private scheduleGraceEnd(entry: Entry): void {
+    this.clearGrace(entry);
+    if (entry.info.exitCode === 0) return;
+    const { id } = entry.info;
+    const generation = entry.generation;
+    entry.graceTimer = setTimeout(() => {
+      entry.graceTimer = null;
+      if (this.entries.get(id) !== entry || entry.generation !== generation || entry.exitedAt === null) return;
+      this.emitChange();
+    }, RESTORE_GRACE_MS + 1);
+    entry.graceTimer.unref?.();
+  }
+
+  private clearGrace(entry: Entry): void {
+    if (entry.graceTimer) clearTimeout(entry.graceTimer);
+    entry.graceTimer = null;
   }
 
   /** Applies an event; announces a change only if the status actually moved (or when forced). */
@@ -858,10 +900,29 @@ export class SessionManager {
     };
   }
 
-  /** What would be needed to start the running sessions again after a restart. */
+  /**
+   * What would be needed to start the sessions on the board again after a restart: the running
+   * ones, and those whose process was killed or failed (exit code other than 0) within
+   * RESTORE_GRACE_MS. An installer or a shutdown kills every process before the server stops,
+   * and the sessions must still come back. On Windows a killed terminal never reports 0 (taskkill
+   * gives 1, Stop-Process -1, closing the console 0xC000013A), while `/exit` or a shell's `exit`
+   * gives 0 (or the code typed), so a clean exit is taken as the user closing the session and is
+   * not restored. The trade-off: a session ended on purpose with a non-zero code (`exit 1`, a
+   * command that failed) within the window still comes back, and on macOS and Linux a process
+   * killed by a signal also reports 0, so there only a crash with a code is kept. A session the
+   * user removed is no longer in entries, one that ended long ago stays gone, and one that
+   * never started is left out as well.
+   */
   restorable(): RestoreEntry[] {
+    const now = this.deps.now();
     const held = this.heldConversations();
-    return [...this.entries.values()].filter((e) => e.info.status !== 'exited').map((e) => this.describeHolding(e, held));
+    return [...this.entries.values()]
+      .filter(
+        (e) =>
+          e.info.status !== 'exited' ||
+          (e.exitedAt !== null && e.info.exitCode !== 0 && now - e.exitedAt <= RESTORE_GRACE_MS),
+      )
+      .map((e) => this.describeHolding(e, held));
   }
 
   /**
@@ -1076,6 +1137,7 @@ export class SessionManager {
     // Closed while it was running; one that had already ended was reported when it ended.
     if (e.pty && e.info.status !== 'exited') this.emitClosed(e);
     this.entries.delete(id);
+    this.clearGrace(e);
     this.stop(e);
     cleanupClaudeLaunch(id);
     this.emitChange();
@@ -1102,6 +1164,7 @@ export class SessionManager {
   shutdown(): void {
     for (const [id, e] of [...this.entries]) {
       this.entries.delete(id);
+      this.clearGrace(e);
       e.pty?.kill();
       e.pty?.dispose();
       cleanupClaudeLaunch(id);
