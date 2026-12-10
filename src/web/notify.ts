@@ -8,6 +8,8 @@ export interface DesktopBridge {
   showWindow(): void;
   /** Brings forward the window of a session shown on its own; absent in an older app. */
   showDetached?(id: string): void;
+  /** Pastes the clipboard where the page has the focus, as Ctrl+V would; absent in an older app. */
+  paste?(): void;
 }
 
 /**
