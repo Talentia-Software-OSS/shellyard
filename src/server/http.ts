@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { pipeline } from 'node:stream';
 import { extname, isAbsolute, resolve, sep } from 'node:path';
 import { parseKind } from '../shared/agents.js';
-import type { ConversationItem, CreateSessionRequest, HookName, Meta } from '../shared/types.js';
+import type { ConversationItem, CreateSessionRequest, HookName, Meta, Profile } from '../shared/types.js';
 import { classifyHost, healthProof, hookPingProof, isChallenge, isHookPing, originAllowed, requestAuthorized, safeEqual } from './auth.js';
 import { MAX_IMAGE_BYTES, readImage, saveImage } from './backgrounds.js';
 import { exportLaunchers, importLaunchers, LaunchersFileError, MAX_IMPORT_BYTES } from './launchers.js';
@@ -25,7 +25,7 @@ import type { ClosedStore } from './closed.js';
 import { findConversation } from './conversations.js';
 import { reopenEntry } from './restore.js';
 import { FolderError, listFolders } from './folders.js';
-import { branches, createWorktree, GitError, removeWorktree, retryWhileBusy, samePath, switchBranch, worktreesOf, worktreeStatus } from './git.js';
+import { branches, createWorktree, fetchBranch, fetchRemotes, GitError, remoteBranches, removeWorktree, retryWhileBusy, samePath, switchBranch, worktreeFolderProblem, worktreesOf, worktreeStatus } from './git.js';
 import { assertConfigWritable, ConfigInvalidError, loadConfig, normalizeProfiles, saveConfig } from './config.js';
 import { parseTrim, TRIM_RULE } from '../shared/trim.js';
 import { CONVERSATIONS_SHOWN, listConversations } from './conversations.js';
@@ -634,7 +634,7 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
       return send(res, 200, { results: ids.map((id) => ({ id, outcome: manager.typePrompt(id, prompt) })) });
     }
 
-    const sessionMatch = /^\/api\/sessions\/([^/]+)(\/ack|\/editor|\/worktree|\/answer)?$/.exec(path);
+    const sessionMatch = /^\/api\/sessions\/([^/]+)(\/ack|\/editor|\/worktree|\/answer|\/restart)?$/.exec(path);
     if (sessionMatch) {
       const id = decodeId(sessionMatch[1]!);
       if (sessionMatch[2] === '/answer') {
@@ -689,6 +689,23 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
         // The new process counts from its own first report: one that continues a conversation
         // (a WSL launcher's `claude --continue`) is not set against the totals of the old one.
         // What it spent so far stays its own (the cost of a schedule's run, say).
+        deps.usage.forgetSession(id, { keepSpent: true });
+        return send(res, 200, restarted);
+      }
+      if (sessionMatch[2] === '/restart') {
+        if (method !== 'POST') throw new HttpError(405, 'Method not allowed');
+        const b = await readObject(req);
+        if (!manager.get(id)) throw new HttpError(404, 'No such session');
+        let shell: Profile | undefined;
+        if (b.shell === true) {
+          // The first shell launcher, in the order the user gave them.
+          shell = manager.profiles().find((p) => p.kind === 'shell');
+          if (!shell) throw new HttpError(409, 'There is no shell launcher to open here');
+        }
+        const restarted = manager.restart(id, shell);
+        if (!restarted) throw new HttpError(404, 'No such session');
+        if (restarted === 'running') throw new HttpError(409, 'This session is still running');
+        // Counts from the new process's own first report, as after a restart in a worktree.
         deps.usage.forgetSession(id, { keepSpent: true });
         return send(res, 200, restarted);
       }
@@ -1015,7 +1032,7 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
             profiles: () => manager.profiles(),
             createSession: (r) => manager.create(r),
             deliverPrompt: (sid, prompt) => deps.deliverPrompt?.(sid, prompt),
-            git: { branches, createWorktree, removeWorktree },
+            git: { branches, remoteBranches, fetchBranch, folderProblem: worktreeFolderProblem, createWorktree, removeWorktree },
             gitMessage: (e) => {
               if (e instanceof GitError) return e.message;
               throw e;
@@ -1032,6 +1049,19 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
       }
     }
 
+    // The branches of the remotes as last fetched, and a fetch to bring them up to date.
+    if (path === '/api/git/remote-branches') {
+      if (method !== 'GET') throw new HttpError(405, 'Method not allowed');
+      return send(res, 200, await remoteBranches(absolutePath(url.searchParams.get('path'))));
+    }
+    if (path === '/api/git/fetch') {
+      if (method !== 'POST') throw new HttpError(405, 'Method not allowed');
+      const b = await readObject(req);
+      const folder = absolutePath(b.path);
+      await gitCall(() => fetchRemotes(folder));
+      return send(res, 200, await remoteBranches(folder));
+    }
+
     if (path === '/api/git/worktrees' || path === '/api/git/branches' || path === '/api/git/status') {
       if (method === 'GET') {
         const folder = absolutePath(url.searchParams.get('path'));
@@ -1045,9 +1075,11 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
         const target = absolutePath(b.path);
         if (typeof b.branch !== 'string') throw new HttpError(400, 'branch must be a string');
         if (b.base !== undefined && typeof b.base !== 'string') throw new HttpError(400, 'base must be a string');
+        if (b.track !== undefined && typeof b.track !== 'string') throw new HttpError(400, 'track must be a string');
         const branch = b.branch;
         const base = b.base as string | undefined;
-        const listing = await gitCall(() => createWorktree(repo, { path: target, branch, newBranch: b.newBranch === true, base }));
+        const track = b.track as string | undefined;
+        const listing = await gitCall(() => createWorktree(repo, { path: target, branch, newBranch: b.newBranch === true, base, track }));
         await manager.refreshGitIn(repo);
         return send(res, 201, listing);
       }
@@ -1090,11 +1122,13 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
       const b = await readObject(req);
       const target = absolutePath(b.path);
       if (typeof b.branch !== 'string') throw new HttpError(400, 'branch must be a string');
+      if (b.track !== undefined && typeof b.track !== 'string') throw new HttpError(400, 'track must be a string');
       const branch = b.branch;
+      const track = b.track as string | undefined;
       // Only the top folder of a worktree, as its own repository lists it.
       const listing = await worktreesOf(target);
       if (!listing?.worktrees.some((w) => samePath(w.path, target))) throw new HttpError(422, 'Not a worktree');
-      await gitCall(() => switchBranch(target, { branch, create: b.create === true }));
+      await gitCall(() => switchBranch(target, { branch, create: b.create === true, track }));
       await manager.refreshGitIn(target);
       return send(res, 204);
     }

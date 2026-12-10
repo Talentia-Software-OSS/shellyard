@@ -32,6 +32,9 @@ export interface RestoreEntry {
   background?: TerminalBackground | null;
   /** The font it had; absent in lists saved before fonts could be chosen. */
   font?: TerminalFont | null;
+  /** Whether the user chose the name and the colour; absent in lists saved before they were kept. */
+  named?: boolean;
+  coloured?: boolean;
 }
 
 const FILE_VERSION = 1;
@@ -59,6 +62,8 @@ function toEntry(v: unknown): RestoreEntry | null {
     ...(Array.isArray(o.claudeArgs) && o.claudeArgs.length > 0 ? { claudeArgs: o.claudeArgs.filter((a): a is string => typeof a === 'string') } : {}),
     background: normalizeBackground(o.background),
     font: normalizeFont(o.font),
+    ...(typeof o.named === 'boolean' ? { named: o.named } : {}),
+    ...(typeof o.coloured === 'boolean' ? { coloured: o.coloured } : {}),
   };
 }
 
@@ -98,7 +103,12 @@ export function reopenEntry(manager: SessionManager, e: RestoreEntry, findConver
   // A Claude Code conversation is resumed if its transcript is there; another tool's on its word.
   const known = (id: string): boolean => e.kind !== CONVERSATION_KIND || findConversation(id) !== null;
   const resume = !inWsl && keeps && e.conversationId && known(e.conversationId) ? e.conversationId : undefined;
-  const launcherKnown = manager.profiles().some((p) => p.id === e.profileId);
+  const profile = manager.profiles().find((p) => p.id === e.profileId);
+  const launcherKnown = profile !== undefined;
+  // Lists saved before the choice was kept: a name or colour equal to the default was not chosen.
+  const story = e.storyId ? manager.storyOf(e.storyId) : undefined;
+  const named = e.named ?? !(profile && e.name === profile.name);
+  const coloured = e.coloured ?? e.color !== (story?.color || profile?.color);
   const options = {
     ...(inWsl && e.conversationId ? { continueConversation: e.conversationId } : {}),
     ...(adapterOf(e.kind) && e.claudeArgs?.length ? { claudeArgs: e.claudeArgs } : {}),
@@ -118,6 +128,8 @@ export function reopenEntry(manager: SessionManager, e: RestoreEntry, findConver
     // What the session looked like is part of what comes back.
     background: e.background ?? null,
     font: e.font ?? null,
+    named,
+    coloured,
   }, options);
 }
 

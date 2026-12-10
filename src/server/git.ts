@@ -1,7 +1,7 @@
-import { execFile } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
-import type { Worktree, WorktreeListing } from '../shared/types.js';
+import type { RemoteBranch, Worktree, WorktreeListing } from '../shared/types.js';
 import { removeDirPatiently } from './remove-dir.js';
 
 /**
@@ -59,6 +59,9 @@ const TIMEOUT_MS = 15000;
  */
 export const CHECKOUT_TIMEOUT_MS = 15 * 60 * 1000;
 
+/** The most git may print before it is stopped (stdout and stderr together). */
+const MAX_OUTPUT = 16 * 1024 * 1024;
+
 export type RunGit = (args: string[], cwd: string) => Promise<string>;
 
 /** A line git writes to say how far it is ("Updating files:  12% (5686/47376)"), not what went wrong. */
@@ -77,32 +80,90 @@ export function withoutProgress(stderr: string): string {
  * Runs git without a shell and returns stdout. Throws GitError when git fails, is missing, or
  * does not finish in time. Git speaks English here (LC_ALL=C), so that its messages can be recognised.
  */
-export function runGit(args: string[], cwd: string, o: { timeoutMs?: number } = {}): Promise<string> {
+export function runGit(args: string[], cwd: string, o: { timeoutMs?: number; env?: Record<string, string> } = {}): Promise<string> {
   const timeoutMs = o.timeoutMs ?? TIMEOUT_MS;
   return new Promise((resolvePromise, reject) => {
-    execFile(
-      'git',
-      args,
-      { cwd, timeout: timeoutMs, windowsHide: true, maxBuffer: 16 * 1024 * 1024, env: { ...process.env, LC_ALL: 'C', LANG: 'C' } },
-      (error, stdout, stderr) => {
-        if (error) {
-          const code = (error as NodeJS.ErrnoException).code ?? undefined;
-          // Node stops a git that runs past the timeout; what git had printed until then is not an error.
-          if (error.killed && code === undefined) {
-            reject(new GitTimeout(`git ${args[0]} did not finish within ${countOf(Math.round(timeoutMs / 1000), 'second', 'seconds')} and was stopped.`));
-            return;
-          }
-          const printed = String(stderr ?? '');
-          // Node's own message repeats all that git printed, progress included: it is used
-          // only when git printed nothing (it is missing, or could not be started).
-          const fallback = printed.trim() ? `git ${args[0]} failed${typeof code === 'number' ? ` (exit ${code})` : ''}` : error.message;
-          reject(new GitError(withoutProgress(printed) || fallback, code));
-          return;
-        }
-        resolvePromise(String(stdout));
-      },
-    );
+    let timedOut = false;
+    let settled = false;
+    const out: Buffer[] = [];
+    const err: Buffer[] = [];
+    let size = 0;
+    const child = spawn('git', args, {
+      cwd,
+      windowsHide: true,
+      env: { ...process.env, ...o.env, LC_ALL: 'C', LANG: 'C' },
+      // Elsewhere than Windows git leads a process group of its own, so that a timeout can stop
+      // the helpers it started along with it (see killTree). execFile would not pass this on.
+      detached: process.platform !== 'win32',
+    });
+    const settle = (fail: GitError | null): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (fail) reject(fail);
+      else resolvePromise(Buffer.concat(out).toString());
+    };
+    const collect = (into: Buffer[]) => (chunk: Buffer): void => {
+      size += chunk.length;
+      if (size > MAX_OUTPUT) {
+        killTree(child);
+        settle(new GitError(`git ${args[0]} printed more than ${MAX_OUTPUT / 1024 / 1024} MB.`));
+        return;
+      }
+      into.push(chunk);
+    };
+    child.stdout.on('data', collect(out));
+    child.stderr.on('data', collect(err));
+    child.on('error', (e: NodeJS.ErrnoException) => settle(new GitError(e.message, e.code)));
+    child.on('close', (code) => {
+      // We stopped a git that ran past the timeout; what git had printed until then is not an error.
+      if (timedOut) {
+        settle(new GitTimeout(`git ${args[0]} did not finish within ${countOf(Math.round(timeoutMs / 1000), 'second', 'seconds')} and was stopped.`));
+        return;
+      }
+      if (code === 0) {
+        settle(null);
+        return;
+      }
+      const printed = Buffer.concat(err).toString();
+      const fallback = `git ${args[0]} failed${typeof code === 'number' ? ` (exit ${code})` : ''}`;
+      settle(new GitError(withoutProgress(printed) || fallback, code ?? undefined));
+    });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killTree(child);
+    }, timeoutMs);
   });
+}
+
+/**
+ * Stops a process and what it started. Killing git.exe alone (all Node's timeout does) leaves
+ * git-remote-https or ssh running on Windows, holding the connection and the lock of the refs.
+ * The root is killed by taskkill together with the rest (killing it first would hide its children
+ * from taskkill), and by Node only when taskkill is not there. Elsewhere git does not pass a
+ * signal on to its helpers (upload-pack, ssh), and they keep its output open, so the whole
+ * process group git leads is killed.
+ */
+function killTree(child: ChildProcess): void {
+  if (child.pid === undefined) {
+    child.kill();
+    return;
+  }
+  if (process.platform !== 'win32') {
+    try {
+      process.kill(-child.pid, 'SIGKILL');
+    } catch {
+      child.kill('SIGKILL');
+    }
+    return;
+  }
+  try {
+    const killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+    killer.on('error', () => child.kill());
+    killer.on('exit', (code) => code !== 0 && child.kill());
+  } catch {
+    child.kill();
+  }
 }
 
 let gitAvailable: Promise<boolean> | null = null;
@@ -251,6 +312,151 @@ export async function branches(folder: string): Promise<string[]> {
   }
 }
 
+/** How long a fetch of everything may take before it is stopped: a remote can be slow, or ask for a password. */
+export const FETCH_TIMEOUT_MS = 60 * 1000;
+/** How long the fetches of one branch (Start from ticket, which waits for them) may take, in all, waiting included. */
+export const FETCH_BRANCH_TIMEOUT_MS = 15 * 1000;
+
+/**
+ * The branches of the remotes, as last fetched (no network): without the symbolic HEADs
+ * ("origin/HEAD"). Throws GitError when git fails (not a repository, no git).
+ */
+async function listRemoteBranches(folder: string, run: RunGit = runGit): Promise<RemoteBranch[]> {
+  const remotes = (await run(['remote'], folder)).split(/\r?\n/).filter((l) => l.length > 0);
+  // The longest name first: a remote "a/b" must not be read as remote "a" with branch "b/…".
+  remotes.sort((a, b) => b.length - a.length);
+  const out = await run(['for-each-ref', '--format=%(refname:lstrip=2)%00%(symref)', 'refs/remotes'], folder);
+  const found: RemoteBranch[] = [];
+  for (const line of out.split(/\r?\n/)) {
+    const [ref, symref] = line.split('\0');
+    if (!ref || symref) continue;
+    const remote = remotes.find((r) => ref.startsWith(`${r}/`));
+    if (!remote) continue;
+    const name = ref.slice(remote.length + 1);
+    if (name.length > 0 && name !== 'HEAD') found.push({ remote, name, ref });
+  }
+  return found;
+}
+
+/** The branches of the remotes as last fetched; empty outside a repository, or in one without remotes. */
+export async function remoteBranches(folder: string, run: RunGit = runGit): Promise<RemoteBranch[]> {
+  try {
+    return await listRemoteBranches(folder, run);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The environment of a git that must never wait for someone: no terminal prompt, no credential
+ * window, no askpass program (GIT_ASKPASS set, even empty, stops git looking at core.askPass and
+ * SSH_ASKPASS), and for ssh no passphrase or host key question (BatchMode, which fails instead).
+ * ssh is left as it is when the user set it up themselves (GIT_SSH, GIT_SSH_COMMAND or
+ * core.sshCommand): their command may not be OpenSSH, and an own one must not be replaced.
+ */
+async function noPromptEnv(folder: string): Promise<Record<string, string>> {
+  const env: Record<string, string> = { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GIT_ASKPASS: '', SSH_ASKPASS_REQUIRE: 'never' };
+  if (process.env.GIT_SSH || process.env.GIT_SSH_COMMAND) return env;
+  const own = await runGit(['config', '--get', 'core.sshCommand'], folder).catch(() => '');
+  if (own.trim().length === 0) env.GIT_SSH_COMMAND = 'ssh -o BatchMode=yes';
+  return env;
+}
+
+/** The repository a folder belongs to (its common git dir): what fetches are serialised on. */
+async function repositoryKey(folder: string): Promise<string> {
+  try {
+    return resolve(folder, (await runGit(['rev-parse', '--git-common-dir'], folder)).trim());
+  } catch {
+    return folder;
+  }
+}
+
+const fetching = new Map<string, { scope: string; promise: Promise<unknown> }>();
+
+/**
+ * Runs `fn` as the one fetch of the repository: asked for the same thing while it runs, a caller
+ * gets the same promise; asked for something else, it waits for the running one first. Two
+ * fetches at once fail on the lock of a ref ("cannot lock ref 'refs/remotes/...'"). With a
+ * `deadline` (a time in ms), that wait ends there too, with a GitTimeout.
+ */
+async function onlyFetch<T>(folder: string, scope: string, fn: () => Promise<T>, deadline?: number): Promise<T> {
+  const key = await repositoryKey(folder);
+  for (;;) {
+    const running = fetching.get(key);
+    if (!running) break;
+    if (running.scope === scope) return running.promise as Promise<T>;
+    if (deadline === undefined) {
+      await running.promise.catch(() => undefined);
+      continue;
+    }
+    const left = deadline - Date.now();
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<true>((r) => {
+      timer = setTimeout(() => r(true), Math.max(left, 0));
+    });
+    const timedOut = await Promise.race([running.promise.then(() => false, () => false), late]);
+    clearTimeout(timer);
+    if (timedOut) throw new GitTimeout('git fetch did not finish in time and was stopped.');
+  }
+  const entry = { scope, promise: fn() };
+  fetching.set(key, entry);
+  try {
+    return await entry.promise;
+  } finally {
+    if (fetching.get(key) === entry) fetching.delete(key);
+  }
+}
+
+/**
+ * Brings the branches of every remote up to date and drops those deleted there. Never prompts
+ * (see noPromptEnv: it fails instead), and is stopped, with the processes it started, after
+ * `timeoutMs` (FETCH_TIMEOUT_MS). Git stopped that way cannot clean up: a `.lock` file may stay
+ * under refs/remotes, and the next fetch then says so; it is safe to delete once no git runs.
+ */
+export function fetchRemotes(folder: string, o: { timeoutMs?: number } = {}): Promise<void> {
+  return onlyFetch(folder, 'all', async () => {
+    await runGit(['fetch', '--all', '--prune', '--quiet'], folder, { timeoutMs: o.timeoutMs ?? FETCH_TIMEOUT_MS, env: await noPromptEnv(folder) });
+  });
+}
+
+/**
+ * Fetches the one branch `branch` from the remotes (origin first), until one has it, and answers
+ * its name; null when none has it (or there is no remote, or `branch` is no branch name). Throws GitError when no remote could be
+ * asked and none has the branch: unreachable, refused. A remote that says it has no such branch
+ * loses its copy of it (refs/remotes/<remote>/<branch>), as a prune would. The whole call,
+ * waiting for another fetch included, ends at `deadline` (a time in ms; by default
+ * FETCH_BRANCH_TIMEOUT_MS from now), so that callers can share one budget.
+ */
+export async function fetchBranch(folder: string, branch: string, o: { deadline?: number } = {}): Promise<string | null> {
+  // What is no branch name (a tag, "HEAD", a commit) is on no remote as a branch.
+  if (!(await validateBranch(folder, branch).then(() => true, () => false))) return null;
+  const until = o.deadline ?? Date.now() + FETCH_BRANCH_TIMEOUT_MS;
+  return onlyFetch(folder, `branch ${branch}`, async () => {
+    const remotes = (await runGit(['remote'], folder)).split(/\r?\n/).filter((l) => l.length > 0);
+    remotes.sort((a, b) => Number(b === 'origin') - Number(a === 'origin'));
+    const env = await noPromptEnv(folder);
+    let failure: GitError | null = null;
+    for (const remote of remotes) {
+      const left = until - Date.now();
+      if (left <= 0) {
+        failure ??= new GitTimeout('git fetch did not finish in time and was stopped.');
+        break;
+      }
+      try {
+        await runGit(['fetch', '--quiet', '--no-tags', remote, `+refs/heads/${branch}:refs/remotes/${remote}/${branch}`], folder, { timeoutMs: left, env });
+        return remote;
+      } catch (e) {
+        if (!(e instanceof GitError)) throw e;
+        // A remote without the branch is an answer, not a failure.
+        if (/couldn't find remote ref/i.test(e.message)) await runGit(['update-ref', '-d', `refs/remotes/${remote}/${branch}`], folder).catch(() => undefined);
+        else failure ??= e;
+      }
+    }
+    if (failure) throw failure;
+    return null;
+  }, until);
+}
+
 function refuseDash(label: string, value: string): void {
   if (value.startsWith('-')) throw new GitRefusal(`${label} must not start with "-"`);
 }
@@ -269,36 +475,57 @@ async function listingOf(repo: string): Promise<WorktreeListing> {
   return listing;
 }
 
+/** Refuses a remote branch ("origin/x") this repository does not know. */
+async function validateRemoteRef(folder: string, ref: string): Promise<void> {
+  refuseDash('Remote branch', ref);
+  // A git that fails (broken repository, no git) says so: only a ref that is not there is "No remote branch".
+  if (!(await listRemoteBranches(folder)).some((b) => b.ref === ref)) throw new GitRefusal(`No remote branch ${ref}`);
+}
+
+/** Why a worktree cannot be made in this folder (it exists and is not empty), or null. */
+export function worktreeFolderProblem(path: string): string | null {
+  if (!existsSync(path)) return null;
+  let entries: string[];
+  try {
+    entries = readdirSync(path);
+  } catch {
+    return 'The worktree path exists and is not a folder';
+  }
+  return entries.length > 0 ? 'The worktree folder already exists and is not empty' : null;
+}
+
+/**
+ * Adds a worktree on `branch`: an existing local one, a new one from `base`, or (with `track`, a
+ * remote branch such as "origin/x") a new local one that tracks it.
+ */
 export async function createWorktree(
   repo: string,
-  o: { path: string; branch: string; newBranch: boolean; base?: string },
+  o: { path: string; branch: string; newBranch: boolean; base?: string; track?: string },
 ): Promise<WorktreeListing> {
   if (!isAbsolute(o.path)) throw new GitRefusal('The worktree path must be absolute');
   refuseDash('Path', o.path);
   await validateBranch(repo, o.branch);
   const base = o.base ?? 'HEAD';
   refuseDash('Base', base);
-  if (existsSync(o.path)) {
-    let entries: string[];
-    try {
-      entries = readdirSync(o.path);
-    } catch {
-      throw new GitRefusal('The worktree path exists and is not a folder');
-    }
-    if (entries.length > 0) throw new GitRefusal('The worktree folder already exists and is not empty');
-  }
+  if (o.track !== undefined) await validateRemoteRef(repo, o.track);
+  const taken = worktreeFolderProblem(o.path);
+  if (taken) throw new GitRefusal(taken);
   // Quiet: the progress of the checkout has nowhere to be shown, and it is not an error.
-  const args = o.newBranch
-    ? ['worktree', 'add', '--quiet', '-b', o.branch, '--', o.path, base]
-    : ['worktree', 'add', '--quiet', '--', o.path, o.branch];
+  const makesBranch = o.newBranch || o.track !== undefined;
+  const args =
+    o.track !== undefined
+      ? ['worktree', 'add', '--quiet', '--track', '-b', o.branch, '--', o.path, o.track]
+      : o.newBranch
+        ? ['worktree', 'add', '--quiet', '--no-track', '-b', o.branch, '--', o.path, base]
+        : ['worktree', 'add', '--quiet', '--', o.path, o.branch];
   try {
     await runGit(args, repo, { timeoutMs: CHECKOUT_TIMEOUT_MS });
   } catch (e) {
     // Git stopped half-way has listed the worktree (and made the branch) already, so the same
     // request would be refused next time. It is not undone here: that deletes files.
     if (!(e instanceof GitTimeout)) throw e;
-    const left = o.newBranch ? `the worktree ${o.path} and the new branch ${o.branch}` : `the worktree ${o.path}`;
-    throw new GitTimeout(`${e.message} It left ${left} incomplete: remove ${o.newBranch ? 'them' : 'it'} before trying again.`);
+    const left = makesBranch ? `the worktree ${o.path} and the new branch ${o.branch}` : `the worktree ${o.path}`;
+    throw new GitTimeout(`${e.message} It left ${left} incomplete: remove ${makesBranch ? 'them' : 'it'} before trying again.`);
   }
   return listingOf(repo);
 }
@@ -359,10 +586,19 @@ export async function removeWorktree(
   return { listing: await listingOf(repo), warning: warnings.length > 0 ? warnings.join('\n') : null };
 }
 
+/**
+ * Switches a worktree to `branch`: an existing local one, a new one (`create`), or a new local
+ * one tracking the remote branch `track` ("origin/x").
+ */
 export async function switchBranch(
   worktreePath: string,
-  o: { branch: string; create: boolean },
+  o: { branch: string; create: boolean; track?: string },
 ): Promise<void> {
   await validateBranch(worktreePath, o.branch);
+  if (o.track !== undefined) {
+    await validateRemoteRef(worktreePath, o.track);
+    await runGit(['switch', '--quiet', '-c', o.branch, '--track', o.track], worktreePath);
+    return;
+  }
   await runGit(['switch', ...(o.create ? ['-c'] : []), o.branch], worktreePath);
 }
