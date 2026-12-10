@@ -172,12 +172,13 @@ describe('Codex usage on this machine', () => {
     store.record(
       's1',
       { provider: 'claude', modelId: null, modelName: null, costUsd: null, tokensIn: null, tokensOut: null, limits: { five_hour: { usedPercentage: 80, resetsAt: now + 1000 } } },
-      { storyId: null, storyName: null },
+      // Claude's limits belong to an account; Codex has a single one, which needs no name.
+      { storyId: null, storyName: null, account: { key: 'a:1111111111111111', label: 'Me' } },
     );
     write('2026-11-17', THREAD, text(tokens(10, 1, '2026-11-17T11:59:00.000Z', { primary: { used_percent: 7, window_minutes: 300, resets_in_seconds: 3600 } })));
     await drain();
     const [claude, codex] = store.summary().providers;
-    expect(claude!.limits.find((l) => l.key === 'five_hour')!.reading!.usedPercentage).toBe(80);
+    expect(claude!.accounts[0]!.limits.find((l) => l.key === 'five_hour')!.reading!.usedPercentage).toBe(80);
     expect(codex!.limits.find((l) => l.key === 'five_hour')!.reading).toEqual({ usedPercentage: 7, resetsAt: Date.parse('2026-11-17T12:59:00.000Z') });
     expect(codex!.limitsReadAt).toBe(Date.parse('2026-11-17T11:59:00.000Z'));
   });

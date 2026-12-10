@@ -703,18 +703,25 @@ export class UsageStore {
    * of a window that has ended, or of an earlier window than the one stored, is not taken.
    */
   private takeLimits(provider: string, scan: LimitScan): boolean {
+    const known = this.providers.find((x) => x.id === provider);
+    // A file does not say whose limits they are: only a provider with a single account takes them.
+    if (!known || known.accountKey) return false;
     const now = this.deps.now();
+    const accounts = (this.limits[provider] ??= dict<Limits>());
+    const held = accounts[NO_ACCOUNT];
+    const declared = new Set(known.limits.map((l) => l.key));
     let changed = false;
     for (const [key, incoming] of Object.entries(scan.readings)) {
-      if (key.length > MAX_NAME) continue;
+      if (key.length > MAX_NAME || !declared.has(key)) continue;
       const reading = storedReading(incoming);
-      const stored = this.limits[provider]?.readings[key] ?? null;
+      const stored = accounts[NO_ACCOUNT]?.readings[key] ?? null;
       if (!reading || !this.accept(reading, stored, now) || sameReading(reading, stored)) continue;
-      const limits = (this.limits[provider] ??= { readings: dict<LimitReading>(), readAt: null });
+      const limits = (accounts[NO_ACCOUNT] ??= { label: known.label, readings: dict<LimitReading>(), readAt: null });
       limits.readings[key] = reading;
       limits.readAt = Math.max(limits.readAt ?? 0, Math.min(scan.at, now));
       changed = true;
     }
+    if (!held && !changed) delete this.limits[provider];
     return changed;
   }
 
