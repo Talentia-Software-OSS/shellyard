@@ -72,6 +72,13 @@ describe('SessionManager session titles', () => {
     expect(prompt(s.id, 'third', A)).toBe('Payroll · third');
   });
 
+  it('gives no title to a terminal whose name is nothing once cleaned: it counts as unnamed, not as a title made of the prompt alone', () => {
+    const s = claude({ name: '\u200b\u200c\u200d\ufeff' });
+    expect(prompt(s.id, 'fix the export')).toBeNull();
+    mgr.update(s.id, { name: 'Wages' });
+    expect(prompt(s.id, 'fix the export')).toBe('Wages · fix the export');
+  });
+
   it('leaves a title of its own alone, and keeps leaving it alone after a rename of the terminal', () => {
     const s = claude();
     expect(prompt(s.id, 'x', A, 'Mine')).toBeNull();
@@ -101,6 +108,7 @@ describe('SessionManager session titles', () => {
     const s = mgr.create({ kind: 'claude', command: node, cwd: work });
     transcript(A, [
       { type: 'custom-title', customTitle: 'old', sessionId: A },
+      user('<local-command-caveat>run directly in Claude Code</local-command-caveat>', { isMeta: true }),
       user('<command-name>/clear</command-name>'),
       user('<local-command-caveat>x</local-command-caveat>', { isMeta: true }),
       user('fix the export'),
@@ -113,9 +121,20 @@ describe('SessionManager session titles', () => {
     expect(prompt(s.id, 'next', A, 'Payroll · fix the export')).toBeNull();
   });
 
+  it('titles with the real first prompt when a /clear record comes without its caveat', () => {
+    const s = claude();
+    transcript(A, [user('<command-name>/clear</command-name>'), user('fix the export')]);
+    expect(prompt(s.id, 'ok go on')).toBe('Payroll · fix the export');
+    transcript(B, [user('<command-name>/clear</command-name>')]);
+    expect(prompt(s.id, 'first words', B)).toBe('Payroll · first words');
+  });
+
   it('falls back to the prompt typed when the transcript holds no prompt yet, or does not exist', () => {
     const s = claude();
-    transcript(A, [user('<command-name>/clear</command-name>')]);
+    transcript(A, [
+      user('<local-command-caveat>run directly in Claude Code</local-command-caveat>', { isMeta: true }),
+      user('<command-name>/clear</command-name>'),
+    ]);
     expect(prompt(s.id, 'first words')).toBe('Payroll · first words');
     expect(prompt(s.id, 'x', B)).toBe('Payroll · x');
   });

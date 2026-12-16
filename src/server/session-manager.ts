@@ -18,7 +18,7 @@ import { applyOrder } from './order.js';
 import { detectProfiles, resolveExecutable, systemProgram, toLaunch } from './shells.js';
 import { initialState, reduce, type StatusEvent } from './state.js';
 import { pasteOf } from './prompt-delivery.js';
-import { decideTitle, type TitleState } from './session-title.js';
+import { decideTitle, isBlankName, type TitleState } from './session-title.js';
 import { promptRefusal, type PromptRefusal } from '../shared/sessions.js';
 
 /** Between the paste of a prompt and Enter, so that Claude Code has taken the paste in as one piece. */
@@ -966,7 +966,7 @@ export class SessionManager {
    * through node, depending on the network mode: it would get titles in one and not the other.
    */
   private titled(e: Entry): boolean {
-    return e.info.kind === 'claude' && e.info.status !== 'exited' && e.named && !adapterOf(e.info.kind)?.inWsl(e.info.command);
+    return e.info.kind === 'claude' && e.info.status !== 'exited' && e.named && !isBlankName(e.info.name) && !adapterOf(e.info.kind)?.inWsl(e.info.command);
   }
 
   /** What is needed to start a session like this one again. */

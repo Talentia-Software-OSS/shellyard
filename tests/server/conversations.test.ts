@@ -1,8 +1,14 @@
-import { mkdirSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, openSync, readdirSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { findConversation, findConversationAsync, firstPromptOf, listConversations } from '../../src/server/conversations.js';
 import { useTempHome } from '../helpers.js';
+
+// Counts, without changing them, the calls that list a folder or stat a file.
+vi.mock('node:fs', async (original) => {
+  const real = await original<typeof import('node:fs')>();
+  return { ...real, readdirSync: vi.fn(real.readdirSync), statSync: vi.fn(real.statSync), openSync: vi.fn(real.openSync) };
+});
 
 const ID_A = '11111111-1111-4111-8111-111111111111';
 const ID_B = '22222222-2222-4222-8222-222222222222';
@@ -23,6 +29,12 @@ describe('saved Claude Code conversations', () => {
     return file;
   }
   const user = (text: unknown, cwd = 'C:\\work\\app'): unknown => ({ type: 'user', message: { role: 'user', content: text }, cwd, sessionId: 'x' });
+  // The records Claude Code writes for a built-in command (a caveat first) and for a custom one.
+  const caveat = { ...(user('<local-command-caveat>The command below was run directly in Claude Code, not sent to you as a request.</local-command-caveat>') as object), isMeta: true };
+  const builtin = (name: string): unknown => user(`<command-name>/${name}</command-name>\n            <command-message>${name}</command-message>\n            <command-args></command-args>`);
+  const customCommand = (name: string, args = ''): unknown =>
+    user(`<command-message>${name}</command-message>\n<command-name>/${name}</command-name>${args ? `\n<command-args>${args}</command-args>` : ''}`);
+  const expansion = { ...(user([{ type: 'text', text: '# Review the pull request given as argument...' }]) as object), isMeta: true };
   const title = (t: string): unknown => ({ type: 'ai-title', aiTitle: t });
 
   beforeEach(() => {
@@ -59,7 +71,8 @@ describe('saved Claude Code conversations', () => {
     it('is the first thing the user wrote, not a command record (/clear), a meta record, a side chain or a tool result', () => {
       transcript('p', ID_A, [
         { type: 'custom-title', customTitle: 'old', sessionId: 'x' },
-        user('<command-name>/clear</command-name>\n<command-message>clear</command-message>'),
+        caveat,
+        builtin('clear'),
         user('<local-command-stdout></local-command-stdout>'),
         { ...(user('caveat') as object), isMeta: true },
         { ...(user('by a subagent') as object), isSidechain: true },
@@ -71,7 +84,7 @@ describe('saved Claude Code conversations', () => {
     });
 
     it('is null when there is none yet, or no transcript, or the id is not one', () => {
-      transcript('p', ID_A, [user('<command-name>/clear</command-name>')]);
+      transcript('p', ID_A, [caveat, builtin('clear')]);
       expect(firstPromptOf(ID_A, projects)).toBeNull();
       expect(firstPromptOf(ID_B, projects)).toBeNull();
       expect(firstPromptOf('../../etc/passwd', projects)).toBeNull();
@@ -81,6 +94,53 @@ describe('saved Claude Code conversations', () => {
     it('is found in any project folder', () => {
       transcript('other', ID_B, [user('there')]);
       expect(firstPromptOf(ID_B.toUpperCase(), projects)).toBe('there');
+    });
+
+    it('is a custom slash command or skill as typed, with its arguments, and never a built-in one', () => {
+      transcript('p', ID_A, [caveat, builtin('model'), user('<local-command-stdout>Set model</local-command-stdout>'), customCommand('code-review', '48'), expansion, user('and then')]);
+      expect(firstPromptOf(ID_A, projects)).toBe('/code-review 48');
+      transcript('p', ID_B, [customCommand('hcm-devkit:retro'), expansion]);
+      expect(firstPromptOf(ID_B, projects)).toBe('/hcm-devkit:retro');
+      transcript('p', ID_C, [caveat, builtin('clear'), caveat, builtin('rename'), user('first real')]);
+      expect(firstPromptOf(ID_C, projects)).toBe('first real');
+    });
+
+    it('is never a built-in command, whatever the records around it: no caveat, a meta record between, an unknown command-name-first record', () => {
+      transcript('p', ID_A, [builtin('clear'), user('fix the export')]);
+      expect(firstPromptOf(ID_A, projects)).toBe('fix the export');
+      transcript('p', ID_B, [builtin('clear')]);
+      expect(firstPromptOf(ID_B, projects)).toBeNull();
+      transcript('p', ID_C, [caveat, { ...(user('some other meta record') as object), isMeta: true }, builtin('clear'), user('real prompt')]);
+      expect(firstPromptOf(ID_C, projects)).toBe('real prompt');
+      // Not the custom shape (it starts with command-name), nor a name known: dropped.
+      const ID_D = '44444444-4444-4444-8444-444444444444';
+      const ID_E = '55555555-5555-4555-8555-555555555555';
+      transcript('p', ID_D, [builtin('somethingnew'), user('after it')]);
+      expect(firstPromptOf(ID_D, projects)).toBe('after it');
+      // Starts like a custom command but is a built-in by name.
+      transcript('p', ID_E, [customCommand('compact'), expansion, user('later')]);
+      expect(firstPromptOf(ID_E, projects)).toBe('later');
+    });
+
+    it('is not a custom command run by a subagent (a side chain)', () => {
+      transcript('p', ID_A, [{ ...(customCommand('code-review', '48') as object), isSidechain: true }]);
+      expect(firstPromptOf(ID_A, projects)).toBeNull();
+    });
+
+    it('is found without listing or reading the other transcripts', () => {
+      for (let i = 0; i < 30; i++) transcript(`proj-${i}`, `aaaaaaaa-0000-4000-8000-${String(i).padStart(12, '0')}`, [user(`other ${i}`)]);
+      transcript('proj-last', ID_B, [user('the right one')]);
+      vi.mocked(statSync).mockClear();
+      vi.mocked(readdirSync).mockClear();
+      vi.mocked(openSync).mockClear();
+      expect(firstPromptOf(ID_B, projects)).toBe('the right one');
+      // Only the projects folder is listed: no project folder, and no transcript stat-ed.
+      expect(statSync).not.toHaveBeenCalled();
+      expect(vi.mocked(readdirSync).mock.calls.map(([p]) => String(p))).toEqual([projects]);
+      // Files are only tried by the name of the conversation: no other transcript is opened.
+      const opened = vi.mocked(openSync).mock.calls.map(([p]) => String(p));
+      expect(opened.length).toBeGreaterThan(0);
+      expect(opened.every((p) => p.endsWith(`${ID_B}.jsonl`))).toBe(true);
     });
   });
 
@@ -126,6 +186,18 @@ describe('saved Claude Code conversations', () => {
   it('leaves out sessions in which nothing was asked, since there is nothing to resume', () => {
     transcript('p', ID_A, [{ type: 'mode' }, { type: 'attachment', cwd: 'C:\\x' }]);
     expect(listConversations({ dir: projects })).toEqual([]);
+  });
+
+  it('lists, and finds, a conversation whose only input was a custom slash command, as before', async () => {
+    transcript('p', ID_A, [user('<command-name>/review</command-name>\n<command-args>foo</command-args>'), { ...(user('Review foo carefully') as object), isMeta: true }]);
+    expect(listConversations({ dir: projects }).map((c) => c.id)).toEqual([ID_A]);
+    expect(findConversation(ID_A, projects)).toMatchObject({ id: ID_A, cwd: 'C:\\work\\app' });
+    expect(await findConversationAsync(ID_A, projects)).toMatchObject({ id: ID_A, cwd: 'C:\\work\\app' });
+  });
+
+  it('prefers a real prompt after /clear to the command records before it', () => {
+    transcript('p', ID_A, [user('<command-name>/clear</command-name>'), user('fix the export')]);
+    expect(listConversations({ dir: projects })[0]!.title).toBe('fix the export');
   });
 
   it('ignores files that are not conversations, sub-folders, and lines it cannot read', () => {

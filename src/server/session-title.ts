@@ -21,11 +21,20 @@ export interface TitleState {
   suffix: string | null;
   title: string;
   /**
-   * The title this one replaced, carried over by /clear, until ours is seen reported back: if it
-   * is reported again, the answer was lost and ours is sent again.
+   * The title this one replaced (carried over by /clear, or the one before a terminal rename),
+   * until ours is seen reported back: if it is reported again, the answer was lost and ours is
+   * sent again.
    */
   replaced?: string;
+  /**
+   * Times ours was sent again because no title was reported, since it was last sent or seen
+   * reported: a Claude Code that ignores the title never reports one, and is not answered forever.
+   */
+  resent?: number;
 }
+
+/** Times a title is sent again when none is reported back, after the first send. */
+const MAX_RESENDS = 2;
 
 export interface TitleInput {
   /** The terminal's name now. */
@@ -55,19 +64,44 @@ export interface TitleDecision {
 
 const compose = (name: string, suffix: string): string => (name && suffix ? `${name}${SEPARATOR}${suffix}` : name || suffix);
 
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+
 /**
- * A piece of the title on one line, cut to `max` characters (counted by code point, not by UTF-16
- * unit). Control characters and bidi overrides are dropped: a prompt can hold a pasted colour
- * sequence, and a name sent through the API a newline, and a title is shown in lists.
+ * A piece of the title on one line, cut to `max` code points, the ellipsis included, on a grapheme
+ * boundary (never inside an emoji sequence or between a letter and its accent). Counting code
+ * points keeps a title under what the hook prints (see hook.ts). Control characters, bidi overrides
+ * and the zero-width characters that show nothing are dropped: a prompt can hold a pasted colour
+ * sequence, and a name sent through the API a newline, and a title is shown in lists. The joiner
+ * and non-joiner (U+200D, U+200C) stay: they are part of emoji and of words in some scripts.
  */
 function piece(text: string, max: number): string {
   const line = text
     .replace(/[\t\n\r]/g, ' ')
-    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, '')
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u200b\u200e\u200f\u202a-\u202e\u2066-\u2069\u061c\ufeff]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
-  const chars = Array.from(line);
-  return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : line;
+  let length = 0;
+  for (const _ of line) if (++length > max) break;
+  if (length <= max) return line;
+  // Over the limit: whole graphemes while they fit with the ellipsis, and no look at the rest.
+  let kept = '';
+  let used = 0;
+  for (const { segment } of graphemes.segment(line)) {
+    const size = Array.from(segment).length;
+    if (used + size > max - 1) break;
+    kept += segment;
+    used += size;
+  }
+  return `${kept}…`;
+}
+
+/** Whether a terminal's name is nothing once cleaned: such a terminal counts as unnamed. */
+export const isBlankName = (name: string): boolean => piece(name, MAX_NAME).replace(/[\u200c\u200d]/g, '').trim() === '';
+
+/** A title of the form `<x> · <y>`, the shape of ours whatever the name was when it was made. */
+function looksOurs(title: string): boolean {
+  const [head, ...rest] = title.split(SEPARATOR);
+  return !!head?.trim() && rest.join(SEPARATOR).trim() !== '';
 }
 
 /**
@@ -87,8 +121,12 @@ export function decideTitle(state: TitleState | null, input: TitleInput): TitleD
     // the prompt that tells the new conversation apart is not the old one's.
     // Only a title of ours is replaced; any other is the user's (a /rename after /clear).
     const prefix = `${name}${SEPARATOR}`;
-    const ours = current !== undefined && (current === name || current.startsWith(prefix) || (state !== null && current === state.title));
-    if (current === undefined || (input.fresh ? ours : state !== null && current === state.title)) {
+    // The title a lost terminal rename was to replace is the previous conversation's too.
+    const previous = state !== null && (current === state.title || (state.replaced !== undefined && current === state.replaced));
+    // After /clear a title of the form "<x> · <y>" is the previous conversation's, ours under a name
+    // the terminal had before a restart; any other is the user's.
+    const ours = current !== undefined && (current === name || current.startsWith(prefix) || previous || (input.fresh === true && looksOurs(current)));
+    if (current === undefined || (input.fresh ? ours : previous)) {
       const suffix = piece(input.firstPrompt ?? input.prompt, MAX_SUFFIX);
       const next: TitleState = { conversationId, name, suffix, title: compose(name, suffix) };
       if (current !== undefined && current !== next.title) next.replaced = current;
@@ -104,16 +142,28 @@ export function decideTitle(state: TitleState | null, input: TitleInput): TitleD
   if (current !== undefined && current !== state.title) {
     // Still the title ours replaced: the answer was lost, so ours goes out again.
     if (state.replaced !== undefined && current === state.replaced && state.suffix !== null) {
-      return answer({ ...state, name, title: compose(name, state.suffix) });
+      // A terminal rename starts the count again; otherwise it is bounded like the other resends,
+      // and after the cap the state is kept, so that a later real /rename is still the user's.
+      const renamed = state.name !== name;
+      const resent = renamed ? 0 : state.resent ?? 0;
+      if (resent >= MAX_RESENDS) return { state, emit: null };
+      return answer({ ...state, name, title: compose(name, state.suffix), resent: renamed ? undefined : resent + 1 });
     }
     return { state: { ...state, suffix: null, title: current }, emit: null };
   }
-  if (state.replaced !== undefined && current === state.title) state = { ...state, replaced: undefined };
-  // The terminal was renamed in ShellYard: the title follows, with the same suffix.
+  // Ours is back: whatever was lost before is not any more.
+  if (current !== undefined) state = { ...state, replaced: undefined, resent: undefined };
+  if (state.suffix === null) return { state, emit: null };
+  // The terminal was renamed in ShellYard: the title follows, with the same suffix. The old title
+  // is the one to expect back if the answer is lost, and is no rename by the user.
+  if (state.name !== name) {
+    const title = compose(name, state.suffix);
+    return answer({ ...state, name, title, replaced: state.title !== title ? state.title : undefined, resent: undefined });
+  }
   // The same when no title is reported at all: once set, it is in every later hook input, so it
-  // did not land (the hook timed out, the answer was lost) and is sent again.
-  if (state.suffix !== null && (state.name !== name || current === undefined)) {
-    return answer({ ...state, name, title: compose(name, state.suffix) });
+  // did not land (the hook timed out, the answer was lost) and is sent again, a few times only.
+  if (current === undefined && (state.resent ?? 0) < MAX_RESENDS) {
+    return answer({ ...state, resent: (state.resent ?? 0) + 1 });
   }
   return { state, emit: null };
 }

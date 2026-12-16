@@ -37,6 +37,18 @@ describe('decideTitle', () => {
       expect(d.state).toEqual({ conversationId: B, name: 'Payroll', suffix: 'add tests', title: 'Payroll · add tests', replaced: 'Payroll · fix the export' });
     });
 
+    it('replaces, after /clear, a carried title of the form "<x> · <y>" even when no state remembers it (a restart after a terminal rename)', () => {
+      const d = decideTitle(null, input({ conversationId: B, prompt: 'add tests', current: 'Old · x', fresh: true }));
+      expect(d.emit).toBe('Payroll · add tests');
+      expect(d.state).toMatchObject({ suffix: 'add tests', replaced: 'Old · x' });
+      // Without the separator, or with nothing on one side of it, the title is the user's.
+      for (const mine of ['Titolo mio', ' · x', 'Old · ']) {
+        expect(decideTitle(null, input({ conversationId: B, current: mine, fresh: true })).emit).toBeNull();
+      }
+      // Not after a /clear: a title found at a first prompt of a conversation the state does not hold is left as it is.
+      expect(decideTitle(null, input({ conversationId: B, current: 'Old · x' })).emit).toBeNull();
+    });
+
     it('after /clear keeps a title that is the user’s own (a /rename made before the first prompt), and never touches it', () => {
       const d = decideTitle(null, input({ conversationId: B, prompt: 'add tests', current: 'Bugfix X', fresh: true }));
       expect(d.emit).toBeNull();
@@ -111,7 +123,7 @@ describe('decideTitle', () => {
     it('sends the title again when Claude Code reports none: once set, a title is in every later hook input, so it did not land', () => {
       const d = decideTitle(held(), input({ prompt: 'and now this' }));
       expect(d.emit).toBe('Payroll · fix the export');
-      expect(d.state).toEqual(held());
+      expect(d.state).toEqual(held({ resent: 1 }));
     });
 
     it('does not send again a title that is not ours when none is reported', () => {
@@ -121,7 +133,7 @@ describe('decideTitle', () => {
     it('follows a rename of the terminal, keeping the suffix', () => {
       const d = decideTitle(held(), input({ name: 'Wages', current: 'Payroll · fix the export' }));
       expect(d.emit).toBe('Wages · fix the export');
-      expect(d.state).toEqual(held({ name: 'Wages', title: 'Wages · fix the export' }));
+      expect(d.state).toEqual(held({ name: 'Wages', title: 'Wages · fix the export', replaced: 'Payroll · fix the export' }));
     });
 
     it('follows a rename of the terminal when no current title is sent', () => {
@@ -148,6 +160,106 @@ describe('decideTitle', () => {
       const renamed = decideTitle(landed.state, input({ conversationId: B, current: 'Payroll · old' }));
       expect(renamed.emit).toBeNull();
       expect(renamed.state.suffix).toBeNull();
+    });
+
+    it('sends the new title again when the answer to a terminal rename was lost, so that the old title reported is no user rename', () => {
+      const renamed = decideTitle(held(), input({ name: 'Wages', current: 'Payroll · fix the export' }));
+      expect(renamed.emit).toBe('Wages · fix the export');
+      expect(renamed.state.replaced).toBe('Payroll · fix the export');
+      // The answer was lost: the next prompt still reports the old title.
+      const again = decideTitle(renamed.state, input({ name: 'Wages', prompt: 'more', current: 'Payroll · fix the export' }));
+      expect(again.emit).toBe('Wages · fix the export');
+      expect(again.state.suffix).toBe('fix the export');
+      // Landed: the replaced title is forgotten.
+      const landed = decideTitle(again.state, input({ name: 'Wages', prompt: 'more', current: 'Wages · fix the export' }));
+      expect(landed.emit).toBeNull();
+      expect(landed.state.replaced).toBeUndefined();
+      expect(landed.state.suffix).toBe('fix the export');
+    });
+
+    it('titles a /clear conversation that carries the title a lost terminal rename was to replace, instead of leaving it to the user', () => {
+      const renamed = decideTitle(held(), input({ name: 'Wages', current: 'Payroll · fix the export' }));
+      for (const fresh of [true, false]) {
+        const d = decideTitle(renamed.state, input({ name: 'Wages', conversationId: B, prompt: 'second topic', current: 'Payroll · fix the export', fresh }));
+        expect(d.emit).toBe('Wages · second topic');
+        expect(d.state).toMatchObject({ conversationId: B, suffix: 'second topic', replaced: 'Payroll · fix the export' });
+      }
+    });
+
+    it('gives up after the cap when the old title is reported at every prompt, and keeps the state so that a real /rename is still the user’s', () => {
+      const W = 'Wages · fix the export';
+      const old = 'Payroll · fix the export';
+      let s = decideTitle(held(), input({ name: 'Wages', current: old })).state;
+      const out: (string | null)[] = [];
+      for (let i = 0; i < 5; i++) {
+        const d = decideTitle(s, input({ name: 'Wages', prompt: `p${i}`, current: old }));
+        s = d.state;
+        out.push(d.emit);
+      }
+      expect(out).toEqual([W, W, null, null, null]);
+      expect(s).toMatchObject({ suffix: 'fix the export', title: W, replaced: old });
+      const mine = decideTitle(s, input({ name: 'Wages', current: 'My own name' }));
+      expect(mine.emit).toBeNull();
+      expect(mine.state.suffix).toBeNull();
+    });
+
+    it('follows a second terminal rename made before the first one landed', () => {
+      const first = decideTitle(held(), input({ name: 'Wages', current: 'Payroll · fix the export' }));
+      expect(first.emit).toBe('Wages · fix the export');
+      const second = decideTitle(first.state, input({ name: 'Pay2', current: 'Payroll · fix the export' }));
+      expect(second.emit).toBe('Pay2 · fix the export');
+      expect(second.state.suffix).toBe('fix the export');
+    });
+
+    it('still leaves a real /rename alone after a terminal rename whose answer has not been seen', () => {
+      const renamed = decideTitle(held(), input({ name: 'Wages', current: 'Payroll · fix the export' }));
+      const d = decideTitle(renamed.state, input({ name: 'Wages', current: 'My own name' }));
+      expect(d.emit).toBeNull();
+      expect(d.state).toMatchObject({ suffix: null, title: 'My own name' });
+    });
+
+    describe('when Claude Code never reports a title', () => {
+      const prompts = (state: TitleState, n: number, o: Parameters<typeof input>[0] = {}): (string | null)[] => {
+        const out: (string | null)[] = [];
+        for (let i = 0; i < n; i++) {
+          const d = decideTitle(state, input({ prompt: `p${i}`, ...o }));
+          state = d.state;
+          out.push(d.emit);
+        }
+        return out;
+      };
+      const T = 'Payroll · fix the export';
+
+      it('sends once and resends twice, then stays silent', () => {
+        // held() stands for the state after the first send: three more prompts, none reporting a title.
+        expect(prompts(held(), 5)).toEqual([T, T, null, null, null]);
+      });
+
+      it('starts counting again once the title is reported back as ours', () => {
+        const a = decideTitle(held(), input());
+        const b = decideTitle(a.state, input());
+        expect([a.emit, b.emit]).toEqual([T, T]);
+        const landed = decideTitle(b.state, input({ current: T }));
+        expect(landed.emit).toBeNull();
+        expect(prompts(landed.state, 4)).toEqual([T, T, null, null]);
+      });
+
+      it('starts counting again on a new conversation', () => {
+        let s = held();
+        for (let i = 0; i < 4; i++) s = decideTitle(s, input()).state;
+        expect(decideTitle(s, input()).emit).toBeNull();
+        const next = decideTitle(s, input({ conversationId: B, prompt: 'second topic' }));
+        expect(next.emit).toBe('Payroll · second topic');
+        expect(prompts(next.state, 3, { conversationId: B })).toEqual(['Payroll · second topic', 'Payroll · second topic', null]);
+      });
+
+      it('starts counting again on a terminal rename, bounded the same way', () => {
+        let s = held();
+        for (let i = 0; i < 4; i++) s = decideTitle(s, input()).state;
+        expect(decideTitle(s, input()).emit).toBeNull();
+        const W = 'Wages · fix the export';
+        expect(prompts(s, 5, { name: 'Wages' })).toEqual([W, W, W, null, null]);
+      });
     });
 
     it('still gives a conversation up when the title reported is neither ours nor the one replaced', () => {
@@ -204,6 +316,47 @@ describe('decideTitle', () => {
       const next = decideTitle(d.state, input({ name: 'n'.repeat(300), prompt: 'again', current: d.emit! }));
       expect(next.emit).toBeNull();
       expect(next.state.suffix).not.toBeNull();
+    });
+
+    it('are cleaned of the zero-width characters that show nothing, and of byte order marks', () => {
+      const d = decideTitle(null, input({ name: 'Pay\u200broll\u200e\u200f\u061c\ufeff', prompt: 'a\u200bb' }));
+      expect(d.state.name).toBe('Payroll');
+      expect(d.emit).toBe('Payroll · ab');
+    });
+
+    it('keep the joiners that are part of a character: emoji with a skin tone or in a family, a ZWNJ inside a word', () => {
+      const technologist = '👩🏽‍💻';
+      const family = '👨‍👩‍👧';
+      const persian = 'می\u200cخواهم';
+      for (const text of [technologist, family, persian]) {
+        const d = decideTitle(null, input({ name: text, prompt: text }));
+        expect(d.state.name).toBe(text);
+        expect(d.state.suffix).toBe(text);
+      }
+    });
+
+    it('cut on grapheme boundaries, and within the limit in code points: never through an emoji sequence or between a letter and its combining mark', () => {
+      const family = '👨‍👩‍👧';
+      const d = decideTitle(null, input({ name: 'n', prompt: 'a'.repeat(MAX_SUFFIX - 5) + family + 'tail' }));
+      // 43 letters and the family (5 code points) would be 48: the family is left out whole, the ellipsis counted.
+      expect(d.state.suffix).toBe('a'.repeat(MAX_SUFFIX - 5) + '…');
+      const accent = decideTitle(null, input({ name: 'n', prompt: 'a'.repeat(MAX_SUFFIX - 2) + 'e\u0301' + 'tail' }));
+      expect(accent.state.suffix).toBe('a'.repeat(MAX_SUFFIX - 2) + '…');
+      const fits = decideTitle(null, input({ name: 'n', prompt: 'a'.repeat(MAX_SUFFIX - 3) + 'e\u0301' + 'tail' }));
+      expect(fits.state.suffix).toBe('a'.repeat(MAX_SUFFIX - 3) + 'e\u0301…');
+    });
+
+    it('keep a title of emoji within the limits in code points, ending on a whole one, so that the hook never cuts it', () => {
+      const family = '👨‍👩‍👧';
+      const d = decideTitle(null, input({ name: family.repeat(47), prompt: family.repeat(47) }));
+      expect(Array.from(d.state.suffix!).length).toBeLessThanOrEqual(MAX_SUFFIX);
+      expect(d.state.suffix).toBe(family.repeat(9) + '…');
+      expect(Array.from(d.state.name).length).toBeLessThanOrEqual(MAX_NAME);
+      expect(d.state.name).toBe(family.repeat(19) + '…');
+      expect(Array.from(d.emit!).length).toBeLessThanOrEqual(MAX_NAME + 3 + MAX_SUFFIX);
+      // A very long prompt is cut without being segmented to its end.
+      const big = decideTitle(null, input({ prompt: family.repeat(200_000) }));
+      expect(big.state.suffix).toBe(family.repeat(9) + '…');
     });
 
     it('give no title at all when nothing is left of both', () => {

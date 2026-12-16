@@ -684,13 +684,19 @@ titled at its first prompt). The conversations of one terminal are then recognis
 distinct, in Claude Code's `/resume` and in ShellYard's list of conversations. Renaming the terminal
 changes the title of the conversation the terminal holds, at its next prompt; a conversation
 resumed later follows only if its title still starts with the terminal's current name. A
-conversation that already has a title of its own (one you gave it with `/rename`, also right after
-a `/clear`) is left alone; one whose title starts with `<terminal name> · `, or is the terminal's
-name alone, is taken as ShellYard's and follows a rename of the terminal. A terminal
-that was given no name gets no titles; one named after its branch, when the name is left empty in
-the new session dialog, counts as named and gets them. This needs a Claude Code that reads `sessionTitle` from the
-output of a `UserPromptSubmit` hook (verified with 2.1.347), and works for Claude Code on Windows;
-Claude Code in WSL does not receive the titles yet.
+conversation that already has a title of its own (one you gave it with `/rename`) is left alone; one
+whose title starts with `<terminal name> · `, or is the terminal's name alone, is taken as
+ShellYard's and follows a rename of the terminal. Right after a `/clear` it is different: the new
+conversation carries the title of the one it left, and any such title of the form `<x> · <y>` is
+taken as ShellYard's and replaced at the first prompt, also when you gave it yourself; a title
+without ` · ` (a `/rename` to a plain name) is left alone. Resuming an old
+conversation that has no title of its own in a named terminal gives it `<terminal name> · <its first
+prompt>` too, and that title then shows before the one Claude Code generated: this is intended. A
+terminal that was given no name gets no titles; one named after its branch, when the name is left
+empty in the new session dialog, counts as named and gets them. This needs a Claude Code that reads
+`sessionTitle` from the output of a `UserPromptSubmit` hook (verified with 2.1.348; not tried on
+versions before 2.1.347), and works for Claude Code on Windows; Claude Code in WSL does not receive
+the titles yet.
 
 Claude Code sends no event when you deny a permission or interrupt a turn with Esc. For those
 cases ShellYard watches the terminal: a session that is supposedly working but has printed nothing for

@@ -70,7 +70,10 @@ function shorten(text: string): string {
   return oneLine.length > MAX_TITLE ? `${oneLine.slice(0, MAX_TITLE - 1)}…` : oneLine;
 }
 
-/** The last record of a kind of title in raw text that may start or end mid-line. */
+/**
+ * The last record of a kind of title in raw text that may start or end mid-line. The patterns rely
+ * on `"type"` being written before the title's own key, as Claude Code does.
+ */
 const lastCustomTitle = (text: string): string | null => lastRecord(text, /"type":"custom-title","customTitle":"((?:[^"\\]|\\.)*)"/g);
 const lastAiTitle = (text: string): string | null => lastRecord(text, /"type":"ai-title","aiTitle":"((?:[^"\\]|\\.)*)"/g);
 
@@ -152,8 +155,33 @@ function isCommandRecord(text: string): boolean {
   return /^<(command-name|command-message|local-command-[a-z]+)>/.test(text);
 }
 
-/** The first prompt of a transcript's head: not a meta record, a command, a side chain or a tool result. */
+/** Commands Claude Code runs itself: whatever their record looks like, they are never a prompt. */
+const BUILTIN_COMMANDS = new Set([
+  ...['clear', 'compact', 'model', 'rename', 'resume', 'config', 'login', 'logout', 'exit', 'help', 'cost', 'status', 'memory'],
+  ...['permissions', 'mcp', 'plugin', 'agents', 'hooks', 'context', 'add-dir', 'doctor', 'theme', 'export'],
+]);
+
+/**
+ * A custom slash command or skill as typed (`/code-review 48`), from its record, or null. In the
+ * records seen (Claude Code 2.1.348, not a guaranteed format) a custom one starts with its
+ * `<command-message>`, while a built-in one starts with `<command-name>` and comes after a
+ * local-command caveat (checked by the caller): all of that has to hold, and the name must not be
+ * a built-in's, so that a change of the format drops a command and never makes `/clear` a prompt.
+ */
+function commandLine(text: string): string | null {
+  if (!text.startsWith('<command-message>')) return null;
+  const name = /<command-name>\s*(\/[^<\s]+)\s*<\/command-name>/.exec(text)?.[1];
+  if (!name || BUILTIN_COMMANDS.has(name.slice(1))) return null;
+  const args = /<command-args>([\s\S]*?)<\/command-args>/.exec(text)?.[1]?.trim();
+  return args ? `${name} ${args}` : name;
+}
+
+/**
+ * The first prompt of a transcript's head: not a meta record, a built-in command, a side chain or a
+ * tool result. A custom slash command counts, as typed.
+ */
 function firstPromptIn(head: string): string | null {
+  let afterCaveat = false;
   for (const line of head.split('\n')) {
     if (!line.startsWith('{')) continue;
     let entry: Record<string, unknown>;
@@ -164,6 +192,13 @@ function firstPromptIn(head: string): string | null {
     }
     const prompt = userPrompt(entry);
     if (prompt !== null) return prompt;
+    const text = entry.type === 'user' && entry.isSidechain !== true ? promptText((entry.message as { content?: unknown } | undefined)?.content) : null;
+    if (text === null) continue;
+    if (entry.isMeta !== true && !afterCaveat) {
+      const command = commandLine(text);
+      if (command !== null) return command;
+    }
+    afterCaveat = text.startsWith('<local-command-caveat>');
   }
   return null;
 }
@@ -180,19 +215,34 @@ function userPrompt(entry: Record<string, unknown>): string | null {
  */
 export function firstPromptOf(id: string, dir: string = claudeProjectsDir()): string | null {
   if (!ID_PATTERN.test(id)) return null;
-  const t = transcripts(dir).find((x) => x.id.toLowerCase() === id.toLowerCase());
-  if (!t) return null;
+  // Runs at a hook: the file is looked for by name, one folder after the other, without listing or
+  // stat-ing the other transcripts. The lookup is by the lowercase id, so it is case-sensitive
+  // outside Windows (Claude Code names transcripts in lowercase).
+  let projects: string[];
   try {
-    return firstPromptIn(readSlice(t.file, 0, Math.min(t.size, HEAD_BYTES)));
+    projects = readdirSync(dir);
   } catch {
-    return null;
+    return null; // Claude Code has never run here
   }
+  for (const project of projects) {
+    let head: string;
+    try {
+      head = readSlice(join(dir, project, `${id.toLowerCase()}.jsonl`), 0, HEAD_BYTES);
+    } catch {
+      continue; // not in this folder (or not a file, or a folder that cannot be read)
+    }
+    return firstPromptIn(head);
+  }
+  return null;
 }
 
 /** The folder and the first prompt, from the start of a transcript; null if either is missing. */
 function headFields(head: string): { cwd: string; prompt: string } | null {
   let cwd: string | null = null;
   let prompt: string | null = null;
+  // What the list showed before commands were skipped: the first user record with text, whatever
+  // it is. Only for a conversation with no real prompt (one of only a custom slash command).
+  let first: string | null = null;
   for (const line of head.split('\n')) {
     if (cwd !== null && prompt !== null) break;
     if (!line.startsWith('{')) continue;
@@ -204,7 +254,11 @@ function headFields(head: string): { cwd: string; prompt: string } | null {
     }
     if (cwd === null && typeof entry.cwd === 'string' && entry.cwd) cwd = entry.cwd;
     if (prompt === null) prompt = userPrompt(entry);
+    if (first === null && entry.type === 'user' && entry.isSidechain !== true) {
+      first = promptText((entry.message as { content?: unknown } | undefined)?.content);
+    }
   }
+  prompt ??= first;
   return prompt !== null && cwd !== null ? { cwd, prompt } : null;
 }
 
