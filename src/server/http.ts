@@ -469,6 +469,13 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
       manager.setLiveCwd(hookedId, (raw as { cwd?: unknown }).cwd);
       if (parsed.name === 'UserPromptSubmit') deps.onPromptSubmitted?.(hookedId);
       deps.onHook?.(hookedId, parsed.name);
+      // A /clear starts a conversation that keeps the title of the one it left (see session-title.ts).
+      if (parsed.name === 'SessionStart') manager.noteSessionStart(hookedId, raw);
+      // The terminal's name, when the user chose it, becomes the conversation's title: the hook
+      // prints this answer for Claude Code (see hook.ts). Only here, past the checks above, so a
+      // late or retired report never names one.
+      const title = parsed.name === 'UserPromptSubmit' ? manager.sessionTitle(hookedId, raw) : null;
+      if (title !== null) return send(res, 200, { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', sessionTitle: title } });
       send(res, 204);
       return;
     }

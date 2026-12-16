@@ -137,4 +137,73 @@ describe('hook forwarder', () => {
       }
     }
   });
+
+  describe('session title', () => {
+    const submit = '{"hook_event_name":"UserPromptSubmit","session_id":"s","prompt":"hi"}';
+    const titled = (title: unknown) => JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', sessionTitle: title } });
+
+    it('prints the title the server gave a prompt, rebuilt, for Claude Code to read', async () => {
+      const s = await answering(200, JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', sessionTitle: 'Payroll · fix', extra: 'dropped' }, other: 1 }));
+      try {
+        const result = await runHook(env(s.port), submit);
+        expect(result).toMatchObject({ code: 0, stderr: '' });
+        expect(JSON.parse(result.stdout)).toEqual({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', sessionTitle: 'Payroll · fix' } });
+      } finally {
+        s.close();
+      }
+    });
+
+    it('caps the length of the title', async () => {
+      const s = await answering(200, titled('x'.repeat(500)));
+      try {
+        const result = await runHook(env(s.port), submit);
+        expect(JSON.parse(result.stdout).hookSpecificOutput.sessionTitle).toHaveLength(200);
+      } finally {
+        s.close();
+      }
+    });
+
+    it('cuts a long title by code point, never in the middle of a pair', async () => {
+      const s = await answering(200, titled('😀'.repeat(300)));
+      try {
+        const result = await runHook(env(s.port), submit);
+        expect([...JSON.parse(result.stdout).hookSpecificOutput.sessionTitle]).toHaveLength(200);
+      } finally {
+        s.close();
+      }
+    });
+
+    it('prints a title of the longest the server gives (name 100 + prompt 48) unchanged', async () => {
+      const title = `${'n'.repeat(100)} · ${'p'.repeat(48)}`;
+      const s = await answering(200, titled(title));
+      try {
+        expect(JSON.parse((await runHook(env(s.port), submit)).stdout).hookSpecificOutput.sessionTitle).toBe(title);
+      } finally {
+        s.close();
+      }
+    });
+
+    it('prints nothing for anything but a title for a prompt', async () => {
+      const cases: Array<[number, string, string]> = [
+        [204, '', submit],
+        [200, titled('T'), '{"hook_event_name":"Stop"}'],
+        [200, titled(''), submit],
+        [200, titled(42), submit],
+        [200, titled(null), submit],
+        [200, JSON.stringify({ hookSpecificOutput: { hookEventName: 'Stop', sessionTitle: 'T' } }), submit],
+        [200, JSON.stringify({ sessionTitle: 'T' }), submit],
+        [200, 'not json', submit],
+        [500, titled('T'), submit],
+      ];
+      for (const [status, body, stdin] of cases) {
+        const s = await answering(status, body);
+        try {
+          const result = await runHook(env(s.port), stdin);
+          expect(result, `${status} ${body} for ${stdin}`).toMatchObject({ code: 0, stdout: '', stderr: '' });
+        } finally {
+          s.close();
+        }
+      }
+    });
+  });
 });

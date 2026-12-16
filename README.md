@@ -677,6 +677,21 @@ tool runs, when it asks for permission and when it finishes, and reports its usa
 own Claude Code settings are not modified, your own hooks keep working, and if you have a status
 line of your own it is still shown: ShellYard's passes your status line's output through unchanged.
 
+When you chose a terminal's name (when you created it, or by renaming it), ShellYard also gives each
+Claude Code conversation held in that terminal the title `<terminal name> · <start of its first
+prompt>`, set when the first prompt is submitted (after a `/clear`, the new conversation is
+titled at its first prompt). The conversations of one terminal are then recognisable, and still
+distinct, in Claude Code's `/resume` and in ShellYard's list of conversations. Renaming the terminal
+changes the title of the conversation the terminal holds, at its next prompt; a conversation
+resumed later follows only if its title still starts with the terminal's current name. A
+conversation that already has a title of its own (one you gave it with `/rename`, also right after
+a `/clear`) is left alone; one whose title starts with `<terminal name> · `, or is the terminal's
+name alone, is taken as ShellYard's and follows a rename of the terminal. A terminal
+that was given no name gets no titles; one named after its branch, when the name is left empty in
+the new session dialog, counts as named and gets them. This needs a Claude Code that reads `sessionTitle` from the
+output of a `UserPromptSubmit` hook (verified with 2.1.347), and works for Claude Code on Windows;
+Claude Code in WSL does not receive the titles yet.
+
 Claude Code sends no event when you deny a permission or interrupt a turn with Esc. For those
 cases ShellYard watches the terminal: a session that is supposedly working but has printed nothing for
 5 seconds is shown as "possibly waiting". The delay is `silenceMs` in the config file.

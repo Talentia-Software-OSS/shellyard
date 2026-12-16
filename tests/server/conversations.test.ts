@@ -1,7 +1,7 @@
 import { mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { findConversation, findConversationAsync, listConversations } from '../../src/server/conversations.js';
+import { findConversation, findConversationAsync, firstPromptOf, listConversations } from '../../src/server/conversations.js';
 import { useTempHome } from '../helpers.js';
 
 const ID_A = '11111111-1111-4111-8111-111111111111';
@@ -53,6 +53,69 @@ describe('saved Claude Code conversations', () => {
     expect(listConversations({ dir: projects })[0]!.title).toBe('Better title');
     transcript('p', ID_B, [user([{ type: 'text', text: 'Parts only' }])]);
     expect(listConversations({ dir: projects }).find((c) => c.id === ID_B)!.title).toBe('Parts only');
+  });
+
+  describe('the first prompt of a conversation', () => {
+    it('is the first thing the user wrote, not a command record (/clear), a meta record, a side chain or a tool result', () => {
+      transcript('p', ID_A, [
+        { type: 'custom-title', customTitle: 'old', sessionId: 'x' },
+        user('<command-name>/clear</command-name>\n<command-message>clear</command-message>'),
+        user('<local-command-stdout></local-command-stdout>'),
+        { ...(user('caveat') as object), isMeta: true },
+        { ...(user('by a subagent') as object), isSidechain: true },
+        user([{ type: 'tool_result', content: 'x' }]),
+        user('  fix the export  '),
+        user('second'),
+      ]);
+      expect(firstPromptOf(ID_A, projects)).toBe('fix the export');
+    });
+
+    it('is null when there is none yet, or no transcript, or the id is not one', () => {
+      transcript('p', ID_A, [user('<command-name>/clear</command-name>')]);
+      expect(firstPromptOf(ID_A, projects)).toBeNull();
+      expect(firstPromptOf(ID_B, projects)).toBeNull();
+      expect(firstPromptOf('../../etc/passwd', projects)).toBeNull();
+      expect(firstPromptOf(ID_A, join(projects, 'nowhere'))).toBeNull();
+    });
+
+    it('is found in any project folder', () => {
+      transcript('other', ID_B, [user('there')]);
+      expect(firstPromptOf(ID_B.toUpperCase(), projects)).toBe('there');
+    });
+  });
+
+  const custom = (t: string): unknown => ({ type: 'custom-title', customTitle: t, sessionId: 'x' });
+
+  it('shows the title the user or a hook gave (custom-title) in place of the one Claude Code made', () => {
+    transcript('p', ID_A, [user('x'), custom('Payroll · fix the export')]);
+    expect(listConversations({ dir: projects })[0]!.title).toBe('Payroll · fix the export');
+  });
+
+  it('prefers a custom title to an ai-title, even when the ai-title comes later', () => {
+    transcript('p', ID_A, [user('x'), custom('Chosen'), title('Made by Claude'), custom('Chosen again'), title('Made later')]);
+    expect(listConversations({ dir: projects })[0]!.title).toBe('Chosen again');
+    transcript('p', ID_B, [user('y'), title('Made by Claude'), custom('Chosen')]);
+    expect(listConversations({ dir: projects }).find((c) => c.id === ID_B)!.title).toBe('Chosen');
+  });
+
+  it('prefers a custom title found only in the head of a large transcript to an ai-title found only in its tail', () => {
+    const filler = user('z'.repeat(1000));
+    const lines: unknown[] = [user('first'), custom('Chosen in the head')];
+    // Larger than the head read and the tail read together, so that the two share no line.
+    for (let i = 0; i < 700; i++) lines.push(filler);
+    lines.push(title('Made in the tail'));
+    transcript('p', ID_A, lines);
+    expect(listConversations({ dir: projects })[0]!.title).toBe('Chosen in the head');
+  });
+
+  it('decodes a custom title, and falls back to the ai-title, then to the prompt', () => {
+    transcript('p', ID_A, [user('x'), custom('Old'), custom('Say "hi" \\ — ok')]);
+    expect(listConversations({ dir: projects })[0]!.title).toBe('Say "hi" \\ — ok');
+    transcript('p', ID_B, [user('first words'), title('AI one')]);
+    transcript('p', ID_C, [user('only the prompt')]);
+    const byId = Object.fromEntries(listConversations({ dir: projects }).map((c) => [c.id, c.title]));
+    expect(byId[ID_B]).toBe('AI one');
+    expect(byId[ID_C]).toBe('only the prompt');
   });
 
   it('decodes escaped characters in a title', () => {

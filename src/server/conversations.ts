@@ -70,9 +70,11 @@ function shorten(text: string): string {
   return oneLine.length > MAX_TITLE ? `${oneLine.slice(0, MAX_TITLE - 1)}…` : oneLine;
 }
 
-/** The last title Claude Code gave the conversation, found in raw text that may start or end mid-line. */
-function lastTitle(text: string): string | null {
-  const pattern = /"type":"ai-title","aiTitle":"((?:[^"\\]|\\.)*)"/g;
+/** The last record of a kind of title in raw text that may start or end mid-line. */
+const lastCustomTitle = (text: string): string | null => lastRecord(text, /"type":"custom-title","customTitle":"((?:[^"\\]|\\.)*)"/g);
+const lastAiTitle = (text: string): string | null => lastRecord(text, /"type":"ai-title","aiTitle":"((?:[^"\\]|\\.)*)"/g);
+
+function lastRecord(text: string, pattern: RegExp): string | null {
   let found: string | null = null;
   for (let m = pattern.exec(text); m; m = pattern.exec(text)) found = m[1]!;
   if (found === null) return null;
@@ -132,9 +134,59 @@ async function describeAsync(file: string, mtimeMs: number, size: number): Promi
   return value;
 }
 
-/** The title Claude Code gave, looked for at the end first, else the first prompt. */
+/**
+ * The title the user or a hook gave (custom-title), else the one Claude Code made (ai-title),
+ * else the first prompt; a custom title wins even when an ai-title comes later in the file.
+ * Each is looked for at the end first.
+ */
 function described(found: { cwd: string; prompt: string }, head: string, tail: string): Described {
-  return { cwd: found.cwd, title: shorten(lastTitle(tail) ?? lastTitle(head) ?? found.prompt) };
+  const title = lastCustomTitle(tail) ?? lastCustomTitle(head) ?? lastAiTitle(tail) ?? lastAiTitle(head) ?? found.prompt;
+  return { cwd: found.cwd, title: shorten(title) };
+}
+
+/**
+ * What Claude Code writes as a user record without the user having typed it: a slash command
+ * (`<command-name>/clear</command-name>`, its `<command-message>`) and the output of one.
+ */
+function isCommandRecord(text: string): boolean {
+  return /^<(command-name|command-message|local-command-[a-z]+)>/.test(text);
+}
+
+/** The first prompt of a transcript's head: not a meta record, a command, a side chain or a tool result. */
+function firstPromptIn(head: string): string | null {
+  for (const line of head.split('\n')) {
+    if (!line.startsWith('{')) continue;
+    let entry: Record<string, unknown>;
+    try {
+      entry = JSON.parse(line) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    const prompt = userPrompt(entry);
+    if (prompt !== null) return prompt;
+  }
+  return null;
+}
+
+function userPrompt(entry: Record<string, unknown>): string | null {
+  if (entry.type !== 'user' || entry.isSidechain === true || entry.isMeta === true) return null;
+  const text = promptText((entry.message as { content?: unknown } | undefined)?.content);
+  return text !== null && !isCommandRecord(text) ? text : null;
+}
+
+/**
+ * The first prompt of a conversation, found by its id under the projects folder (never by a path
+ * given by someone else), or null: no such transcript, no id, or nothing typed in it yet.
+ */
+export function firstPromptOf(id: string, dir: string = claudeProjectsDir()): string | null {
+  if (!ID_PATTERN.test(id)) return null;
+  const t = transcripts(dir).find((x) => x.id.toLowerCase() === id.toLowerCase());
+  if (!t) return null;
+  try {
+    return firstPromptIn(readSlice(t.file, 0, Math.min(t.size, HEAD_BYTES)));
+  } catch {
+    return null;
+  }
 }
 
 /** The folder and the first prompt, from the start of a transcript; null if either is missing. */
@@ -151,9 +203,7 @@ function headFields(head: string): { cwd: string; prompt: string } | null {
       continue; // a damaged line, or the last one cut by the read limit
     }
     if (cwd === null && typeof entry.cwd === 'string' && entry.cwd) cwd = entry.cwd;
-    if (prompt === null && entry.type === 'user' && entry.isSidechain !== true) {
-      prompt = promptText((entry.message as { content?: unknown } | undefined)?.content);
-    }
+    if (prompt === null) prompt = userPrompt(entry);
   }
   return prompt !== null && cwd !== null ? { cwd, prompt } : null;
 }
