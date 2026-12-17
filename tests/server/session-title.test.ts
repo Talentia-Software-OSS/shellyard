@@ -4,7 +4,7 @@ import { decideTitle, MAX_NAME, MAX_SUFFIX, type TitleState } from '../../src/se
 const A = '11111111-1111-4111-8111-111111111111';
 const B = '22222222-2222-4222-8222-222222222222';
 
-const input = (o: Partial<{ name: string; conversationId: string; prompt: string; current: string; fresh: boolean; firstPrompt: string }> = {}) => ({
+const input = (o: Partial<{ name: string; conversationId: string; prompt: string; current: string; fresh: boolean; firstPrompt: string; previousName: string }> = {}) => ({
   name: 'Payroll',
   conversationId: A,
   prompt: 'fix the export',
@@ -40,7 +40,9 @@ describe('decideTitle', () => {
     it('replaces, after /clear, a carried title of the form "<x> · <y>" even when no state remembers it (a restart after a terminal rename)', () => {
       const d = decideTitle(null, input({ conversationId: B, prompt: 'add tests', current: 'Old · x', fresh: true }));
       expect(d.emit).toBe('Payroll · add tests');
-      expect(d.state).toMatchObject({ suffix: 'add tests', replaced: 'Old · x' });
+      // Not kept as the title to expect back: it only looks ours, and may be another conversation's, the user's.
+      expect(d.state).toMatchObject({ suffix: 'add tests' });
+      expect(d.state.replaced).toBeUndefined();
       // Without the separator, or with nothing on one side of it, the title is the user's.
       for (const mine of ['Titolo mio', ' · x', 'Old · ']) {
         expect(decideTitle(null, input({ conversationId: B, current: mine, fresh: true })).emit).toBeNull();
@@ -175,6 +177,54 @@ describe('decideTitle', () => {
       expect(landed.emit).toBeNull();
       expect(landed.state.replaced).toBeUndefined();
       expect(landed.state.suffix).toBe('fix the export');
+    });
+
+    it.each([true, false])('leaves the title of a user /rename alone after /clear (fresh %s), though it is the one the state holds', (fresh) => {
+      const first = decideTitle(null, input({ prompt: 'fix the bug' }));
+      expect(first.emit).toBe('Payroll · fix the bug');
+      const renamed = decideTitle(first.state, input({ prompt: 'more', current: 'my thing' }));
+      expect(renamed.state.suffix).toBeNull();
+      const again = decideTitle(renamed.state, input({ prompt: 'more', current: 'my thing' }));
+      const cleared = decideTitle(again.state, input({ conversationId: B, prompt: 'new work', current: 'my thing', fresh }));
+      expect(cleared.emit).toBeNull();
+      expect(cleared.state.suffix).toBeNull();
+    });
+
+    it('cleans and cuts the suffix taken from a title of ours already there, so that a terminal rename stays within the bound', () => {
+      const resumed = 'Payroll · ' + 'x'.repeat(90) + '\u001b[31m' + 'y'.repeat(90);
+      const adopted = decideTitle(null, input({ conversationId: B, current: resumed }));
+      expect(adopted.emit).toBeNull();
+      // Adopting changes nothing on the next prompt: the title reported is the one held, no rename.
+      const same = decideTitle(adopted.state, input({ conversationId: B, prompt: 'more', current: resumed }));
+      expect(same.emit).toBeNull();
+      expect(same.state.suffix).not.toBeNull();
+      const renamed = decideTitle(same.state, input({ conversationId: B, name: 'n'.repeat(MAX_NAME), current: resumed }));
+      expect(renamed.emit).not.toBeNull();
+      expect(renamed.emit).not.toMatch(/\u001b/);
+      expect([...renamed.emit!].length).toBeLessThanOrEqual(MAX_NAME + 3 + MAX_SUFFIX);
+      // The old title comes back when that answer is lost: still no user rename.
+      const lost = decideTitle(renamed.state, input({ conversationId: B, name: 'n'.repeat(MAX_NAME), prompt: 'more', current: resumed }));
+      expect(lost.emit).toBe(renamed.emit);
+    });
+
+    it('does not take a user title replaced by /clear on the "<x> · <y>" shape alone for the one a lost answer left, when that conversation is resumed', () => {
+      const first = decideTitle(null, input({ prompt: 'x' }));
+      const renamed = decideTitle(first.state, input({ prompt: 'y', current: 'Alpha · beta' }));
+      expect(renamed.state.suffix).toBeNull();
+      const cleared = decideTitle(renamed.state, input({ conversationId: B, prompt: 'add tests', current: 'Alpha · beta', fresh: true }));
+      expect(cleared.emit).toBe('Payroll · add tests');
+      // The user resumes the first conversation before B's next prompt.
+      const back = decideTitle(cleared.state, input({ conversationId: A, prompt: 'fix export', current: 'Alpha · beta' }));
+      expect(back.emit).toBeNull();
+    });
+
+    it('adopts a title of the name the terminal had before it was renamed with no state held, and follows to the new name', () => {
+      const d = decideTitle(null, input({ name: 'U', previousName: 'T', current: 'T · fix export' }));
+      expect(d.emit).toBe('U · fix export');
+      expect(d.state).toMatchObject({ name: 'U', suffix: 'fix export', title: 'U · fix export', replaced: 'T · fix export' });
+      expect(decideTitle(null, input({ name: 'U', previousName: 'T', current: 'T' })).emit).toBe('U');
+      // A title that is not the previous name's is the user's.
+      expect(decideTitle(null, input({ name: 'U', previousName: 'T', current: 'Mine · x' })).emit).toBeNull();
     });
 
     it('titles a /clear conversation that carries the title a lost terminal rename was to replace, instead of leaving it to the user', () => {

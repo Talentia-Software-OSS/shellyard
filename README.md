@@ -689,9 +689,12 @@ whose title starts with `<terminal name> · `, or is the terminal's name alone, 
 ShellYard's and follows a rename of the terminal. Right after a `/clear` it is different: the new
 conversation carries the title of the one it left, and any such title of the form `<x> · <y>` is
 taken as ShellYard's and replaced at the first prompt, also when you gave it yourself; a title
-without ` · ` (a `/rename` to a plain name) is left alone. Resuming an old
+without ` · ` (a `/rename` to a plain name, other than the terminal's name alone) is left alone. Resuming an old
 conversation that has no title of its own in a named terminal gives it `<terminal name> · <its first
-prompt>` too, and that title then shows before the one Claude Code generated: this is intended. A
+prompt>` too, and that title then shows before the one Claude Code generated: this is intended. The
+first prompt of a conversation already under way is read from the config folder of the server (or of
+the launcher's profile, when it sets `CLAUDE_CONFIG_DIR`); a folder chosen inside the terminal itself
+is not known, and the title then uses the prompt typed at that moment. A
 terminal that was given no name gets no titles; one named after its branch, when the name is left
 empty in the new session dialog, counts as named and gets them. This needs a Claude Code that reads
 `sessionTitle` from the output of a `UserPromptSubmit` hook (verified with 2.1.348; not tried on

@@ -153,6 +153,67 @@ describe('SessionManager session titles', () => {
     expect(prompt(s.id, 'add tests', A, 'Payroll · old')).toBe('Payroll · add tests');
   });
 
+  it('after a user /rename and a /clear, leaves the renamed title alone', () => {
+    const s = claude();
+    expect(prompt(s.id, 'fix the bug', A)).toBe('Payroll · fix the bug');
+    expect(prompt(s.id, 'more', A, 'my thing')).toBeNull();
+    sessionStart(s.id, 'clear', B);
+    expect(prompt(s.id, 'new work', B, 'my thing')).toBeNull();
+  });
+
+  it('reads the first prompt from the config folder of the session’s launcher (CLAUDE_CONFIG_DIR in its profile)', () => {
+    const other = join(home.dir(), 'other-config');
+    const dir = join(other, 'projects', 'p');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, `${A}.jsonl`), JSON.stringify({ type: 'user', message: { role: 'user', content: 'from the other config' }, cwd: work }) + '\n');
+    const profile: Profile = { id: 'acc', name: 'Other account', kind: 'claude', command: node, args: [], cwd: work, color: '#112233', env: { CLAUDE_CONFIG_DIR: other }, model: null };
+    const own = new SessionManager({
+      ptyFactory: ptys.factory,
+      now: new FakeClock().now,
+      config: () => ({ ...defaultConfig(), profiles: [profile] }),
+      port: 7717,
+      hookToken: 't',
+      hookScriptPath: '/h.js',
+      statusScriptPath: '/s.js',
+      builtins: () => [],
+      gitOf: async () => null,
+      headOf: () => null,
+    });
+    const s = own.create({ profileId: 'acc', name: 'Payroll' });
+    expect(own.sessionTitle(s.id, { hook_event_name: 'UserPromptSubmit', session_id: A, prompt: 'typed now' })).toBe('Payroll · from the other config');
+  });
+
+  it('follows a rename of the terminal made before the next prompt when no state is held (after a restart)', () => {
+    const s = claude();
+    mgr.update(s.id, { name: 'Wages' });
+    expect(prompt(s.id, 'next', A, 'Payroll · fix export')).toBe('Wages · fix export');
+    expect(prompt(s.id, 'more', A, 'Wages · fix export')).toBeNull();
+  });
+
+  it('T1: follows a rename made after other conversations were titled, for a resumed one titled under the old name', () => {
+    const s = claude({ name: 'api' });
+    expect(prompt(s.id, 'fix login', A)).toBe('api · fix login');
+    mgr.update(s.id, { name: 'web' });
+    expect(prompt(s.id, 'more', B, 'api · tests')).toBe('web · tests');
+  });
+
+  it('T2: the name before a rename is forgotten once a prompt has been decided', () => {
+    const s = claude({ name: 'apl' });
+    mgr.update(s.id, { name: 'api' });
+    expect(prompt(s.id, 'fix login', A)).toBe('api · fix login');
+    expect(prompt(s.id, 'x', B, 'apl · notes')).toBeNull();
+  });
+
+  it('T3: a lost answer after a rename, then a resume round trip', () => {
+    const s = claude({ name: 'api' });
+    expect(prompt(s.id, 'fix login', A)).toBe('api · fix login');
+    mgr.update(s.id, { name: 'web' });
+    expect(prompt(s.id, 'more', A, 'api · fix login')).toBe('web · fix login');
+    expect(prompt(s.id, 'x', B, 'My B')).toBeNull();
+    // Reported, not asserted as wanted: what happens now.
+    expect(prompt(s.id, 'y', A, 'api · fix login')).toBeNull();
+  });
+
   const sessionStart = (id: string, source: string, conversation: string) =>
     mgr.noteSessionStart(id, { hook_event_name: 'SessionStart', source, session_id: conversation });
 
@@ -183,8 +244,12 @@ describe('SessionManager session titles', () => {
     sessionStart(unnamed.id, 'clear', B);
     mgr.update(unnamed.id, { name: 'Wages' });
     expect(prompt(unnamed.id, 'x', B, 'Wages · old')).toBeNull();
-    sessionStart('nope', 'clear', B);
+    const shell = mgr.create({ kind: 'shell', command: node, cwd: work, name: 'Sh' });
+    expect(() => sessionStart(shell.id, 'clear', B)).not.toThrow();
+    expect(() => sessionStart('nope', 'clear', B)).not.toThrow();
     expect(mgr.noteSessionStart(s.id, null)).toBeUndefined();
+    // Nothing of that was a /clear for s: a carried title of the user's stays theirs, one of ours is not "fresh".
+    expect(prompt(s.id, 'y', B, 'Mine · x')).toBeNull();
   });
 
   it('gives no title, and keeps no state, for Claude Code in WSL', () => {

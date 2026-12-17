@@ -157,6 +157,8 @@ interface Entry {
   title: TitleState | null;
   /** The conversation a /clear started (its SessionStart), until its first prompt is titled. */
   clearedConversation: string | null;
+  /** The name at the last decided prompt, when the terminal was renamed since (see `update`); in memory only. */
+  previousName?: string;
 }
 
 /**
@@ -772,6 +774,8 @@ export class SessionManager {
     const name = typeof patch.name === 'string' ? patch.name.trim() : '';
     const color = typeof patch.color === 'string' ? patch.color.trim() : '';
     if (name) {
+      // The name at the last decided prompt, kept across renames until the next one: a conversation not held by the state may carry a title under it.
+      if (e.named && e.previousName === undefined && name !== e.info.name) e.previousName = e.info.name;
       e.info.name = name;
       e.named = true;
     }
@@ -935,9 +939,12 @@ export class SessionManager {
     if (fresh) e.clearedConversation = null;
     // A conversation the state does not hold yet may already have a first prompt (the terminal was
     // named mid-way): the title is about that one. Read once, since the state holds it afterwards.
-    const firstPrompt = !e.title || e.title.conversationId !== b.session_id ? firstPromptOf(b.session_id) ?? undefined : undefined;
+    // In the config folder its launcher sets (CLAUDE_CONFIG_DIR in the profile), else the server's.
+    const configDir = e.env.CLAUDE_CONFIG_DIR;
+    const firstPrompt = !e.title || e.title.conversationId !== b.session_id ? firstPromptOf(b.session_id, configDir ? join(configDir, 'projects') : undefined) ?? undefined : undefined;
     const { state, emit } = decideTitle(e.title, {
       name: e.info.name,
+      previousName: e.previousName,
       conversationId: b.session_id,
       prompt: typeof b.prompt === 'string' ? b.prompt : '',
       firstPrompt,
@@ -945,6 +952,7 @@ export class SessionManager {
       fresh,
     });
     e.title = state;
+    e.previousName = undefined;
     return emit;
   }
 

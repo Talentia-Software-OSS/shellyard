@@ -54,6 +54,11 @@ export interface TitleInput {
    * previous conversation's, whatever this state knows of that one.
    */
   fresh?: boolean;
+  /**
+   * The name the terminal had before it was renamed, when no state was held to follow that rename
+   * (after a restart): a title of that name is ours too, and follows to the new one.
+   */
+  previousName?: string;
 }
 
 export interface TitleDecision {
@@ -122,25 +127,38 @@ export function decideTitle(state: TitleState | null, input: TitleInput): TitleD
     // Only a title of ours is replaced; any other is the user's (a /rename after /clear).
     const prefix = `${name}${SEPARATOR}`;
     // The title a lost terminal rename was to replace is the previous conversation's too.
-    const previous = state !== null && (current === state.title || (state.replaced !== undefined && current === state.replaced));
+    // Only while the state is ours: after a user /rename (suffix null) that title is the user's.
+    const previous = state !== null && state.suffix !== null && (current === state.title || (state.replaced !== undefined && current === state.replaced));
     // After /clear a title of the form "<x> · <y>" is the previous conversation's, ours under a name
     // the terminal had before a restart; any other is the user's.
     const ours = current !== undefined && (current === name || current.startsWith(prefix) || previous || (input.fresh === true && looksOurs(current)));
     if (current === undefined || (input.fresh ? ours : previous)) {
       const suffix = piece(input.firstPrompt ?? input.prompt, MAX_SUFFIX);
       const next: TitleState = { conversationId, name, suffix, title: compose(name, suffix) };
-      if (current !== undefined && current !== next.title) next.replaced = current;
+      // Kept for a lost answer only when it is ours by name, prefix or state; a title that only looks
+      // ours (carried by /clear) may be the user's, and must not be taken for ours when its conversation comes back.
+      const sure = current !== undefined && (current === name || current.startsWith(prefix) || previous);
+      if (current !== undefined && current !== next.title && sure) next.replaced = current;
       return answer(next);
     }
     // A conversation with a title already: resumed, renamed in Claude Code, or titled before
     // the server restarted. Ours only if it follows our pattern, so that a rename can follow.
-    const suffix = current === name ? '' : current.startsWith(prefix) ? current.slice(prefix.length) : null;
+    // The suffix is cleaned and cut like one we made, so that a later rename composes a title
+    // within the bound; the title held stays the raw one, so no loop and no user rename.
+    const old = input.previousName === undefined ? undefined : piece(input.previousName, MAX_NAME);
+    if (old && old !== name && (current === old || current.startsWith(`${old}${SEPARATOR}`))) {
+      const kept = current === old ? '' : piece(current.slice(old.length + SEPARATOR.length), MAX_SUFFIX);
+      return answer({ conversationId, name, suffix: kept, title: compose(name, kept), replaced: current });
+    }
+    const suffix = current === name ? '' : current.startsWith(prefix) ? piece(current.slice(prefix.length), MAX_SUFFIX) : null;
     return { state: { conversationId, name, suffix, title: current }, emit: null };
   }
 
   // The user renamed the conversation inside Claude Code: it is theirs from now on.
   if (current !== undefined && current !== state.title) {
-    // Still the title ours replaced: the answer was lost, so ours goes out again.
+    // Still the title ours replaced: the answer was lost, so ours goes out again. Limit: a user
+    // /rename back to exactly that title cannot be told from a lost answer, and is overwritten
+    // (at most MAX_RESENDS times).
     if (state.replaced !== undefined && current === state.replaced && state.suffix !== null) {
       // A terminal rename starts the count again; otherwise it is bounded like the other resends,
       // and after the cap the state is kept, so that a later real /rename is still the user's.
