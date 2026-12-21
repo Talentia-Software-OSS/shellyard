@@ -122,6 +122,58 @@ describe('saved Claude Code conversations', () => {
       expect(firstPromptOf(ID_E, projects)).toBe('later');
     });
 
+    it('is not a shell command typed with ! (bash-input and its output) nor a background task notification: the next real prompt is', () => {
+      transcript('p', ID_A, [user('<bash-input>git status</bash-input>'), user('<bash-stdout>clean</bash-stdout><bash-stderr></bash-stderr>'), user('fix the export')]);
+      transcript('p', ID_B, [user('<task-notification>\n<task-id>x</task-id>\n</task-notification>'), user('add tests')]);
+      expect(firstPromptOf(ID_A, projects)).toBe('fix the export');
+      expect(firstPromptOf(ID_B, projects)).toBe('add tests');
+      const list = listConversations({ dir: projects });
+      expect(list.find((c) => c.id === ID_A)!.title).toBe('fix the export');
+      expect(list.find((c) => c.id === ID_B)!.title).toBe('add tests');
+    });
+
+    it('skips a system reminder, a bash-stderr record and a harness tag with an attribute', () => {
+      transcript('p', ID_A, [user('<system-reminder>be brief</system-reminder>'), user('one')]);
+      transcript('p', ID_B, [user('<bash-stderr>boom</bash-stderr>'), user('two')]);
+      transcript('p', ID_C, [user('<task-notification id="1">x</task-notification>'), user('three')]);
+      expect([ID_A, ID_B, ID_C].map((id) => firstPromptOf(id, projects))).toEqual(['one', 'two', 'three']);
+      const list = listConversations({ dir: projects });
+      expect([ID_A, ID_B, ID_C].map((id) => list.find((c) => c.id === id)!.title)).toEqual(['one', 'two', 'three']);
+    });
+
+    it('tells a custom title from the others in the conversation', () => {
+      transcript('p', ID_A, [user('first'), { type: 'custom-title', customTitle: 'Payroll · x', sessionId: 'x' }]);
+      transcript('p', ID_B, [user('second'), title('AI made')]);
+      transcript('p', ID_C, [user('third')]);
+      const list = listConversations({ dir: projects });
+      expect(list.find((c) => c.id === ID_A)).toMatchObject({ title: 'Payroll · x', customTitle: 'Payroll · x' });
+      expect(list.find((c) => c.id === ID_B)!.customTitle).toBeUndefined();
+      expect(list.find((c) => c.id === ID_C)!.customTitle).toBeUndefined();
+      expect(findConversation(ID_A, projects)!.customTitle).toBe('Payroll · x');
+    });
+
+    it('is a prompt that starts with a tag the harness does not write (pasted HTML)', () => {
+      transcript('p', ID_A, [user('<div>hello</div>'), user('second')]);
+      expect(firstPromptOf(ID_A, projects)).toBe('<div>hello</div>');
+      expect(listConversations({ dir: projects })[0]!.title).toBe('<div>hello</div>');
+    });
+
+    it('shows a conversation that only ran a custom command as typed (/name args), and one that only ran a built-in as before', () => {
+      transcript('p', ID_A, [customCommand('review', 'foo'), expansion]);
+      transcript('p', ID_B, [builtin('clear')]);
+      const list = listConversations({ dir: projects });
+      expect(list.find((c) => c.id === ID_A)!.title).toBe('/review foo');
+      expect(findConversation(ID_A, projects)!.title).toBe('/review foo');
+      expect(list.find((c) => c.id === ID_B)!.title.startsWith('<command-name>/clear</command-name>')).toBe(true);
+      expect(findConversation(ID_B, projects)!.title.startsWith('<command-name>/clear</command-name>')).toBe(true);
+    });
+
+    it('lists a conversation that ran a shell command and then a custom command as that command, like firstPromptOf', () => {
+      transcript('p', ID_A, [user('<bash-input>git status</bash-input>'), customCommand('review', '48'), expansion]);
+      expect(firstPromptOf(ID_A, projects)).toBe('/review 48');
+      expect(listConversations({ dir: projects })[0]!.title).toBe('/review 48');
+    });
+
     it('is not a custom command run by a subagent (a side chain)', () => {
       transcript('p', ID_A, [{ ...(customCommand('code-review', '48') as object), isSidechain: true }]);
       expect(firstPromptOf(ID_A, projects)).toBeNull();

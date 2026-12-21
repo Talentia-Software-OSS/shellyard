@@ -176,6 +176,8 @@ export interface Conversation {
   id: string;
   cwd: string;
   title: string;
+  /** Set when the title is a custom one (given by the user or a hook), not an AI-made title or the first prompt: the title as written, uncut (`title` is cut for the list). */
+  customTitle?: string;
   updatedAt: number;
   /** The WSL distribution the conversation was held in (its folder is then a Linux one). */
   wsl?: string;

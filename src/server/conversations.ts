@@ -14,6 +14,8 @@ export interface Conversation {
   /** The folder the conversation was held in. */
   cwd: string;
   title: string;
+  /** Set when the title is a custom one (given by the user or a hook), not an AI-made title or the first prompt: the title as written, uncut (`title` is cut for the list). */
+  customTitle?: string;
   /** When the transcript was last written, in milliseconds. */
   updatedAt: number;
 }
@@ -143,16 +145,19 @@ async function describeAsync(file: string, mtimeMs: number, size: number): Promi
  * Each is looked for at the end first.
  */
 function described(found: { cwd: string; prompt: string }, head: string, tail: string): Described {
-  const title = lastCustomTitle(tail) ?? lastCustomTitle(head) ?? lastAiTitle(tail) ?? lastAiTitle(head) ?? found.prompt;
-  return { cwd: found.cwd, title: shorten(title) };
+  const custom = lastCustomTitle(tail) ?? lastCustomTitle(head);
+  const title = custom ?? lastAiTitle(tail) ?? lastAiTitle(head) ?? found.prompt;
+  return { cwd: found.cwd, title: shorten(title), ...(custom !== null ? { customTitle: custom } : {}) };
 }
 
 /**
  * What Claude Code writes as a user record without the user having typed it: a slash command
- * (`<command-name>/clear</command-name>`, its `<command-message>`) and the output of one.
+ * (`<command-name>/clear</command-name>`, its `<command-message>`) and the output of one, a shell
+ * command typed with `!` and its output, a background task's notification, a system reminder.
+ * An explicit list, not any tag: a prompt may start with pasted XML or HTML.
  */
-function isCommandRecord(text: string): boolean {
-  return /^<(command-name|command-message|local-command-[a-z]+)>/.test(text);
+function isHarnessRecord(text: string): boolean {
+  return /^<(command-name|command-message|local-command-[a-z]+|bash-input|bash-stdout|bash-stderr|task-notification|system-reminder)[ >]/.test(text);
 }
 
 /** Commands Claude Code runs itself: whatever their record looks like, they are never a prompt. */
@@ -206,7 +211,7 @@ function firstPromptIn(head: string): string | null {
 function userPrompt(entry: Record<string, unknown>): string | null {
   if (entry.type !== 'user' || entry.isSidechain === true || entry.isMeta === true) return null;
   const text = promptText((entry.message as { content?: unknown } | undefined)?.content);
-  return text !== null && !isCommandRecord(text) ? text : null;
+  return text !== null && !isHarnessRecord(text) ? text : null;
 }
 
 /**
@@ -241,8 +246,13 @@ function headFields(head: string): { cwd: string; prompt: string } | null {
   let cwd: string | null = null;
   let prompt: string | null = null;
   // What the list showed before commands were skipped: the first user record with text, whatever
-  // it is. Only for a conversation with no real prompt (one of only a custom slash command).
+  // it is. Only for a conversation with no real prompt (one made only of harness records: a custom
+  // slash command, a shell command typed with !, a task notification).
   let first: string | null = null;
+  // The first custom slash command, as typed, found the way firstPromptIn does: a conversation that
+  // ran `! git status` and then `/review 48` is listed as the latter, not as the shell command.
+  let command: string | null = null;
+  let afterCaveat = false;
   for (const line of head.split('\n')) {
     if (cwd !== null && prompt !== null) break;
     if (!line.startsWith('{')) continue;
@@ -254,11 +264,16 @@ function headFields(head: string): { cwd: string; prompt: string } | null {
     }
     if (cwd === null && typeof entry.cwd === 'string' && entry.cwd) cwd = entry.cwd;
     if (prompt === null) prompt = userPrompt(entry);
-    if (first === null && entry.type === 'user' && entry.isSidechain !== true) {
-      first = promptText((entry.message as { content?: unknown } | undefined)?.content);
+    if (entry.type === 'user' && entry.isSidechain !== true) {
+      const text = promptText((entry.message as { content?: unknown } | undefined)?.content);
+      first ??= text;
+      if (text !== null) {
+        if (command === null && entry.isMeta !== true && !afterCaveat) command = commandLine(text);
+        afterCaveat = text.startsWith('<local-command-caveat>');
+      }
     }
   }
-  prompt ??= first;
+  prompt ??= command ?? first;
   return prompt !== null && cwd !== null ? { cwd, prompt } : null;
 }
 
@@ -342,7 +357,7 @@ function transcripts(dir: string): Found[] {
 function toConversation(t: Found): Conversation | null {
   try {
     const d = describe(t.file, t.mtimeMs, t.size);
-    return d ? { id: t.id, cwd: d.cwd, title: d.title, updatedAt: t.mtimeMs } : null;
+    return d ? { id: t.id, cwd: d.cwd, title: d.title, ...(d.customTitle ? { customTitle: d.customTitle } : {}), updatedAt: t.mtimeMs } : null;
   } catch {
     return null;
   }
@@ -363,7 +378,7 @@ function newest(all: Found[], limit: number = DEFAULT_LIMIT): Conversation[] {
 async function toConversationAsync(t: Found): Promise<Conversation | null> {
   try {
     const d = await describeAsync(t.file, t.mtimeMs, t.size);
-    return d ? { id: t.id, cwd: d.cwd, title: d.title, updatedAt: t.mtimeMs } : null;
+    return d ? { id: t.id, cwd: d.cwd, title: d.title, ...(d.customTitle ? { customTitle: d.customTitle } : {}), updatedAt: t.mtimeMs } : null;
   } catch {
     return null;
   }

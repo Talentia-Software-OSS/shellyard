@@ -18,7 +18,7 @@ import { applyOrder } from './order.js';
 import { detectProfiles, resolveExecutable, systemProgram, toLaunch } from './shells.js';
 import { initialState, reduce, type StatusEvent } from './state.js';
 import { pasteOf } from './prompt-delivery.js';
-import { decideTitle, isBlankName, type TitleState } from './session-title.js';
+import { decideTitle, isBlankName, titleHead, type TitleState } from './session-title.js';
 import { promptRefusal, type PromptRefusal } from '../shared/sessions.js';
 
 /** Between the paste of a prompt and Enter, so that Claude Code has taken the paste in as one piece. */
@@ -297,7 +297,7 @@ export class SessionManager {
     // and the built-in launcher runs it. Another kind that keeps conversations (a session
     // reopened or restored) continues its own, by id, with its own launcher and folder.
     const resumeKind = req.resume !== undefined && req.kind && req.kind !== CONVERSATION_KIND && traitsOf(req.kind).conversations ? req.kind : null;
-    let conversation: Pick<Conversation, 'id' | 'cwd' | 'title' | 'wsl' | 'wslConfigDir'> | null = null;
+    let conversation: Pick<Conversation, 'id' | 'cwd' | 'title' | 'customTitle' | 'wsl' | 'wslConfigDir'> | null = null;
     if (resumeKind) {
       if (!CONVERSATION_ID.test(req.resume!)) problem = 'This conversation id is not valid.';
       else {
@@ -336,7 +336,11 @@ export class SessionManager {
     // A session started inside a story works in the story's folder unless told otherwise.
     const cwd = (inWsl ? '' : conversation?.cwd) || (req.cwd ?? '').trim() || story?.cwd || profile?.cwd || homedir();
     const model = traits.models ? (req.model !== undefined ? req.model : (profile?.model ?? null)) || null : null;
-    const name = (req.name ?? '').trim() || conversation?.title.slice(0, 48) || profile?.name || basename(command) || 'session';
+    // A conversation with a custom title of the form `<name> · <text>`, resumed with no name given, gives its
+    // name back to the terminal, which counts as named: after /clear the title it carries is replaced
+    // by one for the new conversation. Not in WSL, which gets no titles (see titled).
+    const resumedName = req.resume !== undefined && req.named === undefined && (req.name ?? '').trim() === '' && conversation?.customTitle && !inWsl ? titleHead(conversation.customTitle) : null;
+    const name = (req.name ?? '').trim() || resumedName || conversation?.title.slice(0, 48) || profile?.name || basename(command) || 'session';
     const color = (req.color ?? '').trim() || story?.color || profile?.color || DEFAULT_COLOR;
 
     const info: SessionInfo = {
@@ -383,7 +387,7 @@ export class SessionManager {
       asked: null,
       pendingCommand: null,
       ready: false,
-      named: req.named ?? (req.name ?? '').trim() !== '',
+      named: req.named ?? ((req.name ?? '').trim() !== '' || resumedName !== null),
       title: null,
       clearedConversation: null,
       coloured: req.coloured ?? ((req.color ?? '').trim() !== '' || !!story?.color),

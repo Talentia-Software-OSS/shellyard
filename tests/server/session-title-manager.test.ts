@@ -190,27 +190,28 @@ describe('SessionManager session titles', () => {
     expect(prompt(s.id, 'more', A, 'Wages · fix export')).toBeNull();
   });
 
-  it('T1: follows a rename made after other conversations were titled, for a resumed one titled under the old name', () => {
+  it('follows a rename made after other conversations were titled, for a resumed one titled under the old name', () => {
     const s = claude({ name: 'api' });
     expect(prompt(s.id, 'fix login', A)).toBe('api · fix login');
     mgr.update(s.id, { name: 'web' });
     expect(prompt(s.id, 'more', B, 'api · tests')).toBe('web · tests');
   });
 
-  it('T2: the name before a rename is forgotten once a prompt has been decided', () => {
+  it('the name before a rename is forgotten once a prompt has been decided', () => {
     const s = claude({ name: 'apl' });
     mgr.update(s.id, { name: 'api' });
     expect(prompt(s.id, 'fix login', A)).toBe('api · fix login');
     expect(prompt(s.id, 'x', B, 'apl · notes')).toBeNull();
   });
 
-  it('T3: a lost answer after a rename, then a resume round trip', () => {
+  it('a lost answer after a rename, then a resume round trip', () => {
     const s = claude({ name: 'api' });
     expect(prompt(s.id, 'fix login', A)).toBe('api · fix login');
     mgr.update(s.id, { name: 'web' });
     expect(prompt(s.id, 'more', A, 'api · fix login')).toBe('web · fix login');
     expect(prompt(s.id, 'x', B, 'My B')).toBeNull();
-    // Reported, not asserted as wanted: what happens now.
+    // Known limitation: the terminal remembers one conversation and one previous name. After a rename whose
+    // answer is lost, resuming another conversation and coming back leaves the first one under its old title.
     expect(prompt(s.id, 'y', A, 'api · fix login')).toBeNull();
   });
 
@@ -285,5 +286,113 @@ describe('SessionManager session titles', () => {
     const profile: Profile = { id: 'p', name: 'Shell', kind: 'shell', command: node, args: [], cwd: '', color: '#123456', env: {}, model: null, background: null, font: null };
     mgr.restart(s.id, profile);
     expect(prompt(s.id, 'x', B)).toBeNull();
+  });
+  describe('a terminal opened by resuming a conversation', () => {
+    // A manager that finds the conversation to resume, with the title its list would show.
+    const resuming = (title: string, extra: { customTitle?: string; wsl?: string } = { customTitle: title }) =>
+      new SessionManager({
+        ptyFactory: ptys.factory,
+        now: new FakeClock().now,
+        config: () => defaultConfig(),
+        port: 7717,
+        hookToken: 't',
+        hookScriptPath: '/h.js',
+        statusScriptPath: '/s.js',
+        builtins: () => [],
+        gitOf: async () => null,
+        headOf: () => null,
+        findConversation: (id) => (id === A ? { id, cwd: work, title, updatedAt: 0, ...extra } : null),
+      });
+    const resume = (m: SessionManager, extra = {}) => m.create({ resume: A, command: node, ...extra });
+    const promptOf = (m: SessionManager, id: string, p: string, conversation: string, current?: string) =>
+      m.sessionTitle(id, { hook_event_name: 'UserPromptSubmit', session_id: conversation, prompt: p, ...(current === undefined ? {} : { session_title: current }) });
+
+    it('takes the first part of a ShellYard title as its name, counts as named, and titles the conversation after /clear', () => {
+      const m = resuming('Payroll · fix the export');
+      const s = resume(m);
+      expect(s.name).toBe('Payroll');
+      // The first prompt after the resume: the title is already ours, nothing longer is sent.
+      expect(promptOf(m, s.id, 'continue', A, 'Payroll · fix the export')).toBeNull();
+      m.noteSessionStart(s.id, { hook_event_name: 'SessionStart', source: 'clear', session_id: B });
+      expect(promptOf(m, s.id, 'fix the leave report', B, 'Payroll · fix the export')).toBe('Payroll · fix the leave report');
+    });
+
+    it('titles after /clear even when no prompt came before it', () => {
+      const m = resuming('Payroll · fix the export');
+      const s = resume(m);
+      m.noteSessionStart(s.id, { hook_event_name: 'SessionStart', source: 'clear', session_id: B });
+      expect(promptOf(m, s.id, 'fix the leave report', B, 'Payroll · fix the export')).toBe('Payroll · fix the leave report');
+    });
+
+    it('keeps the rule for a title with no separator: named from the title as before, no title after /clear', () => {
+      const m = resuming('Export bug fix');
+      const s = resume(m);
+      expect(s.name).toBe('Export bug fix');
+      m.noteSessionStart(s.id, { hook_event_name: 'SessionStart', source: 'clear', session_id: B });
+      expect(promptOf(m, s.id, 'fix the leave report', B, 'Export bug fix')).toBeNull();
+    });
+
+    it('takes no name from a title that is not a custom one (an AI title, or the first prompt that looks like ours): unnamed, no title at the first prompt nor after /clear', () => {
+      const title = 'Home · Settings · Users page is broken';
+      const m = resuming(title, {});
+      const s = resume(m);
+      expect(s.name).toBe(title.slice(0, 48));
+      expect(promptOf(m, s.id, 'continue', A, title)).toBeNull();
+      m.noteSessionStart(s.id, { hook_event_name: 'SessionStart', source: 'clear', session_id: B });
+      expect(promptOf(m, s.id, 'fix the leave report', B, title)).toBeNull();
+    });
+
+    it('with an explicit named false and no name, takes no head: unnamed, no title after /clear', () => {
+      // Without the `req.named === undefined` clause the head would be taken: the name would be 'Payroll', which fails here.
+      const m = resuming('Payroll · fix the export');
+      const s = resume(m, { named: false });
+      expect(s.name).toBe('Payroll · fix the export');
+      m.noteSessionStart(s.id, { hook_event_name: 'SessionStart', source: 'clear', session_id: B });
+      expect(promptOf(m, s.id, 'fix the leave report', B, 'Payroll · fix the export')).toBeNull();
+    });
+
+    it('leaves a conversation held in WSL as it is', () => {
+      const m = resuming('unused');
+      const s = m.create({ resume: A, command: node }, { conversation: { id: A, cwd: '/srv/p', title: 'Payroll · fix the export', customTitle: 'Payroll · fix the export', updatedAt: 0, wsl: 'Ubuntu' } });
+      expect(s.name).toBe('Payroll · fix the export');
+    });
+
+    it('takes a long name whole: the title in the list is cut at 80 characters, the name is read from the uncut one', () => {
+      const name = 'N'.repeat(80);
+      const full = `${name} · fix the export`;
+      // What the list shows: the title cut at 80 characters, the separator gone.
+      const m = new SessionManager({
+        ptyFactory: ptys.factory,
+        now: new FakeClock().now,
+        config: () => defaultConfig(),
+        port: 7717,
+        hookToken: 't',
+        hookScriptPath: '/h.js',
+        statusScriptPath: '/s.js',
+        builtins: () => [],
+        gitOf: async () => null,
+        headOf: () => null,
+        findConversation: (id) => (id === A ? { id, cwd: work, title: `${full.slice(0, 79)}…`, customTitle: full, updatedAt: 0 } : null),
+      });
+      const s = resume(m);
+      expect(s.name).toBe(name);
+      m.noteSessionStart(s.id, { hook_event_name: 'SessionStart', source: 'clear', session_id: B });
+      expect(promptOf(m, s.id, 'fix the leave report', B, full)).toBe(`${name} · fix the leave report`);
+    });
+
+    it('cuts a terminal name that holds the separator at its first one (known limit)', () => {
+      const m = resuming('HCM-1234 · payroll · fix export');
+      expect(resume(m).name).toBe('HCM-1234');
+    });
+
+    it('stays as the request says: an explicit named false (the restore path) or a name of its own', () => {
+      const m = resuming('Payroll · fix the export');
+      const restored = resume(m, { name: 'Wages', named: false });
+      expect(restored.name).toBe('Wages');
+      m.noteSessionStart(restored.id, { hook_event_name: 'SessionStart', source: 'clear', session_id: B });
+      expect(promptOf(m, restored.id, 'x', B, 'Payroll · fix the export')).toBeNull();
+      const m2 = resuming('Payroll · fix the export');
+      expect(resume(m2, { name: 'Wages' }).name).toBe('Wages');
+    });
   });
 });
