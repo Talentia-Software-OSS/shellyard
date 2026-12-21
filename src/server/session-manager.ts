@@ -5,7 +5,7 @@ import { basename, dirname, isAbsolute, join } from 'node:path';
 import type { Conversation, SessionGit, WorktreeListing, CreateSessionRequest, HookName, PermissionChoice, Profile, SessionInfo, SessionKind, Story, TerminalBackground, TerminalFont } from '../shared/types.js';
 import { normalizeBackground } from './backgrounds.js';
 import { normalizeFont } from './fonts.js';
-import { findConversation } from './conversations.js';
+import { findConversation, firstPromptOf } from './conversations.js';
 import type { RestoreEntry } from './restore.js';
 import { withoutClaudeSessionMarkers, type HookRequest } from './claude-launch.js';
 import { AgentLaunchError, adapterOf, cleanupLaunch, CONVERSATION_KIND, CONVERSATION_LAUNCHER, type AgentReport } from './agents.js';
@@ -18,6 +18,7 @@ import { applyOrder } from './order.js';
 import { detectProfiles, resolveExecutable, systemProgram, toLaunch } from './shells.js';
 import { initialState, reduce, type StatusEvent } from './state.js';
 import { pasteOf } from './prompt-delivery.js';
+import { decideTitle, isBlankName, titleHead, type TitleState } from './session-title.js';
 import { promptRefusal, type PromptRefusal } from '../shared/sessions.js';
 
 /** Between the paste of a prompt and Enter, so that Claude Code has taken the paste in as one piece. */
@@ -152,6 +153,12 @@ interface Entry {
   resumeIfPresent: boolean;
   /** Arguments for Claude Code of the server's own (a schedule's permission mode), kept for every start. */
   claudeArgs: string[];
+  /** The title decided for the conversation held (see session-title.ts); in memory only, null when none. */
+  title: TitleState | null;
+  /** The conversation a /clear started (its SessionStart), until its first prompt is titled. */
+  clearedConversation: string | null;
+  /** The name at the last decided prompt, when the terminal was renamed since (see `update`); in memory only. */
+  previousName?: string;
 }
 
 /**
@@ -290,7 +297,7 @@ export class SessionManager {
     // and the built-in launcher runs it. Another kind that keeps conversations (a session
     // reopened or restored) continues its own, by id, with its own launcher and folder.
     const resumeKind = req.resume !== undefined && req.kind && req.kind !== CONVERSATION_KIND && traitsOf(req.kind).conversations ? req.kind : null;
-    let conversation: Pick<Conversation, 'id' | 'cwd' | 'title' | 'wsl' | 'wslConfigDir'> | null = null;
+    let conversation: Pick<Conversation, 'id' | 'cwd' | 'title' | 'customTitle' | 'wsl' | 'wslConfigDir'> | null = null;
     if (resumeKind) {
       if (!CONVERSATION_ID.test(req.resume!)) problem = 'This conversation id is not valid.';
       else {
@@ -329,7 +336,11 @@ export class SessionManager {
     // A session started inside a story works in the story's folder unless told otherwise.
     const cwd = (inWsl ? '' : conversation?.cwd) || (req.cwd ?? '').trim() || story?.cwd || profile?.cwd || homedir();
     const model = traits.models ? (req.model !== undefined ? req.model : (profile?.model ?? null)) || null : null;
-    const name = (req.name ?? '').trim() || conversation?.title.slice(0, 48) || profile?.name || basename(command) || 'session';
+    // A conversation with a custom title of the form `<name> · <text>`, resumed with no name given, gives its
+    // name back to the terminal, which counts as named: after /clear the title it carries is replaced
+    // by one for the new conversation. Not in WSL, which gets no titles (see titled).
+    const resumedName = req.resume !== undefined && req.named === undefined && (req.name ?? '').trim() === '' && conversation?.customTitle && !inWsl ? titleHead(conversation.customTitle) : null;
+    const name = (req.name ?? '').trim() || resumedName || conversation?.title.slice(0, 48) || profile?.name || basename(command) || 'session';
     const color = (req.color ?? '').trim() || story?.color || profile?.color || DEFAULT_COLOR;
 
     const info: SessionInfo = {
@@ -376,7 +387,9 @@ export class SessionManager {
       asked: null,
       pendingCommand: null,
       ready: false,
-      named: req.named ?? (req.name ?? '').trim() !== '',
+      named: req.named ?? ((req.name ?? '').trim() !== '' || resumedName !== null),
+      title: null,
+      clearedConversation: null,
       coloured: req.coloured ?? ((req.color ?? '').trim() !== '' || !!story?.color),
       claudeEnded: false,
       endedAt: null,
@@ -533,6 +546,9 @@ export class SessionManager {
     info.pending = null;
     entry.asked = null;
     entry.ready = false;
+    // The titles decided belong to the process replaced (a restart as a shell goes through here too).
+    entry.title = null;
+    entry.clearedConversation = null;
     // Told to the page with the rest of the new state, by the emitChange below.
     entry.claudeEnded = false;
     entry.endedAt = null;
@@ -762,6 +778,8 @@ export class SessionManager {
     const name = typeof patch.name === 'string' ? patch.name.trim() : '';
     const color = typeof patch.color === 'string' ? patch.color.trim() : '';
     if (name) {
+      // The name at the last decided prompt, kept across renames until the next one: a conversation not held by the state may carry a title under it.
+      if (e.named && e.previousName === undefined && name !== e.info.name) e.previousName = e.info.name;
       e.info.name = name;
       e.named = true;
     }
@@ -909,6 +927,58 @@ export class SessionManager {
     if (e.conversationId === conversationId) return;
     e.conversationId = conversationId;
     this.emitChange();
+  }
+
+  /**
+   * The session title to give the conversation at a prompt (the body of its UserPromptSubmit
+   * hook), or null to leave it. Only for a Claude session whose name the user chose; the caller
+   * has already left out late and retired reports.
+   */
+  sessionTitle(id: string, body: unknown): string | null {
+    const e = this.entries.get(id);
+    if (!e || !this.titled(e)) return null;
+    const b = (body ?? {}) as { session_id?: unknown; prompt?: unknown; session_title?: unknown };
+    if (typeof b.session_id !== 'string' || !b.session_id) return null;
+    const fresh = e.clearedConversation === b.session_id;
+    if (fresh) e.clearedConversation = null;
+    // A conversation the state does not hold yet may already have a first prompt (the terminal was
+    // named mid-way): the title is about that one. Read once, since the state holds it afterwards.
+    // In the config folder its launcher sets (CLAUDE_CONFIG_DIR in the profile), else the server's.
+    const configDir = e.env.CLAUDE_CONFIG_DIR;
+    const firstPrompt = !e.title || e.title.conversationId !== b.session_id ? firstPromptOf(b.session_id, configDir ? join(configDir, 'projects') : undefined) ?? undefined : undefined;
+    const { state, emit } = decideTitle(e.title, {
+      name: e.info.name,
+      previousName: e.previousName,
+      conversationId: b.session_id,
+      prompt: typeof b.prompt === 'string' ? b.prompt : '',
+      firstPrompt,
+      current: typeof b.session_title === 'string' ? b.session_title : undefined,
+      fresh,
+    });
+    e.title = state;
+    e.previousName = undefined;
+    return emit;
+  }
+
+  /**
+   * A SessionStart the server accepted: after /clear the new conversation carries the title of the
+   * one it left, which at its first prompt is ours to replace even when no state remembers that one
+   * (a restored terminal).
+   */
+  noteSessionStart(id: string, body: unknown): void {
+    const e = this.entries.get(id);
+    if (!e || !this.titled(e)) return;
+    const b = (body ?? {}) as { source?: unknown; session_id?: unknown };
+    if (b.source === 'clear' && typeof b.session_id === 'string' && b.session_id) e.clearedConversation = b.session_id;
+  }
+
+  /**
+   * Whether a session gets titles: a live Claude session whose name the user chose. Not Claude Code
+   * in WSL, whose hooks reach the server with curl and print nothing (see wslHookScript), or
+   * through node, depending on the network mode: it would get titles in one and not the other.
+   */
+  private titled(e: Entry): boolean {
+    return e.info.kind === 'claude' && e.info.status !== 'exited' && e.named && !isBlankName(e.info.name) && !adapterOf(e.info.kind)?.inWsl(e.info.command);
   }
 
   /** What is needed to start a session like this one again. */

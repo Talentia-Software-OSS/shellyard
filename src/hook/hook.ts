@@ -1,9 +1,11 @@
 // Run by Claude Code for every hook event of a session started by ShellYard. It forwards the
 // event to the local ShellYard server. It must never disturb the Claude session: exit code 0
-// whatever happens, and a short timeout. It prints nothing, with one exception: when the server
+// whatever happens, and a short timeout. It prints nothing, with two exceptions: when the server
 // answers a permission request with an area rule's "allow", that decision is printed for
-// Claude Code. Anything else (no answer, an error, a reply of another shape) prints nothing,
-// and Claude Code asks the user as it always does.
+// Claude Code; and when it answers a submitted prompt with a session title (the name the user
+// gave the terminal), that title is printed, and Claude Code names the conversation with it.
+// Anything else (no answer, an error, a reply of another shape) prints nothing, and Claude Code
+// asks the user as it always does.
 
 async function readStdin(): Promise<string> {
   let body = '';
@@ -20,14 +22,33 @@ function eventOf(body: string): unknown {
   }
 }
 
-/** The decision to print: only an "allow" for a permission request, in the shape Claude Code reads. */
+/** The longest title printed, in code points: a safety net, the server's titles are shorter (see session-title.ts). */
+const MAX_TITLE = 200;
+
+/**
+ * What to print, in the shape Claude Code reads, rebuilt and never the server's text as it is:
+ * an "allow" for a permission request, or a session title for a submitted prompt.
+ */
 function decisionToPrint(event: unknown, status: number, text: string): string | null {
-  if (event !== 'PermissionRequest' || status !== 200) return null;
+  if (status !== 200) return null;
+  if (event === 'UserPromptSubmit') return titleToPrint(text);
+  if (event !== 'PermissionRequest') return null;
   try {
     const out = JSON.parse(text) as { hookSpecificOutput?: { hookEventName?: unknown; decision?: { behavior?: unknown } } } | null;
     const h = out?.hookSpecificOutput;
     if (h?.hookEventName !== 'PermissionRequest' || h.decision?.behavior !== 'allow') return null;
     return JSON.stringify({ hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } } });
+  } catch {
+    return null;
+  }
+}
+
+function titleToPrint(text: string): string | null {
+  try {
+    const out = JSON.parse(text) as { hookSpecificOutput?: { hookEventName?: unknown; sessionTitle?: unknown } } | null;
+    const h = out?.hookSpecificOutput;
+    if (h?.hookEventName !== 'UserPromptSubmit' || typeof h.sessionTitle !== 'string' || !h.sessionTitle) return null;
+    return JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', sessionTitle: Array.from(h.sessionTitle).slice(0, MAX_TITLE).join('') } });
   } catch {
     return null;
   }

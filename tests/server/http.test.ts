@@ -376,6 +376,90 @@ describe('http api', () => {
       expect(mgr.get(c.id)!.status).toBe('working');
     });
 
+    describe('session title', () => {
+      const A = '11111111-1111-4111-8111-111111111111';
+      const B = '22222222-2222-4222-8222-222222222222';
+      const named = async () =>
+        (await call('POST', '/api/sessions', { body: JSON.stringify({ kind: 'claude', command: process.execPath, cwd: home.dir(), name: 'Payroll' }) })).json();
+      const submit = (id: string, body: object) =>
+        call('POST', `/api/hooks/${id}`, { auth: 'hook', body: JSON.stringify({ hook_event_name: 'UserPromptSubmit', ...body }) });
+
+      it('answers the first prompt of a named session with the title, and the next ones with nothing', async () => {
+        const c = await named();
+        const first = await submit(c.id, { session_id: A, prompt: 'fix the export' });
+        expect(first.status).toBe(200);
+        expect(await first.json()).toEqual({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', sessionTitle: 'Payroll · fix the export' } });
+        // The usual effects of the event stay.
+        expect(mgr.get(c.id)!.status).toBe('working');
+        expect(mgr.conversationOf(c.id)).toBe(A);
+        const second = await submit(c.id, { session_id: A, prompt: 'more', session_title: 'Payroll · fix the export' });
+        expect(second.status).toBe(204);
+      });
+
+      it('answers 204 for a session whose name the user did not choose', async () => {
+        const c = await newSession('claude');
+        expect((await submit(c.id, { session_id: A, prompt: 'x' })).status).toBe(204);
+      });
+
+      it('gives no title to a late report of a conversation that ended', async () => {
+        const c = await named();
+        await submit(c.id, { session_id: A, prompt: 'x' });
+        const end = await call('POST', `/api/hooks/${c.id}`, { auth: 'hook', body: JSON.stringify({ hook_event_name: 'SessionEnd', reason: 'prompt_input_exit', session_id: B }) });
+        expect(end.status).toBe(204);
+        expect((await submit(c.id, { session_id: B, prompt: 'late' })).status).toBe(204);
+        // The late report changed nothing: the conversation held is still A, its prompt is answered as before.
+        const held = await submit(c.id, { session_id: A, prompt: 'next', session_title: 'Payroll · x' });
+        expect(held.status).toBe(204);
+        const renamed = await submit(c.id, { session_id: A, prompt: 'next' });
+        expect(renamed.status).toBe(200);
+        expect((await renamed.json()).hookSpecificOutput.sessionTitle).toBe('Payroll · x');
+      });
+
+      it('gives no title to a report of a retired conversation', async () => {
+        const c = await named();
+        await submit(c.id, { session_id: A, prompt: 'x' });
+        ptys.last().exit(0);
+        mgr.restart(c.id);
+        expect((await submit(c.id, { session_id: A, prompt: 'stale' })).status).toBe(204);
+        // The stale report stored nothing: the new conversation is titled by its own first prompt.
+        const fresh = await submit(c.id, { session_id: B, prompt: 'new topic' });
+        expect(fresh.status).toBe(200);
+        expect((await fresh.json()).hookSpecificOutput.sessionTitle).toBe('Payroll · new topic');
+      });
+
+      it('uses the SessionStart of a /clear, and only when the server accepts it', async () => {
+        const c = await named();
+        const start = (body: object) => call('POST', `/api/hooks/${c.id}`, { auth: 'hook', body: JSON.stringify({ hook_event_name: 'SessionStart', ...body }) });
+        expect((await start({ source: 'clear', session_id: B })).status).toBe(204);
+        const r = await submit(c.id, { session_id: B, prompt: 'add tests', session_title: 'Payroll · fix export' });
+        expect((await r.json()).hookSpecificOutput.sessionTitle).toBe('Payroll · add tests');
+      });
+
+      it('does not use a /clear SessionStart the server refuses (a retired conversation)', async () => {
+        const c = await named();
+        const C = '33333333-3333-4333-8333-333333333333';
+        const start = (body: object) => call('POST', `/api/hooks/${c.id}`, { auth: 'hook', body: JSON.stringify({ hook_event_name: 'SessionStart', ...body }) });
+        await submit(c.id, { session_id: A, prompt: 'fix export' });
+        ptys.last().exit(0);
+        mgr.restart(c.id);
+        expect((await start({ source: 'clear', session_id: A })).status).toBe(204);
+        // An accepted report ends the retirement, so that A can be resumed.
+        expect((await submit(c.id, { session_id: C, prompt: 'x' })).status).toBe(200);
+        // The refused /clear told nothing: the title A carries is read as the conversation's own, not replaced.
+        expect((await submit(c.id, { session_id: A, prompt: 'y', session_title: 'Payroll · fix export' })).status).toBe(204);
+      });
+
+      it('answers 404 for an unknown session', async () => {
+        expect((await submit('nope', { session_id: A, prompt: 'x' })).status).toBe(404);
+      });
+
+      it('leaves the answer of other events alone', async () => {
+        const c = await named();
+        const r = await call('POST', `/api/hooks/${c.id}`, { auth: 'hook', body: JSON.stringify({ hook_event_name: 'Stop', session_id: A, prompt: 'x' }) });
+        expect(r.status).toBe(204);
+      });
+    });
+
     it('ignores late hooks of a Claude Code that ended, not those of a new one in the same shell', async () => {
       const c = await newSession('claude');
       const ended = '33333333-3333-4333-8333-333333333333';
